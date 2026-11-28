@@ -2,8 +2,8 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="stylesheet" href="styles.css?v=105" />
-    <link rel="stylesheet" href="overlay.css?v=78" />
+    <link rel="stylesheet" href="styles.css?v=107" />
+    <link rel="stylesheet" href="overlay.css?v=79" />
   </head>
   <body>
     <div id="root"></div>
@@ -51,7 +51,8 @@
         let h = Math.max(card.scrollHeight, bannerH + barH + bodyH + footH) + 20;
         const cs = getComputedStyle(card);
         h += (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
-        let w = card.classList.contains("has-offers") ? 766 : 466;
+        let w = card.classList.contains("has-offers")
+          ? 466 + (parseFloat(cs.getPropertyValue("--offer-panel-width")) || 178) : 466;
         if (card.classList.contains("is-currency")) {
           const row = card.querySelector(".currency-rate-n");
           const note = card.querySelector(".currency-summary > p:not(.muted)");
@@ -75,7 +76,8 @@
         if (bodyEl) bodyEl.scrollTop = scrollTop;
         if (modsEl) modsEl.scrollTop = modsScrollTop;
         const nextW = Math.max(280, Math.ceil(w) + 4);
-        const picking = !!card.querySelector(".price-overlay-identify");
+        const jewelPicker = card.querySelector(".is-poe1-jewel-picker");
+        const picking = jewelPicker ? jewelPicker.children.length : !!card.querySelector(".price-overlay-identify");
         const itemKey = card.querySelector("[data-pick-drop]")?.dataset.pickDrop
           || card.querySelector(".item-tip-name")?.textContent || "";
         if (!itemKey || itemKey !== sizedItem || !itemHeight || picking !== sizedPicking) {
@@ -108,6 +110,8 @@
         const nameA = a.querySelector(".item-tip-name")?.textContent || "";
         const nameB = b.querySelector(".item-tip-name")?.textContent || "";
         if (!nameA || nameA !== nameB) return false;
+        const picker = ".is-poe1-jewel-picker";
+        if (a.querySelector(picker)?.innerHTML !== b.querySelector(picker)?.innerHTML) return false;
         const modsA = a.querySelector(".price-overlay-mods")?.innerHTML || "";
         const modsB = b.querySelector(".price-overlay-mods")?.innerHTML || "";
         return modsA === modsB;
@@ -200,6 +204,7 @@
           const oldResState = cur?.querySelector('[data-res-state]')?.dataset.resState;
           const previousScroll = cur?.querySelector(".price-overlay-body")?.scrollTop || 0;
           const previousModsScroll = cur?.querySelector(".price-overlay-mods")?.scrollTop || 0;
+          const previousJewelScroll = cur?.querySelector(".is-poe1-jewel-picker")?.scrollTop || 0;
           let retainScroll = false;
           if (cur && html) {
             const tmp = document.createElement("div");
@@ -222,12 +227,14 @@
           lastFitW = 0;
           lastFitH = 0;
           fit();
-          const restoreModsScroll = () => {
+          const restoreItemScroll = () => {
             if (!retainScroll) return;
             const mods = root.querySelector(".price-overlay-mods");
             if (mods) mods.scrollTop = previousModsScroll;
+            const jewels = root.querySelector(".is-poe1-jewel-picker");
+            if (jewels) jewels.scrollTop = previousJewelScroll;
           };
-          restoreModsScroll();
+          restoreItemScroll();
           const newResState = root.querySelector('[data-res-state]')?.dataset.resState;
           const newMods = root.querySelector('.price-overlay-mods');
           if (retainScroll && oldResState != null && newResState?.split(':')[0] !== oldResState.split(':')[0] && newMods &&
@@ -236,7 +243,7 @@
             newMods.animate([{ opacity: 0.85 }, { opacity: 1 }],
               { duration: 140, easing: 'ease-out' });
           }
-          requestAnimationFrame(() => { fit(); restoreModsScroll(); });
+          requestAnimationFrame(() => { fit(); restoreItemScroll(); });
         }
         if (msg?.type === "notice") {
           sizedItem = "";

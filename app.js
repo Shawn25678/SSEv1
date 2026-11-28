@@ -76,12 +76,13 @@ const ui = {
   hotkeyCapture: "",
   econType: "Currency",
   econTypes: ["Currency"],
-  econAll: false,
+  econAll: true,
   econSearch: "",
   econMode: "browse",
   econShowLowConfidence: false,
   econChart: null,
   bossId: "",
+  poe1SyncSettingsOpen: false,
 };
 const COMPANION_VIEWS = new Set(["dash", "econ", "wealth", "settings"]);
 
@@ -115,6 +116,7 @@ const prices = {
   gapTotal: 0,
 };
 const poe1EconRowsCache = new Map();
+const poe2EconRowsCache = new Map();
 const poe1Prices = {
   status: "idle",
   error: "",
@@ -204,13 +206,13 @@ const POE1_EXCHANGE = [
 ];
 const POE1_GENERAL_PRICES = new Set([...POE1_EXCHANGE, "Wombgift", "Corpse", "Incubator"]);
 const POE1_PRICE_REFRESH_MS = 15 * 60 * 1000;
+// ForbiddenJewel is indexed by granted passive, while UniqueJewel provides the item names.
 const POE1_UNIQUE_TABLES = [
   "UniqueWeapon",
   "UniqueArmour",
   "UniqueAccessory",
   "UniqueFlask",
   "UniqueJewel",
-  "ForbiddenJewel",
   "ClusterJewel",
   "ShrineBelt",
   "UniqueTincture",
@@ -397,6 +399,7 @@ function loadState() {
       poe1IgnoredWealth: Array.isArray(parsed.poe1IgnoredWealth) ? parsed.poe1IgnoredWealth : [],
       hotkeyPrice: parsed.hotkeyPrice || "Ctrl+D",
       hotkeyHideout: parsed.hotkeyHideout || "F6",
+      hotkeyOpen: parsed.hotkeyOpen || "Shift+Space",
       overlayClickAway: parsed._clickAwaySet ? !!parsed.overlayClickAway : true,
       theme: migrateTheme(parsed.theme),
     };
@@ -424,6 +427,7 @@ function defaultState() {
     hotkeyNext: "F9",
     hotkeyPrice: "Ctrl+D",
     hotkeyHideout: "F6",
+    hotkeyOpen: "Shift+Space",
     overlayClickAway: true,
     overlayScale: 1,
     appScale: 1,
@@ -515,8 +519,10 @@ function restorePoe1WealthState(saved) {
   const existing = Array.isArray(saved.poe1WealthSeries) ? saved.poe1WealthSeries : [];
   if (poe1.length || saved.poe1WealthSeries != null) {
     const readings = Array.isArray(saved.poe1WealthItemReadings) ? saved.poe1WealthItemReadings : [];
+    const archived = saved.poe1WealthArchiveMigrated ? null : poe1LegacyPriceErrors([...existing, ...poe1], saved.poe1WealthSpikeDecisions);
     const history = [...existing, ...poe1].filter(Boolean).map(row => {
       const { itemChanges, supportedCardPrices, ...point } = row;
+      if (archived?.get(row.league)?.has(Number(row.at))) point.priceArchived = true;
       if (Array.isArray(point.cardValues)) return point;
       const reading = readings.find(item => item?.at === row.at && item.league === row.league &&
         item.scope === poe1WealthScopeId(row.poe1Scope) && Array.isArray(item.items));
@@ -531,6 +537,7 @@ function restorePoe1WealthState(saved) {
       return point;
     });
     saved.poe1WealthSeries = compactPoe1WealthSeries(history);
+    saved.poe1WealthArchiveMigrated = true;
   }
   delete saved.poe1WealthSpikeDecisions;
   delete saved.poe1WealthItemReadings;
@@ -550,6 +557,39 @@ function restorePoe1WealthState(saved) {
         .map(name => [priceKey(name), name.trim()]))
       : {};
   }
+}
+
+function poe1LegacyPriceErrors(rows, savedDecisions) {
+  const byLeague = new Map();
+  for (const row of rows) {
+    if (!row?.league || !Number.isFinite(row.at) || !Number.isFinite(row.total)) continue;
+    if (!byLeague.has(row.league)) byLeague.set(row.league, []);
+    byLeague.get(row.league).push(row);
+  }
+  const archived = new Map();
+  for (const [league, points] of byLeague) {
+    const decisions = savedDecisions?.[league];
+    const rejected = new Set(points.filter(point => decisions?.[point.at] === "false-price").map(point => point.at));
+    points.sort((a, b) => a.at - b.at);
+    for (let i = 1; i < points.length; i++) {
+      const before = points[i - 1];
+      if (points[i].total < Math.max(before.total * 10, before.total + 1000)) continue;
+      let next = i + 1;
+      while (next < points.length && points[next].total > before.total * 2) next++;
+      const after = points[next];
+      if (!after || after.at - before.at > 12 * 3600000 || after.total < before.total / 2) continue;
+      // Carry forward the old graph's treatment of confirmed, pre-item-value price errors once.
+      const spike = points.slice(i, next);
+      if (spike.some(point => decisions?.[point.at] === "false-price")) {
+        for (const point of spike) rejected.add(point.at);
+      } else if (!spike.some(point => decisions?.[point.at] === "keep")) {
+        for (const point of spike) if (!point.supportedCardPrices && !Array.isArray(point.cardValues)) rejected.add(point.at);
+      }
+      i = next - 1;
+    }
+    archived.set(league, rejected);
+  }
+  return archived;
 }
 
 function compactPoe1WealthSeries(rows, now = Date.now()) {
@@ -2016,14 +2056,14 @@ function ninjaFetch(path, bust = false) {
   });
 }
 
-function webviewJson(payload, timeoutMs, timeoutText) {
+function webviewJson(payload, timeoutMs, timeoutText, onStashWait) {
   return new Promise((resolve, reject) => {
     const id = uid();
     const timer = setTimeout(() => {
       ninjaWait.delete(id);
       reject(new Error(timeoutText || "timed out"));
     }, timeoutMs);
-    ninjaWait.set(id, { resolve, reject, timer });
+    ninjaWait.set(id, { resolve, reject, timer, onStashWait });
     chrome.webview.postMessage({ ...payload, id });
   });
 }
@@ -2296,10 +2336,11 @@ function poe1TalismanBase(text) {
 function tradeBaseType(drop) {
   const rarity = String(drop?.rarity || "").toLowerCase();
   const name = isUnidentifiedLine(drop?.name) ? "" : stripItemQualityPrefix(drop?.name);
-  const base = isUnidentifiedLine(drop?.baseType) ? "" : stripItemQualityPrefix(drop?.baseType);
+  let base = isUnidentifiedLine(drop?.baseType) ? "" : stripItemQualityPrefix(drop?.baseType);
   const className = drop?.className || "";
   let type = "";
   if (activeGame() === "poe1") {
+    if (rarity === "unique" && !unidentifiedUniqueNeedsPick(drop)) base = base.replace(/^synthesi[sz]ed\s+/i, "");
     if (/blueprints?/i.test(className)) {
       return poe1BlueprintBase(base) || poe1BlueprintBase(name) ||
         [base, name].find(title => /^Blueprint:/i.test(title)) || base || name;
@@ -2324,15 +2365,17 @@ function tradeBaseType(drop) {
 }
 
 // Matcher fold follows Exiled Exchange 2 (MIT): unwrap tags, # placeholders, map to trade ids.
-function foldTradeMatcher(text) {
-  return stripAdvancedRanges(parseAffixStrings(String(text || "")))
+function foldTradeMatcher(text, game = activeGame()) {
+  const raw = stripAdvancedRanges(parseAffixStrings(String(text || "")));
+  const imbued = game === "poe1" && /^Supported by Level\s/i.test(raw);
+  return raw
     .replace(/[\r\n]+/g, " ")
     .toLowerCase()
     .replace(/\((?:augmented|unmet|implicit|enchant|rune)\)/gi, " ")
     .replace(/\((?!local\b)[^)]*\)/g, " ")
-    .replace(activeGame() === "poe1" ? /\breduced\b(?!\s+effect of curses on you)/g : /\breduced\b/g, "increased")
+    .replace(game === "poe1" ? /\breduced\b(?!\s+effect of curses on you)/g : /\breduced\b/g, "increased")
     .replace(/\bfewer\b/g, "additional")
-    .replace(/\bless\b/g, "more")
+    .replace(/\bless\b/g, (word) => imbued ? word : "more")
     .replace(/\brequires\b/g, "require")
     .replace(/\bin area\b/g, "in map")
     .replace(/\bleft equipped ring\b/g, "equipped left ring")
@@ -2343,6 +2386,7 @@ function foldTradeMatcher(text) {
     .replace(/#%/g, "#%")
     .replace(/%(\S)/g, "% $1")
     .replace(/\s+/g, " ")
+    .replace(/\+#/g, "#")
     .replace(/^\+/, "")
     .trim();
 }
@@ -2594,17 +2638,32 @@ function localTradeFold(key) {
 
 function findTradeStat(index, text, kind, extra) {
   if (!index?.size) return null;
+  const poe1 = activeGame() === "poe1";
   const preferLocal = extra?.preferLocal === true;
   const statOnly = extra?.statOnly || (extra?.implicitOnly === true ? "implicit" : "");
+  const numbers = poe1 ? tradeNumberTokens(text).map(Number) : [];
+  const pick = (list) => {
+    if (!poe1 || !list?.length) return pickTradeStat(list, kind, statOnly);
+    const scored = [];
+    for (const row of list) {
+      const tokens = tradeNumberTokens(row.text);
+      const fixed = tokens.filter(token => token !== "#").length;
+      if (fixed && tokens.length === numbers.length &&
+          tokens.some((token, i) => token !== "#" && Number(token) !== numbers[i])) continue;
+      scored.push({ row, fixed });
+    }
+    scored.sort((a, b) => b.fixed - a.fixed);
+    return pickTradeStat(scored.map(({ row }) => row), kind, statOnly);
+  };
   const keys = foldKeyVariants(foldTradeMatcher(text));
   if (preferLocal) {
     for (const key of keys) {
-      const hit = pickTradeStat(index.get(localTradeFold(key)), kind, statOnly);
+      const hit = pick(index.get(localTradeFold(key)));
       if (hit) return hit;
     }
   }
   for (const key of keys) {
-    const hit = pickTradeStat(index.get(key), kind, statOnly);
+    const hit = pick(index.get(key));
     if (hit) return hit;
   }
   const needle = distinctiveTradePhrase(keys[0]);
@@ -2614,7 +2673,7 @@ function findTradeStat(index, text, kind, extra) {
   for (const [fold, list] of index) {
     const local = /\(local\)\s*$/i.test(fold);
     if (keys.some((key) => fold === key || (key.length >= 12 && (fold.startsWith(key + " ") || key.startsWith(fold + " "))))) {
-      const hit = pickTradeStat(list, kind, statOnly);
+      const hit = pick(list);
       if (hit && (fold.length > bestLen || (fold.length === bestLen && preferLocal && local && !bestLocal))) {
         best = hit;
         bestLen = fold.length;
@@ -2622,7 +2681,7 @@ function findTradeStat(index, text, kind, extra) {
       }
     }
     if (needle && fold.includes(needle)) {
-      const hit = pickTradeStat(list, kind, statOnly);
+      const hit = pick(list);
       if (hit && (fold.length > bestLen || (fold.length === bestLen && preferLocal && local && !bestLocal))) {
         best = hit;
         bestLen = fold.length;
@@ -2658,9 +2717,15 @@ function poe1TradeCatalog() {
   poe1TradeCatalogTask ??= webviewJson({ type: "poe1-trade-items" }, 25000, "trade catalog timed out").then(data => {
     const catalog = new Map();
     for (const group of data.result || []) {
-      if (group.id !== "gem" && group.id !== "map") continue;
+      if (group.id === "card") {
+        for (const row of group.entries || []) {
+          if (row.type) catalog.set("card:" + priceKey(row.type), row);
+        }
+        continue;
+      }
+      if (group.id !== "gem" && group.id !== "map" && group.id !== "chart") continue;
       for (const row of group.entries || []) {
-        const title = group.id === "gem" ? row.text : row.name;
+        const title = group.id === "map" ? row.name : row.text;
         if (title && row.type && row.disc) catalog.set(group.id + ":" + title.toLowerCase(), row);
       }
     }
@@ -2675,6 +2740,11 @@ function poe1TradeCatalog() {
 async function poe1TradeIdentity(drop) {
   const gem = poe1Gem(drop);
   const map = /^unique$/i.test(drop.rarity || "") && /^maps?$/i.test(drop.className || "");
+  if (/^charts?$/i.test(drop.className || "")) {
+    const title = String(drop.baseType || drop.name || "").trim().toLowerCase();
+    const row = (await poe1TradeCatalog())?.get("chart:" + title);
+    return row ? { type: row.type, discriminator: row.disc, name: "" } : null;
+  }
   if (!map && (!gem || !/\bof\b/i.test(drop.name || ""))) return null;
   const name = String(map ? poe1TradeName(drop) : drop.name || "").trim().toLowerCase();
   if (map && drop.unidentified && namesMatch(drop.name, drop.baseType)) return null;
@@ -2688,8 +2758,27 @@ async function poe1TradeIdentity(drop) {
   return row ? { type: row.type, discriminator: row.disc, name: map ? row.name : "" } : null;
 }
 
+function isPoe1ClusterExplicit(text) {
+  const line = String(text || "").trim();
+  if (/^Added Small Passive Skills also grant:/i.test(line)) return true;
+  return /^\d+ Added Passive Skills? (?:is|are)\b/i.test(line) && !/\bjewel sockets?\b/i.test(line);
+}
+
 function isClusterGrantEnchant(roll) {
   return roll?.kind === "enchant" && /^Added Small Passive Skills Grant:/i.test(roll.text || "");
+}
+
+function clusterPassiveCount(text) {
+  const hit = String(text || "").trim().match(/^Adds (\d+) Passive Skills?$/i);
+  return hit ? Number(hit[1]) : null;
+}
+
+function clusterPassiveRange(roll, drop) {
+  if (activeGame() !== "poe1" || roll?.kind !== "enchant" || /^unique$/i.test(drop?.rarity || "")) return null;
+  const count = clusterPassiveCount(roll.text);
+  if (count == null) return null;
+  const range = { large: [8, 12], medium: [4, 6], small: [2, 3] }[clusterJewelSize(drop)];
+  return range && count >= range[0] && count <= range[1] ? range : null;
 }
 
 function clusterGrantTradeKey(text) {
@@ -2704,9 +2793,8 @@ function buildTradeStatIndex(data, game = activeGame()) {
     for (const entry of group.entries || []) {
       const id = entry?.id || "";
       const text = entry?.text || "";
-      const key = game === "poe1" && kind === "imbued" ? poe1ImbuedSupportKey(text)
-        : game === "poe1" && isClusterGrantEnchant({ kind, text })
-        ? clusterGrantTradeKey(text) : foldTradeMatcher(text);
+      const key = game === "poe1" && isClusterGrantEnchant({ kind, text })
+        ? clusterGrantTradeKey(text) : foldTradeMatcher(text, game);
       if (!id || !key) continue;
       const list = map.get(key) || [];
       list.push({ id, type: entry.type || kind, text });
@@ -2723,12 +2811,15 @@ async function ensureTradeStats() {
     tradeStatWait[game] = (async () => {
       try {
         const data = await webviewJson({ type: "trade-stats", game }, 25000, "trade stats timed out");
-        tradeStatIndexes[game] = buildTradeStatIndex(data, game);
+        const index = buildTradeStatIndex(data, game);
+        if (game !== "poe1" || index.size) tradeStatIndexes[game] = index;
+        return index;
       } catch {
-        tradeStatIndexes[game] = new Map();
+        const index = new Map();
+        if (game !== "poe1") tradeStatIndexes[game] = index;
+        return index;
       }
-      return tradeStatIndexes[game];
-    })();
+    })().finally(() => { if (game === "poe1") delete tradeStatWait[game]; });
   }
   return tradeStatWait[game];
 }
@@ -3239,6 +3330,12 @@ function attachUniqueRollRange(row, ctx) {
 }
 
 function expandRollSpan(row, ctx, siblings) {
+  const passiveRange = clusterPassiveRange(row, ctx);
+  if (passiveRange) {
+    [row.spanLo, row.spanHi] = passiveRange;
+    row.value = clusterPassiveCount(row.text);
+    return row;
+  }
   attachUniqueRollRange(row, ctx);
   const lo = Number(row.lo);
   const hi = Number(row.hi);
@@ -3351,9 +3448,24 @@ function applyRollSpan(row, raw) {
   return row;
 }
 
+function tradeNumberTokens(text) {
+  const cleaned = stripAdvancedRanges(parseAffixStrings(String(text || ""))).replace(/\([^)]*\)/g, "");
+  return cleaned.match(/#|[+-]?\d+(?:\.\d+)?/g) || [];
+}
+
 function tradeStatVariable(raw, statText) {
   const stat = String(statText || "");
   if (!/#/.test(stat)) return null;
+  if (activeGame() === "poe1") {
+    const tokens = tradeNumberTokens(stat);
+    const variableAt = tokens.indexOf("#");
+    const numbers = tradeNumberTokens(raw);
+    if (variableAt >= 0 && tokens.lastIndexOf("#") === variableAt && tokens.length > 1 && tokens.length === numbers.length &&
+        tokens.every((token, i) => token === "#" || Number(token) === Number(numbers[i]))) {
+      const value = Number(numbers[variableAt]);
+      if (Number.isFinite(value)) return value;
+    }
+  }
   const literals = new Set([...stat.matchAll(/\d+(?:\.\d+)?/g)].map((m) => m[0]));
   if (!literals.size) return null;
   const nums = [...stripAdvancedRanges(parseAffixStrings(String(raw || ""))).matchAll(/([+-]?\d+(?:\.\d+)?)/g)].map((m) => m[1].replace(/^\+/, ""));
@@ -3363,18 +3475,22 @@ function tradeStatVariable(raw, statText) {
   return Number.isFinite(n) ? n : null;
 }
 
+function timelessJewelSeedStat(hit) {
+  const id = String(hit?.id || "");
+  if (id.startsWith("explicit.pseudo_timeless_jewel_")) return true;
+  const text = String(hit?.text || "");
+  return /#/.test(text) && /passives in radius are conquered by/i.test(text);
+}
+
 function poe1ImbuedSupportText(text) {
   // The game can insert a zero-width space before the support name in copied text.
   const clean = text.replace(/\u200B/g, "").trim();
   return /^Supported by Level \d+ \S/i.test(clean) ? clean : "";
 }
 
-function poe1ImbuedSupportKey(text) {
-  return poe1ImbuedSupportText(text).replace(/(?: Support)?(?: \(imbued\))?$/i, "").toLowerCase();
-}
-
 function knownPoe1ImbuedSupportId(text) {
-  return poe1ImbuedSupportKey(text) === "supported by level 1 item rarity"
+  // PoE 1 trade catalog ID for Item Rarity, including when a cached catalog omits it.
+  return /^Supported by Level 1 Item Rarity(?: Support)?(?: \(imbued\))?$/i.test(poe1ImbuedSupportText(text))
     ? "imbued.pseudo_built_in_support|1787283513" : "";
 }
 
@@ -3385,31 +3501,40 @@ function mapRollsToTradeFilters(rolls, index, exact = false, extra = {}) {
   if (grants.length) {
     const text = grants.map(rollLineText).join("\n");
     const enchant = pickTradeStat(index?.get(clusterGrantTradeKey(text)), "enchant");
-    if (String(enchant?.id || "").startsWith("enchant.")) grouped.set(enchant.id, { id: enchant.id, text, n: 1 });
+    if (String(enchant?.id || "").startsWith("enchant.")) {
+      grouped.set(enchant.id, { id: enchant.id, text, n: 1 });
+      for (const roll of grants) extra.matched?.add(roll);
+    }
   }
   for (const roll of rolls || []) {
     if (poe1 && isClusterGrantEnchant(roll)) continue;
     if (roll?.totalResistance === true) {
       grouped.set("pseudo.pseudo_total_resistance", { id: "pseudo.pseudo_total_resistance", min: roll.wantMin, n: 1 });
+      extra.matched?.add(roll);
       continue;
     }
     const raw = rollLineText(roll);
     if (isOriginatorMemoryLine(raw)) {
       grouped.set("implicit.stat_2696470877", { id: "implicit.stat_2696470877", text: raw, n: 1 });
+      extra.matched?.add(roll);
       continue;
     }
     const kind = canonicalRollKind(roll && typeof roll === "object" ? roll.kind : "");
     const text = stripAdvancedRanges(parseAffixStrings(raw));
-    const supportKey = poe1 && /^gem$/i.test(extra.rarity || "") ? poe1ImbuedSupportKey(text) : "";
-    if (supportKey) {
-      const support = index?.get(supportKey)?.find(row => row.id.startsWith("imbued.pseudo_built_in_support|"));
+    const supportText = poe1 ? poe1ImbuedSupportText(text) : "";
+    if (/^Supported by Level 1 /i.test(supportText) && isSkillGem(extra)) {
+      const key = foldTradeMatcher(supportText.replace(/ Support(?: \(imbued\))?$/i, ""));
+      const support = index?.get(key)?.find(row => row.id.startsWith("imbued.pseudo_built_in_support|"));
       const id = support?.id || knownPoe1ImbuedSupportId(text);
-      if (id) grouped.set(id, { id, text, n: 1 });
+      if (id) {
+        grouped.set(id, { id, text, n: 1 });
+        extra.matched?.add(roll);
+      }
       continue;
     }
     const viscera = poe1VisceraItem(extra);
     const mapRule = isPoe1MapRuleLine(text, extra.className);
-    const context = mapRule || viscera ? { ...roll, className: extra.className, viscera } : roll;
+    const context = poe1 || mapRule || viscera ? { ...roll, className: extra.className, viscera } : roll;
     if (!isTradeableRoll(text, kind, context)) continue;
     const tradeKind = viscera
       ? "implicit"
@@ -3426,12 +3551,23 @@ function mapRollsToTradeFilters(rolls, index, exact = false, extra = {}) {
       hit = findTradeStat(index, text, "explicit", { preferLocal, statOnly: "explicit" });
     }
     if (!hit?.id || (viscera && !/^(?:implicit|explicit)\./.test(String(hit.id)))) continue;
+    extra.matched?.add(roll);
     const inverted = invertedTradeRoll(raw);
     const row = grouped.get(hit.id) || { id: hit.id, text, n: 0, option: String(hit.id).includes("|") };
     row.n += 1;
-    if (mapRule && !hit.text.includes("#")) {
+    const passiveCount = poe1 && kind === "enchant" ? clusterPassiveCount(text) : null;
+    if (passiveCount != null) {
+      const range = clusterPassiveRange(roll, extra);
+      const selected = range && Number.isFinite(roll?.wantMin)
+        ? Math.max(range[0], Math.min(range[1], Math.round(roll.wantMin)))
+        : passiveCount;
+      row.min = selected;
+      row.max = selected;
       grouped.set(hit.id, row);
-      if (grouped.size >= 12) break;
+      continue;
+    }
+    if (poe1 && !hit.text.includes("#")) {
+      grouped.set(hit.id, row);
       continue;
     }
     const variable = tradeStatVariable(raw, hit.text);
@@ -3445,7 +3581,7 @@ function mapRollsToTradeFilters(rolls, index, exact = false, extra = {}) {
     if (inverted && Number.isFinite(amount) && amount > 0) amount = -amount;
     if (Number.isFinite(amount)) amount = snapRollNum(amount, roll);
     if (Number.isFinite(amount)) {
-      if (poe1 && hit.id.startsWith("explicit.pseudo_timeless_jewel_")) {
+      if (poe1 && timelessJewelSeedStat(hit)) {
         row.min = amount;
         row.max = amount;
       } else if (inverted) {
@@ -3453,7 +3589,7 @@ function mapRollsToTradeFilters(rolls, index, exact = false, extra = {}) {
       } else if (!Number.isFinite(row.min) || amount < row.min) row.min = amount;
     }
     grouped.set(hit.id, row);
-    if (grouped.size >= 12) break;
+    if (!poe1 && grouped.size >= 12) break;
   }
   let rows = [...grouped.values()];
   if (!exact) {
@@ -3580,13 +3716,21 @@ if (window.chrome?.webview) {
       handleAppHotkey(msg);
       return;
     }
+    if (msg?.type === "companion-hidden" && activeGame() === "poe1" && ui.hotkeyCapture) {
+      ui.hotkeyCapture = "";
+      syncHotkeys();
+      if (ui.view === "settings") render();
+      return;
+    }
     if (msg?.type === "founding-tester-unlocked") {
       document.documentElement.classList.add("tester-unlocked");
       mountTesterBanner();
       return;
     }
     if (msg?.type === "active-game" && (msg.game === "poe1" || msg.game === "poe2") && state.activeGame !== msg.game) {
+      rememberEconPlace();
       state.activeGame = msg.game;
+      restoreEconPlace();
       ui.view = lastCompanionView();
       syncHotkeys();
       ui.wealth = null;
@@ -3597,7 +3741,7 @@ if (window.chrome?.webview) {
       if (msg.game === "poe1") {
         loadPoe1Leagues();
         askPoe1Session();
-        scheduleWealthRefresh();
+        schedulePoe1StashRetry();
       }
       return;
     }
@@ -3640,6 +3784,10 @@ if (window.chrome?.webview) {
     if (msg?.type === "rate-limit" || msg?.rate) applyTradeRate(msg.rate || msg);
     if (!msg?.id || !ninjaWait.has(msg.id)) return;
     const wait = ninjaWait.get(msg.id);
+    if (msg.type === "poe1-stash-wait") {
+      wait.onStashWait?.(msg);
+      return;
+    }
     ninjaWait.delete(msg.id);
     clearTimeout(wait.timer);
     if (!msg.ok) {
@@ -4274,39 +4422,109 @@ function sparkSvg(data, change, wide = false) {
 
 function historyPoints(data) {
   if (!data) return [];
-  if (Array.isArray(data)) return data;
-  if (typeof data === "object" && (data.value != null || data.daysAgo != null)) return [data];
-  return [];
+  const list = Array.isArray(data) ? data : data.value != null || data.daysAgo != null ? [data] : [];
+  return list
+    .map((p) => ({ x: Number(p.daysAgo), y: Number(p.value), time: Number(p.time) }))
+    .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
 }
 
-function historySvg(points, unit) {
-  const pts = historyPoints(points)
-    .map((p) => ({ x: Number(p.daysAgo), y: Number(p.value) }))
-    .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y))
-    .sort((a, b) => b.x - a.x);
+function historyDate(point) {
+  if (Number.isFinite(point.time)) return new Date(point.time);
+  if (!Number.isFinite(point.x)) return null;
+  if (point.x < -10000) return new Date(-point.x * 86400000);
+  const day = new Date();
+  day.setHours(12, 0, 0, 0);
+  day.setDate(day.getDate() - Math.round(point.x));
+  return day;
+}
+
+function historyDayLabel(date) {
+  return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function historyWorthLabel(value, unit) {
+  const divine = amountInDivine(value, unit);
+  if (Number.isFinite(divine) && divine >= 1) return formatAmount(divine, "divine");
+  return formatAmount(value, unit);
+}
+
+function historyTip(date, value, unit, worth = false) {
+  const when = date.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+  const price = worth ? historyWorthLabel(value, unit) : formatAmount(value, unit);
+  return `${when} · ${price}`;
+}
+
+function historyLabelIndexes(count) {
+  if (count <= 6) return [...Array(count).keys()];
+  const indexes = [];
+  for (let i = 0; i < 6; i++) indexes.push(Math.round((i * (count - 1)) / 5));
+  return [...new Set(indexes)];
+}
+
+function historyValueIndexes(placed) {
+  if (placed.length > 12) return [placed.length - 1];
+  if (placed.length <= 2) return placed.map((_, index) => index);
+  const indexes = [0];
+  for (let i = 1; i < placed.length - 1; i++) {
+    const prev = placed[indexes[indexes.length - 1]].price;
+    const base = Math.abs(prev) || 1;
+    if (Math.abs(placed[i].price - prev) / base > 0.08) indexes.push(i);
+  }
+  indexes.push(placed.length - 1);
+  return indexes;
+}
+
+function historySvg(points, unit, worth = false) {
+  const pts = historyPoints(points).sort((a, b) => b.x - a.x);
   if (pts.length < 2) return "";
   const w = 420;
   const h = 120;
+  const pad = 14;
   const min = Math.min(...pts.map((p) => p.y));
   const max = Math.max(...pts.map((p) => p.y));
   const span = max - min || 1;
+  const yOf = (value) => pad + (1 - (value - min) / span) * (h - pad * 2);
   const oldest = pts[0].x;
   const newest = pts[pts.length - 1].x;
   const xspan = oldest - newest || 1;
-  const d = pts
-    .map((p, idx) => {
-      const x = ((oldest - p.x) / xspan) * w;
-      const y = h - ((p.y - min) / span) * (h - 6) - 3;
-      return `${idx ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`;
-    })
+  const placed = pts.map((p) => {
+    const date = historyDate(p);
+    const y = yOf(p.y);
+    return { ...p, price: p.y, pct: ((oldest - p.x) / xspan) * 100, top: (y / h) * 100, y, date };
+  });
+  const d = placed
+    .map((p, idx) => `${idx ? "L" : "M"}${((p.pct / 100) * w).toFixed(1)} ${p.y.toFixed(1)}`)
     .join(" ");
-  const first = pts[0].y;
-  const last = pts[pts.length - 1].y;
-  const cls = last > first * 1.004 ? "up" : last < first * 0.996 ? "down" : "flat";
+  const firstPrice = placed[0].price;
+  const lastPrice = placed[placed.length - 1].price;
+  const cls = lastPrice > firstPrice * 1.004 ? "up" : lastPrice < firstPrice * 0.996 ? "down" : "flat";
   const axisUnit = unit || "divine";
+  const ticks = max === min ? [max] : [max, min + span / 2, min];
+  const grid = ticks.map((value) => {
+    const y = yOf(value).toFixed(1);
+    return `<path class="econ-chart-grid" d="M0 ${y} L${w} ${y}" />`;
+  }).join("");
+  const shown = new Set(historyValueIndexes(placed));
+  const priceLabel = (value) => worth ? historyWorthLabel(value, axisUnit) : formatAmount(value, axisUnit);
+  const marks = placed.map((p, index) => {
+    const price = priceLabel(p.price);
+    const tip = p.date ? historyTip(p.date, p.price, axisUnit, worth) : price;
+    const below = p.top < 28 ? " is-below" : "";
+    const quiet = shown.has(index) ? "" : " is-quiet";
+    return `<span class="econ-chart-point${below}${quiet}" style="left:${p.pct.toFixed(2)}%;top:${p.top.toFixed(2)}%" title="${esc(tip)}"><i></i><b>${esc(price)}</b></span>`;
+  }).join("");
+  const labels = historyLabelIndexes(placed.length).map((index) => placed[index]).filter((p) => p?.date);
+  const times = labels.map((p) => `<span style="left:${p.pct.toFixed(2)}%">${esc(historyDayLabel(p.date))}</span>`).join("");
+  const scale = ticks.map((value) => `<span>${esc(priceLabel(value))}</span>`).join("");
   return `<div class="econ-chart-plot">
-    <svg class="spark ${cls} lg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" preserveAspectRatio="none" aria-hidden="true"><path d="${d}" /></svg>
-    <div class="econ-chart-axis"><span>${esc(formatAmount(min, axisUnit))}</span><span>${esc(formatAmount(max, axisUnit))}</span></div>
+    <div class="econ-chart-y">${scale}</div>
+    <div class="econ-chart-main">
+      <div class="econ-chart-frame">
+        <svg class="spark ${cls} lg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" preserveAspectRatio="none" aria-hidden="true">${grid}<path d="${d}" /></svg>
+        <div class="econ-chart-hits">${marks}</div>
+      </div>
+      <div class="econ-chart-time">${times}</div>
+    </div>
   </div>`;
 }
 
@@ -4328,7 +4546,7 @@ function ingestExchange(data, type) {
   const names = new Map();
   for (const item of [...(data.core?.items || []), ...(data.items || [])]) {
     if (!item) continue;
-    const meta = { name: item.name, icon: ninjaIcon(item.image || item.icon) };
+    const meta = { name: item.name, icon: ninjaIcon(item.image || item.icon), detailsId: item.detailsId || "" };
     if (item.id && item.name) names.set(String(item.id), meta);
     if (item.detailsId && item.name) names.set(String(item.detailsId), meta);
     if (item?.name) rememberIcon(item.name, item.image || item.icon);
@@ -4353,6 +4571,7 @@ function ingestExchange(data, type) {
         baseType: "",
         spark: sparkFromLine(line),
         ninjaId: line.id,
+        detailsId: meta?.detailsId || line.detailsId || "",
         kind: "exchange",
         type,
       });
@@ -4438,6 +4657,7 @@ function ingestItems(data, type) {
         amount,
         unit,
         listings: line.listingCount || 0,
+        lowConfidence: Number.isFinite(Number(line.listingCount)) && Number(line.listingCount) < 5,
         icon: ninjaIcon(line.icon || line.image),
         baseType: line.baseType || "",
         corrupted: !!line.corrupted,
@@ -4947,7 +5167,7 @@ function selectPoe1League(next) {
   poe1Prices.status = "idle";
   publishWealthLive();
   render();
-  scheduleWealthRefresh();
+  schedulePoe1StashRetry();
 }
 
 let overlayRateShown = 0;
@@ -5630,6 +5850,7 @@ async function refreshPrices(force = false) {
     restoreCatalogPrices(snapshotMap);
     linkCatalogPrices();
     prices.league = league;
+    prices.retryAt = 0;
     prices.fetchedAt = Date.now();
     prices.nextAt = ninjaNextAt(prices.fetchedAt);
     prices.cached = false;
@@ -5640,7 +5861,8 @@ async function refreshPrices(force = false) {
     prefetchMissingIcons();
   } catch (err) {
     prices.error = err.message || "Could not reach poe.ninja";
-    prices.nextAt = Date.now() + PRICE_RETRY_MS;
+    prices.retryAt = Date.now() + PRICE_RETRY_MS;
+    prices.nextAt = prices.retryAt;
     if (snapshotMap.size && snapshotMeta.league === league) {
       prices.byName = snapshotMap;
       prices.tables = snapshotTables;
@@ -5924,6 +6146,13 @@ async function refreshPoe1PricesNow(force = false) {
     };
     takePoe1Lines(currency, "Currency", false, next);
     if (!next.tables.Currency?.length) throw new Error("No poe.ninja prices returned");
+    if (league === econLeagueName() && !poe1Prices.fetchedAt) {
+      poe1Prices.tables.Currency = next.tables.Currency;
+      poe1Prices.chaosPerDivine = next.chaosPerDivine;
+      poe1Prices.exaltedPerDivine = next.exaltedPerDivine;
+      poe1Prices.wealthIndex = null;
+      paintPriceClock();
+    }
     const rest = await Promise.all([
       ...POE1_EXCHANGE.filter((type) => type !== "Currency").map((type) =>
         ninjaFetch(`/poe1/api/economy/exchange/current/overview?league=${q}&type=${type}`, force)
@@ -5954,9 +6183,20 @@ async function refreshPoe1PricesNow(force = false) {
   } catch (err) {
     error = err.message || "Could not reach poe.ninja";
   }
+  if (league !== econLeagueName()) return;
+  if (market) {
+    Object.assign(poe1Prices, market);
+    poe1Prices.wealthIndex = null;
+    poe1Prices.beastNames = null;
+    poe1EconRowsCache.clear();
+    poe1Prices.status = "ready";
+    poe1Prices.fetchedAt = Date.now();
+    paintPriceClock();
+    recordPoe1WealthWhenPriced();
+    render();
+  }
   const fallback = await watch;
   if (league !== econLeagueName()) return;
-  if (market) Object.assign(poe1Prices, market);
   poe1Prices.error = error;
   if (!(poe1Prices.chaosPerDivine > 0)) {
     const divine = fallback.data[1]?.items?.find(r => r.name === "Divine Orb" && !r.price?.lowConfidence);
@@ -5973,6 +6213,7 @@ async function refreshPoe1PricesNow(force = false) {
     }
   } else poe1Prices.status = "error";
   paintPriceClock();
+  recordPoe1WealthWhenPriced();
   render();
 }
 
@@ -5983,7 +6224,8 @@ function maybeRefreshPoe1() {
 }
 
 function poe1PricesDue(league, now = Date.now()) {
-  return poe1Prices.attemptLeague !== league || now - poe1Prices.attemptedAt >= POE1_PRICE_REFRESH_MS;
+  const interval = poe1Prices.status === "error" ? 2 * 60000 : POE1_PRICE_REFRESH_MS;
+  return poe1Prices.attemptLeague !== league || now - poe1Prices.attemptedAt >= interval;
 }
 
 function pricesHaveBeenSeeded() {
@@ -5999,6 +6241,7 @@ function pricesHaveBeenSeeded() {
 }
 
 function ninjaPricesDue() {
+  if (prices.league && leagueId() && prices.league !== leagueId()) return true;
   if (!prices.fetchedAt || !prices.byName.size) return true;
   return hourStamp(prices.fetchedAt) < hourStamp();
 }
@@ -6007,6 +6250,7 @@ function maybeRefreshNinja() {
   if (!maybeRefreshNinja.enabled) return;
   if (!window.chrome?.webview) return;
   if (prices.status === "loading" || prices.filling) return;
+  if (prices.retryAt > Date.now()) return;
   if (!ninjaPricesDue()) return;
   refreshPrices(false);
 }
@@ -6430,13 +6674,34 @@ function priceHotkeyModifier(spec) {
   return normalizeHotkey(spec).startsWith("Alt+") ? "Alt" : "Ctrl";
 }
 
+const GAME_HOTKEY_FIELDS = {
+  poe1: { price: "poe1HotkeyPrice", open: "poe1HotkeyOpen", hideout: "poe1HotkeyHideout" },
+  poe2: { log: "hotkeyLog", next: "hotkeyNext", price: "hotkeyPrice", open: "hotkeyOpen", hideout: "hotkeyHideout" },
+};
+
 function hotkeys() {
-  return {
+  const keys = {
     log: state.hotkeyLog || "F8",
     next: state.hotkeyNext || "F9",
-    price: activeGame() === "poe1" && state.poe1HotkeyPrice || lockedPriceHotkey(state.hotkeyPrice),
+    price: activeGame() === "poe1"
+      ? (state.poe1HotkeyPrice || lockedPriceHotkey(state.hotkeyPrice))
+      : (normalizeHotkey(state.hotkeyPrice) || "Ctrl+D"),
     hideout: state.hotkeyHideout || "F6",
+    open: normalizeHotkey(state.hotkeyOpen) || "Shift+Space",
   };
+  if (activeGame() === "poe1") {
+    const used = new Set(["Ctrl+Shift+F9"]);
+    for (const [slot, saved, fallbacks] of [
+      ["price", keys.price, ["Ctrl+D", "Ctrl+F7"]],
+      ["open", state.poe1HotkeyOpen ?? keys.open, ["Shift+Space", "F10", "F11"]],
+      ["hideout", state.poe1HotkeyHideout ?? keys.hideout, ["F6", "F7", "F8"]],
+    ]) {
+      keys[slot] = [saved, ...fallbacks].map(normalizeHotkey)
+        .find(spec => validGameHotkey(slot, spec) && !used.has(spec));
+      used.add(keys[slot]);
+    }
+  }
+  return keys;
 }
 
 function overlayScaleValue() {
@@ -6554,6 +6819,13 @@ function normalizeHotkey(spec) {
   return key ? mods.concat(key).join("+") : "";
 }
 
+function validGameHotkey(slot, spec) {
+  if (spec === "Ctrl+C" || spec === "Ctrl+Shift+F9" || /(?:^|\+)Win\+/.test(spec)) return false;
+  const key = hotkeyMainKey(spec);
+  if (slot === "price" && !/^(?:Ctrl|Alt)\+[^+]+$/.test(spec)) return false;
+  return /^(?:[A-Z0-9]|F(?:[1-9]|1[0-2])|Space|[;\/'])$/.test(key) || (slot === "price" && key === ",");
+}
+
 function pauseHotkeys() {
   if (!window.chrome?.webview) return;
   chrome.webview.postMessage({ type: "hotkeys-pause" });
@@ -6561,42 +6833,45 @@ function pauseHotkeys() {
 
 function syncHotkeys() {
   if (!window.chrome?.webview) return;
-  chrome.webview.postMessage({ type: "hotkeys", log: hotkeys().log, next: hotkeys().next, price: hotkeys().price, hideout: hotkeys().hideout });
+  chrome.webview.postMessage({ type: "hotkeys", game: activeGame(), ...hotkeys() });
+}
+
+function finishHotkeyEdit() {
+  ui.hotkeyCapture = "";
+  try { save(); } catch { showToast("This shortcut works until SSE closes. It could not be saved."); }
+  syncHotkeys();
+  render();
 }
 
 function assignHotkey(slot, spec) {
   if (slot === "price") {
     const key = hotkeyMainKey(spec);
     if (!key || key === "C") return false;
-    const modifier = activeGame() === "poe1" ? priceHotkeyModifier(spec) : "Ctrl";
+    const modifier = priceHotkeyModifier(spec);
     spec = modifier + "+" + key;
   }
   const next = normalizeHotkey(spec);
   if (!next) return false;
   if (next === "Ctrl+C") return false;
   const keys = hotkeys();
-  const prev = normalizeHotkey(keys[slot]);
-  if (next === prev) return true;
-  for (const other of ["log", "price", "next", "hideout"]) {
-    if (other === slot) continue;
-    if (normalizeHotkey(keys[other]) === next) keys[other] = prev;
+  const fields = GAME_HOTKEY_FIELDS[activeGame()];
+  if (!Object.hasOwn(fields, slot) || !validGameHotkey(slot, next)) {
+    showToast("Choose a letter, number, function key or Space.");
+    return false;
   }
-  keys[slot] = next;
-  state.hotkeyLog = keys.log;
-  if (activeGame() === "poe1") state.poe1HotkeyPrice = keys.price;
-  else state.hotkeyPrice = keys.price;
-  state.hotkeyNext = keys.next;
-  state.hotkeyHideout = keys.hideout;
+  if (Object.keys(fields).some(other => other !== slot && normalizeHotkey(keys[other]) === next)) {
+    showToast(next + " is already assigned in SSE.");
+    return false;
+  }
+  state[fields[slot]] = next;
   return true;
 }
 
 function formatHotkey(event) {
   if (["Control", "Shift", "Alt", "Meta"].includes(event.key)) return "";
   if (event.repeat) return "";
-  const fn = /^F([1-9]|1[0-2])$/i.test(event.key);
   const parts = [];
-  const leftoverCtrl = fn && event.ctrlKey && !event.altKey && !event.shiftKey;
-  if (event.ctrlKey && !leftoverCtrl) parts.push("Ctrl");
+  if (event.ctrlKey) parts.push("Ctrl");
   if (event.altKey) parts.push("Alt");
   if (event.shiftKey) parts.push("Shift");
   let name = event.key;
@@ -6816,7 +7091,7 @@ function ninjaUniqueType(className) {
 
 function poe1UniqueTablesFor(className) {
   const t = String(className || "");
-  if (/jewel/i.test(t)) return ["UniqueJewel", "ClusterJewel", "ForbiddenJewel"];
+  if (/jewel/i.test(t)) return ["UniqueJewel", "ClusterJewel"];
   if (/flask/i.test(t)) return ["UniqueFlask"];
   if (/tincture/i.test(t)) return ["UniqueTincture"];
   if (/map/i.test(t)) return ["UniqueMap"];
@@ -7136,10 +7411,20 @@ function parsePoeItem(text) {
   if (activeGame() === "poe1" && /logbooks?/i.test(className)) {
     props.factions = Object.keys(POE1_LOGBOOK_FACTIONS).filter(name => raw.toLowerCase().includes(name.toLowerCase()));
   }
-  if (activeGame() === "poe1" && /^gem$/i.test(rarity)) {
-    props.gemLevel = Number(raw.match(/^Level:\s*(\d+)/im)?.[1]) || 1;
-    const vaalSkill = blocks.slice(1).map(block => block.trim()).find(block => /^Vaal [^\n:]+$/i.test(block));
-    if (vaalSkill) props.vaalSkill = vaalSkill;
+  if (isSkillGem({ rarity, className })) {
+    const level = Number(raw.match(/^Level:\s*(\d+)/im)?.[1]);
+    if (level > 0) props.gemLevel = level;
+    if (activeGame() === "poe1") {
+      const vaalName = /^Vaal\s/i.test(name) ? name : "Vaal " + name;
+      const vaalHeading = blocks.slice(1).map(block => cleanItemTitleLine(block.trim().split("\n")[0]))
+        .find(line => namesMatch(line, vaalName));
+      const vaalSkill = vaalHeading || blocks.slice(1).map(block => block.trim())
+        .filter(block => !block.includes("\n")).map(cleanItemTitleLine).find(line => /^Vaal [^:]+$/i.test(line));
+      if (vaalSkill) {
+        props.vaalSkill = vaalSkill;
+        if (namesMatch(vaalSkill, vaalName)) name = baseType = vaalSkill;
+      }
+    }
   }
   const modBlocks = headerMods.length ? [headerMods.join("\n"), ...blocks.slice(1)] : blocks.slice(1);
   const parsedMods = parseClipboardMods(modBlocks, rarity, corrupted, name, baseType, className, props);
@@ -7194,7 +7479,10 @@ function readSocketLine(raw) {
   for (const group of groups) {
     const parts = group.split("-").map((part) => part.trim()).filter(Boolean);
     if (parts.length > links) links = parts.length;
-    for (const part of parts) colors.push(String(part[0] || "S").toUpperCase());
+    for (const part of parts) {
+      const letters = part.toUpperCase().match(/[RGBWAS]/g);
+      colors.push(...(letters?.length ? letters : [String(part[0] || "S").toUpperCase()]));
+    }
   }
   if (!colors.length) return { count: 0, links: 0, colors: [] };
   return { count: Math.min(6, colors.length), links: Math.min(6, links), colors: colors.slice(0, 6) };
@@ -7286,9 +7574,10 @@ function kindFromLineTag(rawLine) {
 
 function parseClipboardMods(blocks, rarity, corrupted, itemName = "", itemBase = "", className = "", props = null) {
   if (/^(currency|gem|divination card)$/i.test(rarity)) {
-    const mods = poe1Gem({ rarity })
+    const mods = activeGame() === "poe1" && /^gem$/i.test(rarity)
       ? normalizeRolls(blocks.flatMap(block => block.split("\n"))
-        .map(poe1ImbuedSupportText).filter(Boolean).map(text => ({ text, pick: true })))
+        .map(poe1ImbuedSupportText).filter(Boolean)
+        .map(text => ({ text, pick: true })))
       : [];
     return { mods, ravenTouched: false, fractured: false };
   }
@@ -7408,7 +7697,8 @@ function parseClipboardMods(blocks, rarity, corrupted, itemName = "", itemBase =
       if (influence) { influences.add(influence); continue; }
       if (poe1VisceraCategory(rawLine)) continue;
       const tagged = kindFromLineTag(rawLine);
-      if (!(activeGame() === "poe1" && /^Added Small Passive Skills (?:also )?Grant:/i.test(rawLine)) && !tagged && /:\s/.test(rawLine) && !/^[+\-\d({]/.test(rawLine) && !isGrantedSkillRoll(rawLine)) continue;
+      if (!(activeGame() === "poe1" && (sawHeader || /^Added Small Passive Skills (?:also )?Grant:/i.test(rawLine))) &&
+          !tagged && /:\s/.test(rawLine) && !/^[+\-\d({]/.test(rawLine) && !isGrantedSkillRoll(rawLine)) continue;
       if (rawLine.length > 160) continue;
       const lineKind = tagged || sectionKind;
       const kind = corruptedJewel && lineKind === "implicit" ? "corrupt" : lineKind;
@@ -7439,7 +7729,8 @@ function parseClipboardMods(blocks, rarity, corrupted, itemName = "", itemBase =
         canonicalRollKind(mod.kind) === "explicit" &&
         !rollSlot(mod) &&
         !isAllocatesRoll(mod.text) &&
-        !isGrantedSkillRoll(mod.text)
+        !isGrantedSkillRoll(mod.text) &&
+        !isPoe1ClusterExplicit(mod.text)
       ) {
         mod.kind = corrupted ? "corrupt" : "implicit";
       }
@@ -7482,7 +7773,7 @@ function parseClipboardMods(blocks, rarity, corrupted, itemName = "", itemBase =
       if (group === last) continue;
       if (!corrupted && group !== modGroups[0]) continue;
       for (const mod of group) {
-        if (uniqueItem || mod.unique || isAllocatesRoll(mod.text) || isGrantedSkillRoll(mod.text)) continue;
+        if (uniqueItem || mod.unique || isAllocatesRoll(mod.text) || isGrantedSkillRoll(mod.text) || isPoe1ClusterExplicit(mod.text)) continue;
         mod.kind = "implicit";
       }
     }
@@ -7539,6 +7830,7 @@ function isUsefulRoll(text, kind, extra) {
   if (/^right click/i.test(t)) return false;
   if (/^this item can be anointed/i.test(t)) return false;
   if (/^can have up to/i.test(t)) return false;
+  if ((kind === "implicit" || canonicalRollKind(kind) === "implicit") && /\bflasks?\b/i.test(String(extra?.className || "")) && !/\bcharms?\b/i.test(String(extra?.className || ""))) return false;
   if (/^\d+\s+uses? remaining$/i.test(t)) return false;
   if (/flask/i.test(String(extra?.className || "")) && isFlaskBaseEffectLine(t)) return false;
   // Charge state is not a trade filter
@@ -7555,6 +7847,7 @@ function isUsefulRoll(text, kind, extra) {
   if (/^has\b.*\b(charm slot|socketable)/i.test(t)) return true;
   if (isBaseModKind(kind) && t.length >= 8 && !/[.!?]$/.test(t)) return true;
   if (extra?.unique && t.length >= 8 && !/[.!?]$/.test(t)) return true;
+  if (activeGame() === "poe1" && extra?.affix > 0 && t.length >= 8 && !/[.!?]$/.test(t)) return true;
   if (/\bflasks?\b/i.test(t) && t.length >= 12 && !/[.!?]$/.test(t)) return true;
   if (/^(you|your|gain|grants|adds|cannot|always|enemies|allies|magic utility)\b/i.test(t) && t.length >= 16) return true;
   return false;
@@ -7626,6 +7919,8 @@ function markHybridRolls(rows) {
 
 function cleanClipboardRolls(mods, ctx) {
   const out = [];
+  const splitPersonality = activeGame() === "poe1" && /^unique$/i.test(ctx?.rarity || "") &&
+    namesMatch(ctx?.name, "Split Personality");
   let rid = 0;
   for (const mod of mods || []) {
     const kind = canonicalRollKind(mod && typeof mod === "object" ? mod.kind : "");
@@ -7637,9 +7932,14 @@ function cleanClipboardRolls(mods, ctx) {
         .replace(/\s+/g, " ")
         .trim()
     ));
-    if (!isUsefulRoll(text, kind, { charm: mod?.charm, unique: mod?.unique, viscera: !!ctx?.viscera, className: ctx?.className })) continue;
-    const row = keepRollMeta(mod, text, kind, slot, (ctx?.viscera || poe1VisceraItem(ctx)) && kind === "implicit" && !mod?.pickedOff);
-    if (isWeaponEleFlatRoll(row, ctx)) row.pick = false;
+    if (!isUsefulRoll(text, kind, { charm: mod?.charm, unique: mod?.unique, affix: mod?.affix, viscera: !!ctx?.viscera, className: ctx?.className })) continue;
+    const clusterEnchant = activeGame() === "poe1" && kind === "enchant" && clusterJewelSize(ctx) &&
+      !isDefaultPoe1ClusterSocket({ text }, ctx);
+    const splitVariant = splitPersonality && kind === "explicit" &&
+      /^\+\d+ to (?:Accuracy Rating|Armour|Evasion Rating|Strength|Dexterity|Intelligence|maximum (?:Life|Mana|Energy Shield))$/i.test(text);
+    const row = keepRollMeta(mod, text, kind, slot,
+      !mod?.pickedOff && (clusterEnchant || splitVariant || (ctx?.viscera || poe1VisceraItem(ctx)) && kind === "implicit"));
+    if (weaponEleFlatOnlyForDps(row, ctx)) row.pick = false;
     row.rid = ++rid;
     applyRollSpan(row, raw);
     out.push(row);
@@ -7696,12 +7996,13 @@ function normalizeRolls(rolls, ctx) {
     const raw = rollLineText(roll);
     const text = stripReminderText(stripAdvancedRanges(parseAffixStrings(raw)));
     const viscera = ctx?.viscera || poe1VisceraItem(ctx);
-    const keepClass = viscera || isPoe1Map(ctx?.className) || /logbooks?/i.test(ctx?.className || "");
+    const flask = /\bflasks?\b/i.test(String(ctx?.className || "")) && !/\bcharms?\b/i.test(String(ctx?.className || ""));
+    const keepClass = viscera || isPoe1Map(ctx?.className) || /logbooks?/i.test(ctx?.className || "") || flask;
     const context = keepClass ? { ...roll, className: ctx?.className, viscera } : roll;
     if (!isUsefulRoll(text, kind, context)) continue;
     const visceraOn = (ctx?.viscera || poe1VisceraItem(ctx)) && kind === "implicit" && !roll?.pickedOff;
     const row = keepRollMeta(roll, text, kind, slot, visceraOn || !!(roll && typeof roll === "object" && roll.pick));
-    if (isWeaponEleFlatRoll(row, ctx)) row.pick = false;
+    if (weaponEleFlatOnlyForDps(row, ctx)) row.pick = false;
     if (!Number.isInteger(row.rid) || row.rid < 1) row.rid = ++rid;
     else if (row.rid > rid) rid = row.rid;
     applyRollSpan(row, raw);
@@ -7763,8 +8064,14 @@ function isDefaultPoe1ClusterSocket(roll, drop) {
   return Number(sockets[1]) === { small: 0, medium: 1, large: 2 }[clusterJewelSize(drop)];
 }
 
+function isPoe1TimelessJewelDescription(roll, drop) {
+  return activeGame() === "poe1" && /^timeless jewel$/i.test(drop?.baseType || "") &&
+    /^(?:Historic|Passives in radius are conquered by .+)$/i.test(roll.text);
+}
+
 function pickedRolls(drop) {
-  let rolls = withTabletUsesRoll(drop, normalizeRolls(drop?.rolls, drop)).filter(roll => roll.pick && !isDefaultPoe1ClusterSocket(roll, drop));
+  let rolls = withTabletUsesRoll(drop, normalizeRolls(drop?.rolls, drop)).filter(roll =>
+    roll.pick && !isDefaultPoe1ClusterSocket(roll, drop) && !isPoe1TimelessJewelDescription(roll, drop));
   if (drop?.collapseRes) {
     rolls = rolls.filter((roll) => resistanceValue(roll) == null);
     if (drop.pickTotalRes) rolls.push({ text: "Total Resistance", totalResistance: true, wantMin: Number.isFinite(drop.wantTotalRes) ? drop.wantTotalRes : resistanceTotal(drop).value, pick: true });
@@ -7883,9 +8190,11 @@ function handleOverlayClick(msg) {
   if (msg.overlayRate != null) {
     return;
   }
-  if (msg.currencyUnit === "chaos" || msg.currencyUnit === "divine") {
+  if (msg.currencyUnit) {
+    const poe1 = activeGame() === "poe1";
     const target = inspectTarget();
-    if (!target || target.drop.id !== msg.pickDrop || !poe1GeneralPriceItem(target.drop)) return;
+    if (!target || target.drop.id !== msg.pickDrop || !currencyOverlayCanConvert(target.drop)) return;
+    if (msg.currencyUnit !== "divine" && msg.currencyUnit !== (poe1 ? "chaos" : "exalted")) return;
     ui.inspect.currencyUnit = msg.currencyUnit;
     paintPriceOverlay();
     return;
@@ -8627,8 +8936,10 @@ function socketBoardHtml(count, linkCount, colors, showLinks = true, hidden = fa
 }
 
 function overlayRuneHtml(log, drop) {
-  if (!canHaveRunes(drop)) return "";
-  if (isQuiverItem(drop) && itemSocketCount(drop) <= 0 && !Number.isInteger(drop?.pickRunes)) return "";
+  const gem = activeGame() !== "poe1" && isSkillGem(drop);
+  if (!gem && !canHaveRunes(drop)) return "";
+  if (!gem && isQuiverItem(drop) && itemSocketCount(drop) <= 0 && !Number.isInteger(drop?.pickRunes)) return "";
+  if (gem && itemSocketCount(drop) <= 0 && !Number.isInteger(drop?.pickRunes)) return "";
   const poe1 = activeGame() === "poe1";
   const searched = socketSearchCount(drop);
   const on = poe1 ? Number.isInteger(drop.pickRunes) && drop.pickRunes > 0 : Number.isInteger(drop.pickRunes);
@@ -8640,7 +8951,7 @@ function overlayRuneHtml(log, drop) {
   const socketN = inputValue === "" ? 0 : Math.max(0, Math.min(6, Number(inputValue) || 0));
   const showArt = socketN > 0 || linkValue > 0;
   const sockets = socketBoardHtml(socketN || linkValue, linkValue && socketN ? Math.min(socketN, linkValue) : linkValue, poe1 ? drop.socketColors : null, poe1, !showArt);
-  const title = searched === 6 ? "Clear socket filter" : "Only a 6-link is added to the search";
+  const title = gem ? (on ? "Clear socket filter" : "Search this many support sockets") : searched === 6 ? "Clear socket filter" : "Only a 6-link is added to the search";
   const field = `<span class="price-overlay-q-edit"><input type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" spellcheck="false" class="price-overlay-q-input" min="0" max="6" value="${inputValue}" data-span-rid="runes" ${mark} aria-label="Socket count" /></span>`;
   return `<div class="price-overlay-prop price-overlay-prop-num is-meta is-sockets${on ? " is-on" : ""}"><button type="button" class="price-overlay-q-toggle" data-pick-runes-toggle data-current="${on ? "true" : "false"}" ${mark} title="${title}"><i class="price-overlay-dps-box" aria-hidden="true"></i><span>Sockets</span></button>${field}${sockets}</div>`;
 }
@@ -8670,7 +8981,7 @@ function overlayCharmHtml(log, drop) {
 }
 
 function overlayCorruptHtml(log, drop) {
-  if (!poe1Gem(drop) && (/currency|gem|divination/i.test(drop?.rarity || "") || /currency|gem|divination/i.test(drop?.className || ""))) return "";
+  if (!isSkillGem(drop) && (/currency|gem|divination/i.test(drop?.rarity || "") || /currency|gem|divination/i.test(drop?.className || ""))) return "";
   if (typeof drop?.corrupted !== "boolean") return "";
   const on = searchCorrupted(drop) === true;
   return `<button type="button" class="price-overlay-corrupt${on ? " is-on" : ""}" data-pick-corrupt="${esc(drop.id)}" data-pick-log="${esc(log.id)}" data-current="${on}" aria-pressed="${on}" title="${on ? "Searching corrupted" : "Searching not corrupted"}"><span class="flag-check${on ? " is-checked" : ""}" aria-hidden="true"></span><span>Corrupted</span></button>`;
@@ -8823,6 +9134,7 @@ function poe1MarkFilters(drop) {
   const fractured = searchFractured(drop);
   if (typeof fractured === "boolean") rows.push({ id: "misc.fractured_item:" + (fractured ? "true" : "false") });
   if (/^foulborn\s+\S/i.test(drop?.name || "")) rows.push({ id: "misc.mutated:true" });
+  else if (/^unique$/i.test(drop?.rarity || "") && !unidentifiedUniqueNeedsPick(drop)) rows.push({ id: "misc.mutated:false" });
   if (/^maps?$/i.test(drop?.className || "") && !/^unique$/i.test(drop.rarity || "")) {
     const tier = Number(drop?.props?.mapTier);
     const area = Number(drop?.props?.monsterLevel);
@@ -8919,11 +9231,15 @@ function maxUsefulItemLevel(category) {
 }
 
 function poe1Gem(drop) {
-  return activeGame() === "poe1" && /^gem$/i.test(drop?.rarity || "");
+  return activeGame() === "poe1" && isSkillGem(drop);
+}
+
+function isSkillGem(drop) {
+  return /^gem$/i.test(drop?.rarity || "") || /\bgems?\b/i.test(String(drop?.className || ""));
 }
 
 function ilvlFilterState(drop) {
-  if (poe1Gem(drop)) {
+  if (poe1Gem(drop) || (activeGame() !== "poe1" && isSkillGem(drop))) {
     const value = Number(drop.props?.gemLevel) || 1;
     return { value, cap: 40, min: drop.wantIlvl ?? value, on: drop.pickIlvl !== false };
   }
@@ -8951,7 +9267,7 @@ function hasWantQuality(drop) {
 
 function qualityFilterState(drop) {
   const cat = tradeCategory(drop?.className);
-  if (!poe1Gem(drop) && !/^weapon\.|^armour\.|^flask$|^flask\./.test(String(cat || ""))) return null;
+  if (!isSkillGem(drop) && !/^weapon\.|^armour\.|^flask$|^flask\./.test(String(cat || ""))) return null;
   const q = Number.isFinite(Number(drop?.props?.quality)) ? Math.round(Number(drop.props.quality)) : 0;
   const cap = qualityCap(drop);
   let on = false;
@@ -8959,7 +9275,7 @@ function qualityFilterState(drop) {
   else if (cat === "flask") on = q > 20;
   else if (q > 20) on = !/^rare$/i.test(String(drop?.rarity || ""));
   else if (q >= 20 && /^(rare|magic)$/i.test(String(drop?.rarity || ""))) on = true;
-  if (poe1Gem(drop)) on = q > 0;
+  if (isSkillGem(drop)) on = q > 0;
   if (typeof drop?.pickQuality === "boolean") on = drop.pickQuality;
   const min = hasWantQuality(drop) ? Math.min(cap, Math.max(0, Math.round(Number(drop.wantQuality)))) : q;
   return { value: q, cap, min, on };
@@ -9231,6 +9547,10 @@ function isWeaponEleFlatRoll(roll, drop) {
   // Socketed runes stay in the mod list (RUNE tag / trade). Local weapon ele flats stay EDPS-only.
   if (canonicalRollKind(roll?.kind) === "rune") return false;
   return weaponDpsRollKind(roll) === "eflat";
+}
+
+function weaponEleFlatOnlyForDps(roll, drop) {
+  return isWeaponEleFlatRoll(roll, drop) && !(activeGame() === "poe1" && roll.fractured);
 }
 
 function isFlatDamageRoll(roll) {
@@ -9658,7 +9978,7 @@ function dropPropRows(drop) {
     rows.push({
       id: "",
       pick: "ilvl",
-      label: poe1Gem(drop) ? "Gem level" : "Item level",
+      label: isSkillGem(drop) ? "Gem level" : "Item level",
       value: ilvl.value,
       kind: "",
       tag: "",
@@ -9673,6 +9993,7 @@ function dropPropRows(drop) {
     if (tier > 0) rows.push({ id: "", label: "Map tier", shown: String(tier), kind: "", tag: "", value: tier });
     if (area > 0) rows.push({ id: "", label: "Monster level", shown: String(area), kind: "", tag: "", value: area });
   }
+  if (isSkillGem(drop)) return rows;
   // EE2: Total, Elemental DPS (+ type tags), Physical DPS below
   if (hasEle || (hasPhys && hasChaos)) add("item.total_dps", "Total DPS", dps, "dps");
   if (hasEle) {
@@ -10226,15 +10547,27 @@ function tradeSiteQuery(drop, filters) {
   return { query, sort: { price: "asc" } };
 }
 
-async function poe1OverlayStatFilters(drop, rolls) {
+async function poe1SelectedStatFilters(drop, rolls = pickedRolls(drop)) {
   const picked = rolls.filter(roll => !isTabletUsesRoll(roll.text));
+  if (!picked.length) return [];
   const gem = poe1Gem(drop);
-  const needsCatalog = picked.some(roll => !(gem && knownPoe1ImbuedSupportId(roll.text)));
+  const needsCatalog = picked.some(roll => !roll.totalResistance && !isOriginatorMemoryLine(roll.text) &&
+    !(gem && knownPoe1ImbuedSupportId(roll.text)));
   const index = needsCatalog ? await ensureTradeStats() : null;
-  return mapRollsToTradeFilters(picked, index, true, {
-    props: drop.props, className: drop.className, rarity: drop.rarity,
-    visceraSlot: drop.visceraSlot, fractured: searchFractured(drop),
+  if (needsCatalog && !index?.size) throw new Error("Trade filters could not load. Try Check trade again.");
+  const matched = new Set();
+  const filters = mapRollsToTradeFilters(picked, index, true, {
+    props: drop.props, className: drop.className, baseType: drop.baseType, rarity: drop.rarity,
+    visceraSlot: drop.visceraSlot, fractured: searchFractured(drop), matched,
   }).filter(row => row.id && !String(row.id).startsWith("item."));
+  const missing = picked.filter(roll => !matched.has(roll));
+  if (missing.length) {
+    const text = missing[0].text;
+    const label = text.length > 55 ? text.slice(0, 54) + "…" : text;
+    throw new Error("Trade filter unavailable for " + label + (missing.length > 1 ? " and " + (missing.length - 1) + " more" : ""));
+  }
+  if (filters.length > 12) throw new Error("Trade filters are limited to 12 selected stats. Untick some modifiers.");
+  return filters;
 }
 
 async function tradeSiteUrl(drop) {
@@ -10261,21 +10594,17 @@ async function tradeSiteUrl(drop) {
       filters: {},
     };
     const identity = await poe1TradeIdentity(drop);
-    const typeLine = identity?.type || tradeBaseType(drop);
+    const beast = drop?.beast ? (poe1BeastPriceName(drop) || drop.baseType || drop.name) : "";
+    const typeLine = beast || identity?.type || tradeBaseType(drop);
     const unique = /^unique$/i.test(drop?.rarity || "");
     const tradeName = identity?.name || poe1TradeName(drop);
     if (unique && tradeName && tradeName !== typeLine && !isUnidentifiedLine(tradeName)) {
       query.name = identity?.name ? { option: tradeName, discriminator: identity.discriminator } : tradeName;
     }
-    if (typeLine && (identity || drop.props?.ultimatum || searchExactBase(drop))) {
+    if (typeLine && (beast || identity || drop.props?.ultimatum || searchExactBase(drop))) {
       query.type = identity ? { option: typeLine, discriminator: identity.discriminator } : typeLine;
     }
-    let statFilters = [];
-    try {
-      statFilters = await poe1OverlayStatFilters(drop, pickedRolls(drop));
-    } catch {
-      statFilters = [];
-    }
+    const statFilters = beast ? [] : await poe1SelectedStatFilters(drop);
     query.stats = [{
       type: "and",
       filters: statFilters.map((row) => {
@@ -10374,6 +10703,11 @@ function openTradeWebsite(drop) {
     if (!url) return;
     if (window.chrome?.webview) chrome.webview.postMessage({ type: "open-url", url });
     else window.open(url, "_blank", "noopener");
+  }).catch(error => {
+    const message = error?.message || "Could not build the trade search.";
+    drop.quote = { error: message };
+    drop.quoteTried = false;
+    paintPriceOverlay();
   });
 }
 
@@ -10398,9 +10732,19 @@ function overlayQuoteHtml(drop, logId) {
   return `<button type="button" class="btn gold" data-quote-drop="${esc(drop.id || "")}" data-quote-log="${esc(logId || "")}">${esc(label)}${esc(err)}</button>`;
 }
 
+function overlayOfferAgeHtml(indexed, now) {
+  const at = Date.parse(indexed);
+  if (!Number.isFinite(at)) return '<span title="Listing time unavailable">—</span>';
+  const minutes = Math.max(0, Math.floor((now - at) / 60000));
+  const age = minutes < 1 ? "Just now" : minutes < 60 ? `${minutes}m ago` :
+    minutes < 1440 ? `${Math.floor(minutes / 60)}h ago` : `${Math.floor(minutes / 1440)}d ago`;
+  return `<time datetime="${esc(indexed)}" title="${esc(formatWhen(at))}">${age}</time>`;
+}
+
 function overlayOffersHtml(drop) {
   const offers = drop?.quote?.offers;
   if (!Array.isArray(offers) || !offers.length) return "";
+  const now = Date.now();
   const rows = offers
     .map((offer) => {
       const amount = Number(offer?.amount);
@@ -10408,14 +10752,17 @@ function overlayOffersHtml(drop) {
       const unit = tradeUnit(offer.currency);
       const label = formatAmount(amount, unit);
       const currency = tradeCurrency(unit).name;
-      const who = String(offer.ign || "seller").trim() || "seller";
-      const tag = offer.instant ? "buyout" : "in person";
-      return `<div class="price-overlay-offer"><span class="price-overlay-offer-who">${esc(who)}</span><span class="price-overlay-offer-tag">${esc(tag)}</span><span class="price-overlay-offer-price">${itemIconHtml(currency)}${esc(label)}</span></div>`;
+      return `<tr><td><span class="price-overlay-offer-price" title="${esc(label)}">${itemIconHtml(currency)}<span>${esc(label)}</span></span></td>
+        <td class="price-overlay-offer-age">${overlayOfferAgeHtml(offer.indexed, now)}</td></tr>`;
     })
     .filter(Boolean)
     .join("");
   if (!rows) return "";
-  return `<div class="price-overlay-offers">${rows}</div>`;
+  return `<aside class="price-overlay-side" aria-label="Trade listings">
+    <div class="price-overlay-offers"><table class="price-overlay-offer-table">
+      <thead><tr><th scope="col">Price</th><th scope="col">Listed</th></tr></thead><tbody>${rows}</tbody>
+    </table></div>
+  </aside>`;
 }
 
 function overlayAffixDisplayOrder(groups) {
@@ -10459,7 +10806,8 @@ function overlayHeaderClasses(drop) {
 function priceOverlayHtml(log, drop) {
   if (activeGame() === "poe1" ? poe1GeneralPriceItem(drop) : isClipboardCurrency(drop)) return currencyOverlayHtml(drop);
   const fracturedSearchOn = searchFractured(drop) !== false;
-  const rolls = inspectRolls(drop).filter((roll) => !drop.collapseRes || resistanceValue(roll) == null).map((roll) =>
+  const rolls = inspectRolls(drop).filter((roll) => (!drop.collapseRes || resistanceValue(roll) == null) &&
+    !weaponEleFlatOnlyForDps(roll, drop)).map((roll) =>
     roll?.fractured && !fracturedSearchOn ? { ...roll, fractured: false } : roll
   );
   const order = ["enchant", "corrupt", "rune", "skill", "implicit", "explicit"];
@@ -10535,7 +10883,8 @@ function priceOverlayHtml(log, drop) {
     const tierAttr = tiers.length ? ` data-span-tiers="${esc(encodeSpanTiers(tiers))}"` : "";
     const divAttr = divs ? ` data-span-divs="${n}"` : "";
     const flatAttr = flat ? ` data-span-flat="1"` : "";
-    return `<div class="price-overlay-span"><span>${esc(String(lo))}</span><div class="price-overlay-span-bar"><input type="range" min="${inMin}" max="${inMax}" step="${step}" value="${inVal}" style="--fill:${pct}" data-span-rid="${roll.rid}" data-pick-drop="${esc(drop.id)}" data-pick-log="${esc(log.id)}" data-tier0="${t0}" data-value0="${v0}" data-tier-w="${w}"${tierAttr}${divAttr}${flatAttr} /></div><span>${esc(String(hi))}</span></div>`;
+    const label = clusterPassiveRange(roll, drop) ? ' aria-label="Exact added passive count"' : "";
+    return `<div class="price-overlay-span"><span>${esc(String(lo))}</span><div class="price-overlay-span-bar"><input type="range" min="${inMin}" max="${inMax}" step="${step}" value="${inVal}" style="--fill:${pct}" data-span-rid="${roll.rid}" data-pick-drop="${esc(drop.id)}" data-pick-log="${esc(log.id)}" data-tier0="${t0}" data-value0="${v0}" data-tier-w="${w}"${tierAttr}${divAttr}${flatAttr}${label} /></div><span>${esc(String(hi))}</span></div>`;
   }
   function oneModButton(roll, tag) {
     const on = roll.pick ? " is-on" : "";
@@ -10549,7 +10898,8 @@ function priceOverlayHtml(log, drop) {
     const live = rollHasAffixTiers(roll) && Number(roll.tier) > 0
       ? rollKindLabel(roll, rollTierAtValue(roll, overlaySliderValue(roll)))
       : tag;
-    return `<div class="price-overlay-mod-wrap${on}${ghost}"><div class="price-overlay-mod-line"><button type="button" class="price-overlay-q-toggle" ${pickAttrs(roll)} title="${esc(hint + roll.text)}"><i class="price-overlay-dps-box" aria-hidden="true"></i></button><div class="price-overlay-mod${kind}"><span class="price-overlay-mod-main"><span class="price-overlay-mod-text" ${pickAttrs(roll)}${weaponDpsLineAttrs(roll)}>${overlayModTextHtml(roll)}</span></span><span class="price-overlay-mod-trail">${rollFlatAvgInputHtml(roll)}${pillHtml(live, kind, roll)}</span></div></div>${rollSpanHtml(roll)}</div>`;
+    const dpsAttrs = isWeaponEleFlatRoll(roll, drop) ? "" : weaponDpsLineAttrs(roll);
+    return `<div class="price-overlay-mod-wrap${on}${ghost}"><div class="price-overlay-mod-line"><button type="button" class="price-overlay-q-toggle" ${pickAttrs(roll)} title="${esc(hint + roll.text)}"><i class="price-overlay-dps-box" aria-hidden="true"></i></button><div class="price-overlay-mod${kind}"><span class="price-overlay-mod-main"><span class="price-overlay-mod-text" ${pickAttrs(roll)}${dpsAttrs}>${overlayModTextHtml(roll)}</span></span><span class="price-overlay-mod-trail">${rollFlatAvgInputHtml(roll)}${pillHtml(live, kind, roll)}</span></div></div>${rollSpanHtml(roll)}</div>`;
   }
   function modButtons(list) {
     return affixGroups(list)
@@ -10586,7 +10936,7 @@ function priceOverlayHtml(log, drop) {
   const listedByKind = order
     .map((kind) => ({
       kind,
-      rolls: rolls.filter((roll) => !(activeGame() === "poe1" && drop.props?.factions?.includes(roll.text)) && canonicalRollKind(roll.kind) === kind && !isCharmSlotRoll(roll) && !isWeaponEleFlatRoll(roll, drop)),
+      rolls: rolls.filter((roll) => !(activeGame() === "poe1" && drop.props?.factions?.includes(roll.text)) && canonicalRollKind(roll.kind) === kind && !isCharmSlotRoll(roll)),
     }))
     .filter((group) => group.rolls.length || group.kind === "explicit" && (activeGame() !== "poe1" || !drop.unidentified && inspectRolls(drop).some(roll => canonicalRollKind(roll.kind) === "explicit")) && resistanceTotal(drop).count);
   const modGroupLabels = {
@@ -10636,9 +10986,6 @@ function priceOverlayHtml(log, drop) {
   const exchange = overlayExchangeHaveHtml(log, drop);
   const footBits = [charmExtra, exchange, tradeBtns].filter(Boolean).join("");
   const foot = pickHtml || !footBits ? "" : `<div class="price-overlay-foot">${footBits}</div>`;
-  const side = hasOffers
-    ? `<aside class="price-overlay-side"><div class="price-overlay-side-head"><span class="price-overlay-side-label">${activeGame() === "poe1" ? "PoE 1 trade" : "PoE 2 trade"}</span></div>${offers}</aside>`
-    : "";
   return `
     <article class="price-overlay-card item-tip-card is-item-framed ${esc(kindClass)} ${overlayHeaderClasses(drop)}${hasOffers ? " has-offers" : ""}"${weaponDpsCardAttrs(drop)}>
       <div class="price-overlay-shell">
@@ -10665,7 +11012,7 @@ function priceOverlayHtml(log, drop) {
           </div>
           ${foot}
         </div>
-        ${side}
+      ${offers}
       </div>
     </article>`;
 }
@@ -10685,7 +11032,8 @@ function overlayUniquePickHtml(log, drop) {
         `<button type="button" class="price-overlay-identify-item" data-pick-unique="${esc(row.name)}" data-pick-drop="${esc(drop.id)}" data-pick-log="${esc(log.id)}">${itemIconHtml(row.name, "lg")}<span>${esc(row.name)}</span></button>`
     )
     .join("");
-  return `<div class="price-overlay-identify"><div class="price-overlay-identify-label">Which ${esc(base)}?</div><div class="price-overlay-identify-grid">${btns}</div></div>`;
+  const jewelGrid = activeGame() === "poe1" && /\bjewels?\b/i.test(drop.className || "") ? " is-poe1-jewel-picker" : "";
+  return `<div class="price-overlay-identify"><div class="price-overlay-identify-label">Which ${esc(base)}?</div><div class="price-overlay-identify-grid${jewelGrid}">${btns}</div></div>`;
 }
 
 function paintPriceOverlay(forceInApp = false, fresh = false) {
@@ -11166,7 +11514,7 @@ function rollChipsHtml(drop, logId) {
   if (!rolls.length && !flag && !ravenFlag && !fracturedFlag && !unidFlag) return "";
   return `<div class="roll-chips">${ravenFlag}${fracturedFlag}${unidFlag}${flag}${rolls
     .map((roll, i) => {
-      if (isWeaponEleFlatRoll(roll, drop)) return "";
+      if (weaponEleFlatOnlyForDps(roll, drop)) return "";
       const label = shortRoll(roll.text);
       if (!label) return "";
       const kind = rollKindClass(roll);
@@ -11184,9 +11532,9 @@ function tradeWaiting() {
 
 async function quoteRolledDrop(log, drop, force = true, auto = false) {
   const poe1BeastTrade = activeGame() === "poe1" && drop?.beast && !poe1BeastPriceName(drop);
-  // Automatically check PoE 1 uniques, and captured beasts that poe.ninja does not list.
-  if (!drop?.manualQuoteRequested && !(auto && activeGame() === "poe1" &&
-      ((/^unique$/i.test(drop?.rarity || "") && !unidentifiedUniqueNeedsPick(drop)) || poe1BeastTrade))) return;
+  const uniqueAuto = auto && /^unique$/i.test(drop?.rarity || "") && !unidentifiedUniqueNeedsPick(drop);
+  // Automatically check uniques, and PoE 1 beasts that poe.ninja does not list.
+  if (!drop?.manualQuoteRequested && !uniqueAuto && !(auto && poe1BeastTrade)) return;
   delete drop.manualQuoteRequested;
   if (auto && inspectTarget()?.drop !== drop) return;
   if (drop?.uiPreview) return;
@@ -11241,7 +11589,7 @@ async function quoteRolledDrop(log, drop, force = true, auto = false) {
       extra.filters = [];
       extra.exactBase = true;
     } else if (poe1) {
-      const statFilters = await poe1OverlayStatFilters(drop, picked);
+      const statFilters = await poe1SelectedStatFilters(drop, picked);
       if (!current()) return;
       const markFilters = poe1MarkFilters(drop);
       extra.filters = markFilters.filter(row => row.id.startsWith("ultimatum.")).concat(
@@ -11310,7 +11658,7 @@ async function quoteRolledDrop(log, drop, force = true, auto = false) {
     const raw = String(err?.message || err || "");
     const error = /element of type|target element has type|json/i.test(raw) ? "trade search failed" : raw;
     drop.quote = drop.quote || { listings: 0, league, at: Date.now(), error };
-    if (/rate limited/i.test(raw)) drop.quoteTried = false;
+    if (/rate limited/i.test(raw) || (poe1 && /^Trade filter/i.test(raw))) drop.quoteTried = false;
   } finally {
     if (giveUp) clearTimeout(giveUp);
     const mine = drop.quoting === request;
@@ -11422,7 +11770,7 @@ function ingestClipboardItem(text, mode) {
     }
     if (parsed.props) drop.props = parsed.props;
     if (parsed.usesRemaining > 0) drop.usesRemaining = parsed.usesRemaining;
-    if (parsed.runeSockets > 0 && canHaveRunes(parsed)) {
+    if (parsed.runeSockets > 0 && (canHaveRunes(parsed) || (activeGame() !== "poe1" && isSkillGem(parsed)))) {
       drop.runeSockets = parsed.runeSockets;
       if (parsed.socketColors?.length) drop.socketColors = parsed.socketColors;
       if (activeGame() === "poe1") {
@@ -11497,6 +11845,40 @@ function lastCompanionView() {
   const view = state.lastCompanionViews?.[game];
   if (COMPANION_VIEWS.has(view) && !(game === "poe1" && view === "dash")) return view;
   return game === "poe1" ? "econ" : "dash";
+}
+
+function rememberEconPlace() {
+  const game = activeGame() === "poe1" ? "poe1" : "poe2";
+  const allowed = new Set(ninjaTypes());
+  const types = (ui.econTypes || []).filter((type) => allowed.has(type));
+  const place = {
+    mode: ui.econMode === "trend" ? "trend" : "browse",
+    all: !!ui.econAll,
+    types: types.length ? types : ["Currency"],
+  };
+  const prev = state.econPlace?.[game];
+  if (prev && prev.mode === place.mode && !!prev.all === place.all && JSON.stringify(prev.types) === JSON.stringify(place.types)) return;
+  state.econPlace = { ...(state.econPlace || {}), [game]: place };
+  try { save(); } catch { /* the category still shows this session */ }
+}
+
+function restoreEconPlace() {
+  const game = activeGame() === "poe1" ? "poe1" : "poe2";
+  if (game === "poe2") ui.econLimit = 100;
+  const place = state.econPlace?.[game];
+  const allowed = new Set(ninjaTypes());
+  const types = (Array.isArray(place?.types) ? place.types : []).filter((type) => allowed.has(type));
+  if (!place || !types.length) {
+    ui.econMode = "browse";
+    ui.econAll = true;
+    ui.econTypes = ["Currency"];
+    ui.econType = "Currency";
+    return;
+  }
+  ui.econMode = place.mode === "trend" ? "trend" : "browse";
+  ui.econAll = !!place.all;
+  ui.econTypes = ui.econAll ? types : types.slice(0, 1);
+  ui.econType = ui.econTypes[0];
 }
 
 function rememberCompanionView() {
@@ -11709,41 +12091,25 @@ function gatherEconRows() {
 
 function pickEconCat(type) {
   ui.econLimit = 100;
-  if (activeGame() === "poe1" || ui.econMode === "browse") {
-    ui.econAll = false;
-    ui.econTypes = [type];
-    ui.econType = type;
-    return;
-  }
-  if (ui.econAll) {
-    ui.econAll = false;
-    ui.econTypes = [type];
-    ui.econType = type;
-    return;
-  }
-  const next = new Set(ui.econTypes);
-  if (next.has(type)) next.delete(type);
-  else next.add(type);
-  const types = ninjaTypes().filter((item) => next.has(item));
-  if (!types.length) {
-    ui.econAll = true;
-    ui.econType = type;
-    return;
-  }
-  ui.econTypes = types;
-  ui.econType = types[0];
+  ui.econAll = false;
+  ui.econTypes = [type];
+  ui.econType = type;
+  rememberEconPlace();
 }
 
 function pickEconAll() {
+  if (activeGame() === "poe2") ui.econLimit = 100;
   ui.econAll = true;
+  rememberEconPlace();
 }
 
 function syncEconMode(mode) {
   ui.econMode = mode;
-  if ((mode === "browse" || activeGame() === "poe1") && !ui.econAll && selectedEconTypes().length > 1) {
+  if (!ui.econAll && selectedEconTypes().length > 1) {
     ui.econTypes = [selectedEconTypes()[0]];
     ui.econType = ui.econTypes[0];
   }
+  rememberEconPlace();
 }
 
 function dedupeEconItems(rows) {
@@ -11765,26 +12131,41 @@ function econRows(type) {
   const bag = econPrices();
   const poe1 = activeGame() === "poe1";
   const table = bag.tables[type];
-  const showLowConfidence = !poe1 || ui.econShowLowConfidence;
+  const showLowConfidence = ui.econShowLowConfidence;
   const cacheKey = type + ":" + !!showLowConfidence;
-  const cached = poe1 ? poe1EconRowsCache.get(cacheKey) : null;
+  const cache = poe1 ? poe1EconRowsCache : poe2EconRowsCache;
+  const cached = cache.get(cacheKey);
   let rows = cached?.table === table ? cached?.rows : null;
   if (!rows) {
     rows = prepareEconRows(table || [], type, showLowConfidence);
-    if (poe1) poe1EconRowsCache.set(cacheKey, { table, rows });
+    cache.set(cacheKey, { table, rows });
   }
   if (poe1 && type === "SkillGem" && (ui.gemLevel || ui.gemQuality || ui.gemCorrupt)) {
     rows = rows.filter(row => (!ui.gemLevel || Number(row.gemLevel) === Number(ui.gemLevel)) &&
       (!ui.gemQuality || Number(row.gemQuality || 0) === Number(ui.gemQuality)) &&
       (!ui.gemCorrupt || Boolean(row.corrupted) === (ui.gemCorrupt === "yes")));
   }
+  if (!poe1 && type === "UncutGems" && !ui.econAll && ui.uncutGemLevel) {
+    rows = rows.filter(row => Number(/\(Level (\d+)\)\s*$/i.exec(row.name)?.[1]) === Number(ui.uncutGemLevel));
+  }
   const q = ui.econSearch.trim().toLowerCase();
   if (q) rows = rows.filter(row => `${row.name} ${row.baseType || ""} ${row.variant || ""} ${row.levelRequired || ""}`.toLowerCase().includes(q));
   return rows;
 }
 
+function rowLowConfidence(row) {
+  if (row?.lowConfidence) return true;
+  const count = Number(row?.sampleCount);
+  if (Number.isFinite(count) && count < 5) return true;
+  if (activeGame() === "poe2" && row?.kind === "item") {
+    const listings = Number(row?.listings);
+    return Number.isFinite(listings) && listings < 5;
+  }
+  return false;
+}
+
 function prepareEconRows(table, type, showLowConfidence) {
-  const rows = table.filter(row => showLowConfidence || !row.lowConfidence).map(row => ({ ...row, type: row.type || type }));
+  const rows = table.filter(row => showLowConfidence || !rowLowConfidence(row)).map(row => ({ ...row, type: row.type || type }));
   if (econItemTypes().includes(type)) return dedupeEconItems(rows);
   const merged = new Map();
   for (const row of rows) {
@@ -11864,7 +12245,7 @@ function econRowHtml(row, type) {
     .filter(Boolean)
     .join(" · ");
   const priced = Number.isFinite(row.amount) || Number.isFinite(row.divine);
-  const lowConfidence = activeGame() === "poe1" && row.lowConfidence;
+  const lowConfidence = rowLowConfidence(row);
   const art = gameIcon(row.icon);
   return `<button class="econ-row${open ? " is-open" : ""}" type="button" aria-label="${esc(title + ', ' + extra)}" data-econ-open="${esc(row.name)}" data-econ-id="${esc(String(row.ninjaId ?? ""))}" data-econ-kind="${esc(row.kind || "")}" data-econ-type="${esc(cat)}">
     <span class="econ-art" ${itemHoverAttr(title)}>${art ? `<img class="item-icon" src="${esc(art)}" alt="" draggable="false" onerror="this.remove()" />` : itemIconHtml(title, "", true)}</span>
@@ -11878,7 +12259,7 @@ function econRowHtml(row, type) {
 }
 
 function econTrendHtml(spark) {
-  if (activeGame() === "poe1" && sparkPoints(spark.data).length < 2) {
+  if (sparkPoints(spark.data).length < 2) {
     return '<span class="chg flat" title="Not enough data for a 7-day trend">—</span>';
   }
   return changeHtml(spark.change);
@@ -11889,12 +12270,58 @@ function rowPriceLabel(row) {
   return formatDivine(divine);
 }
 
+function cachedItemHistory(row) {
+  const cached = econPrices().history?.[`${row.type}:${row.ninjaId}`];
+  if (cached && typeof cached.then !== "function" && historyPoints(cached).length >= 2) return cached;
+  return null;
+}
+
+function itemHistoryNote(row) {
+  const unit = row.unit || "exalted";
+  const spark = row.spark || { data: [], change: 0 };
+  const unitLabel = unit === "exalted" ? "exalted" : unit === "chaos" ? "chaos" : "divine";
+  return `<p class="muted">League history in ${unitLabel} · last change ${changeHtml(spark.change)}</p>`;
+}
+
+function exchangeHistoryHtml(details, poe1) {
+  const pairIds = poe1 ? ["chaos", "divine"] : ["divine", "exalted", "chaos"];
+  if (!Array.isArray(details?.pairs)) return "";
+  return details.pairs.map((pair) => {
+    if (!Array.isArray(pair?.history) || !pairIds.includes(pair.id)) return "";
+    const points = new Map();
+    for (const sample of pair.history) {
+      const timestamp = Date.parse(sample?.timestamp);
+      const rate = Number(sample?.rate);
+      if (Number.isFinite(timestamp) && Number.isFinite(rate) && rate > 0) {
+        points.set(timestamp, { daysAgo: -timestamp / 86400000, value: rate, time: timestamp });
+      }
+    }
+    const plot = historySvg([...points.values()], pair.id);
+    return plot ? `<p class="muted">${esc(currencyNameForUnit(pair.id))} exchange history</p>${plot}` : "";
+  }).filter(Boolean).join("");
+}
+
+function cachedExchangeDetails(row) {
+  const poe1 = activeGame() === "poe1";
+  const bag = poe1 ? poe1Prices : prices;
+  const id = poe1 ? (row.detailsId || row.ninjaId) : row.detailsId;
+  if (!id || bag.league !== econLeagueName()) return null;
+  const root = poe1 ? "/poe1/api/economy/" : "/poe2/api/economy/";
+  const path = root + "exchange/current/details?" + new URLSearchParams({ league: econLeagueName(), type: row.type, id });
+  return bag.history[path]?.details || null;
+}
+
 function econChartHtml() {
   const row = ui.econChart;
   if (!row) return "";
   const spark = row.spark || { data: [], change: 0 };
-  const loading = activeGame() === "poe1" && row.kind === "exchange" && (row.detailsId || row.ninjaId)
-    && sparkPoints(spark.data).length < 2;
+  const poe1 = activeGame() === "poe1";
+  const itemSeries = row.kind === "item" ? cachedItemHistory(row) : null;
+  const exchangeDetails = row.kind === "exchange" ? cachedExchangeDetails(row) : null;
+  const plot = itemSeries
+    ? historySvg(itemSeries, row.unit || "exalted", true)
+    : exchangeHistoryHtml(exchangeDetails, poe1);
+  const body = plot || `<div class="econ-chart-pending"></div>`;
   return `<div class="econ-chart" id="econ-chart">
     <div class="econ-chart-head">
       <div class="econ-chart-title" ${itemHoverAttr(row.name)}>
@@ -11906,46 +12333,51 @@ function econChartHtml() {
       </div>
       <button class="btn ghost" data-econ-chart-close type="button">Close</button>
     </div>
-    <div id="econ-chart-body">${loading ? '<p class="muted">Loading exchange history…</p>' : sparkSvg(spark.data, spark.change, true)}</div>
+    <div id="econ-chart-body">${body}</div>
+    ${row.kind === "item" ? itemHistoryNote(row) : ""}
     <p class="muted">${esc(rowPriceLabel(row))}</p>
   </div>`;
 }
 
-async function fillPoe1ExchangeChart(row) {
+function placeEconChart(anchor) {
+  document.getElementById("econ-chart")?.remove();
+  document.querySelectorAll(".econ-row.is-open").forEach((el) => el.classList.remove("is-open"));
+  if (!ui.econChart) return;
+  const id = String(ui.econChart.ninjaId ?? "");
+  const button = anchor?.matches?.("[data-econ-open]") ? anchor : [...document.querySelectorAll("[data-econ-open]")].find((el) => el.dataset.econOpen === ui.econChart.name && String(el.dataset.econId ?? "") === id);
+  if (!button) return;
+  button.classList.add("is-open");
+  button.insertAdjacentHTML("afterend", econChartHtml());
+  fillEconChart();
+}
+
+async function fillExchangeChart(row) {
+  const poe1 = activeGame() === "poe1";
   const league = econLeagueName();
-  if (poe1Prices.league !== league) return;
-  const path = "/poe1/api/economy/exchange/current/details?" + new URLSearchParams({
-    league, type: row.type, id: row.detailsId || row.ninjaId,
-  });
-  const cache = poe1Prices.history;
+  const bag = poe1 ? poe1Prices : prices;
+  if (bag.league !== league) return;
+  const id = poe1 ? (row.detailsId || row.ninjaId) : row.detailsId;
+  if (!id) return;
+  const root = poe1 ? "/poe1/api/economy/" : "/poe2/api/economy/";
+  const path = root + "exchange/current/details?" + new URLSearchParams({ league, type: row.type, id });
+  const cache = bag.history;
   const request = cache[path] ??= ninjaFetch(path);
-  const currentMount = () => ui.econChart === row && activeGame() === "poe1" && econLeagueName() === league
+  if (request.details) return;
+  const currentMount = () => ui.econChart === row && activeGame() === (poe1 ? "poe1" : "poe2") && econLeagueName() === league
     ? document.getElementById("econ-chart-body") : null;
-  const hasSummary = sparkPoints(row.spark?.data).length >= 2;
   try {
     const details = await request;
+    request.details = details;
     const mount = currentMount();
     if (!mount) return;
     if (!Array.isArray(details?.pairs)) throw new Error("Invalid exchange history");
-    const charts = details.pairs.map(pair => {
-      if (!Array.isArray(pair?.history) || !["chaos", "divine"].includes(pair.id)) return "";
-      const points = new Map();
-      for (const sample of pair.history) {
-        const timestamp = Date.parse(sample?.timestamp);
-        const rate = Number(sample?.rate);
-        if (Number.isFinite(timestamp) && Number.isFinite(rate) && rate > 0) {
-          points.set(timestamp, { daysAgo: -timestamp / 86400000, value: rate });
-        }
-      }
-      const plot = historySvg([...points.values()], pair.id);
-      return plot ? `<p class="muted">${esc(currencyNameForUnit(pair.id))} exchange history</p>${plot}` : "";
-    }).filter(Boolean);
-    if (charts.length) mount.innerHTML = charts.join("");
-    else if (!hasSummary) mount.innerHTML = sparkSvg([], 0, true);
+    const charts = exchangeHistoryHtml(details, poe1);
+    if (charts) mount.innerHTML = charts;
+    else mount.innerHTML = `<p class="muted">Not enough history yet this league.</p>`;
   } catch {
     if (cache[path] === request) delete cache[path];
     const mount = currentMount();
-    if (mount && !hasSummary) mount.innerHTML = '<p class="muted">Could not load exchange history.</p>';
+    if (mount) mount.innerHTML = '<p class="muted">Could not load exchange history.</p>';
   }
 }
 
@@ -11953,15 +12385,17 @@ async function fillEconChart() {
   const row = ui.econChart;
   const mount = document.getElementById("econ-chart-body");
   if (!row || !mount) return;
-  if (activeGame() === "poe1" && row.kind === "exchange" && (row.detailsId || row.ninjaId)) {
-    return fillPoe1ExchangeChart(row);
+  if (row.kind === "exchange" && (row.detailsId || (activeGame() === "poe1" && row.ninjaId))) {
+    return fillExchangeChart(row);
   }
   if (row.kind !== "item" || row.ninjaId == null || row.ninjaId === "") return;
   const key = `${row.type}:${row.ninjaId}`;
   const unit = row.unit || "exalted";
   try {
     const bag = econPrices();
-    if (!bag.history[key]) {
+    const cached = bag.history[key];
+    if (cached && typeof cached.then !== "function" && historyPoints(cached).length >= 2) return;
+    if (!cached) {
       const q = encodeURIComponent(econLeagueName());
       const root = activeGame() === "poe1" ? "/poe1/api/economy/" : "/poe2/api/economy/";
       bag.history[key] = await ninjaFetch(
@@ -11969,12 +12403,8 @@ async function fillEconChart() {
       );
     }
     if (ui.econChart !== row || !document.getElementById("econ-chart-body")) return;
-    const plot = historySvg(bag.history[key], unit);
-    if (plot) {
-      const spark = row.spark || { data: [], change: 0 };
-      const unitLabel = unit === "exalted" ? "exalted" : unit === "chaos" ? "chaos" : "divine";
-      mount.innerHTML = plot + `<p class="muted">League history in ${unitLabel} · last change ${changeHtml(spark.change)}</p>`;
-    }
+    const plot = historySvg(bag.history[key], unit, true);
+    if (plot) mount.innerHTML = plot;
   } catch {
     /* keep the 7-day sparkline */
   }
@@ -11986,8 +12416,7 @@ function trendChange(row) {
 }
 
 function trendingLists() {
-  const all = gatherEconRows();
-  const rows = activeGame() === "poe1" ? all.filter(row => sparkPoints(row.spark?.data).length >= 2) : all;
+  const rows = gatherEconRows().filter(row => sparkPoints(row.spark?.data).length >= 2);
   const byAbs = (a, b) => Math.abs(trendChange(b)) - Math.abs(trendChange(a)) || a.name.localeCompare(b.name);
   const up = rows.filter((row) => trendChange(row) >= 0.05).sort(byAbs);
   const down = rows.filter((row) => trendChange(row) <= -0.05).sort(byAbs);
@@ -12035,7 +12464,10 @@ function renderEcon() {
   } else if (ui.econMode === "trend") {
     const { up, down, flat } = trendingLists();
     if (!up.length && !down.length && !flat.length) {
-      body = `<p class="muted">${ui.econSearch ? "No matches moving right now." : "No listings in this category yet. Use Check prices in the header."}</p>`;
+      const empty = activeGame() === "poe2"
+        ? "No items with enough 7-day price history."
+        : ui.econSearch ? "No matches moving right now." : "No listings in this category yet. Use Check prices in the header.";
+      body = `<p class="muted">${empty}</p>`;
     } else {
       const movers = up.length || down.length;
       const scopeLabel = ui.econAll
@@ -12063,7 +12495,7 @@ function renderEcon() {
     if (!rows.length) {
       body = `<p class="muted">${ui.econSearch ? "No matches in this category." : "No listings in this category yet."}</p>`;
     } else {
-      const limit = activeGame() === "poe1" ? ui.econLimit || 100 : rows.length;
+      const limit = ui.econLimit || 100;
       body = `<div class="econ-list">${rows.slice(0, limit).map((row) => econRowHtml(row, row.type)).join("")}</div>${limit < rows.length ? '<button type="button" class="btn" data-econ-more>Show more</button>' : ""}`;
     }
   }
@@ -12082,7 +12514,7 @@ function renderEcon() {
           <div class="econ-tools">
             ${modes}
             <input id="econ-search" type="search" placeholder="${esc(searchHint)}" value="${esc(ui.econSearch)}" />
-            ${activeGame() === "poe1" ? `<label title="Include items priced from fewer than five listings"><input type="checkbox" data-econ-low-confidence ${ui.econShowLowConfidence ? "checked" : ""}> Show low confidence</label>` : ""}
+            <label title="${activeGame() === "poe1" ? "Include items poe.ninja marks low confidence, under five samples" : "Include items with under five listings"}"><input type="checkbox" data-econ-low-confidence ${ui.econShowLowConfidence ? "checked" : ""}> Show low confidence</label>
           </div>
         </div>
         <div class="filters econ-cats">${chips}</div>
@@ -12090,6 +12522,8 @@ function renderEcon() {
         <label>Level <input type="number" min="1" max="40" data-gem-filter="gemLevel" value="${esc(ui.gemLevel || "")}" placeholder="Any"></label>
         <label>Quality <input type="number" min="0" max="100" data-gem-filter="gemQuality" value="${esc(ui.gemQuality || "")}" placeholder="Any"></label>
         <label>Corruption <select data-gem-filter="gemCorrupt"><option value="">Any</option><option value="yes" ${ui.gemCorrupt === "yes" ? "selected" : ""}>Corrupted</option><option value="no" ${ui.gemCorrupt === "no" ? "selected" : ""}>Uncorrupted</option></select></label></div>` : ""}
+        ${activeGame() === "poe2" && types.length === 1 && types[0] === "UncutGems" ? `<div class="filters">
+        <label>Level <input type="number" min="1" max="40" data-gem-filter="uncutGemLevel" value="${esc(ui.uncutGemLevel || "")}" placeholder="Any"></label></div>` : ""}
         ${body}
       </article>
     </section>
@@ -12153,20 +12587,6 @@ function backupFolderLabel() {
     return parts.at(-1) || backupInfo.folder;
   }
   return "Downloads";
-}
-
-async function refreshBackupInfo() {
-  if (!window.chrome?.webview) return;
-  try {
-    applyBackupInfo(await webviewJson({ type: "backup-info" }, 8000, "backup info timed out"));
-    if (ui.view === "settings") render();
-  } catch {
-    /* keep last known folder */
-  }
-}
-
-function placeButtons() {
-  return `<button class="btn ghost" data-backup-where="browse" type="button">Choose folder…</button>`;
 }
 
 let backupBusy = false;
@@ -12532,7 +12952,41 @@ function savedPoe1Tabs(league) {
   if (!Array.isArray(rows)) return [];
   return rows
     .filter((tab) => Number.isInteger(Number(tab?.index)) && tab?.name)
-    .map(tab => ({ index: Number(tab.index), name: poe1TabName(tab.name), type: String(tab.type || ""), colour: String(tab.colour || ""), hidden: !!tab.hidden }));
+    .map(normalizePoe1Tab);
+}
+
+function normalizePoe1Tab(tab) {
+  return {
+    index: Number(tab.index), id: String(tab.id || ""), name: poe1TabName(tab.name),
+    type: String(tab.type || ""), colour: String(tab.colour || ""), hidden: !!tab.hidden,
+  };
+}
+
+function poe1TabIndexMap(previous, next) {
+  const mapping = new Map();
+  const available = new Map(next.map(tab => [tab.index, tab]));
+  const match = (tab, replacement) => {
+    mapping.set(String(tab.index), String(replacement.index));
+    available.delete(replacement.index);
+  };
+  const byId = new Map(next.filter(tab => tab.id).map(tab => [tab.id, tab]));
+  for (const tab of previous) {
+    const replacement = byId.get(tab.id);
+    if (replacement && available.has(replacement.index)) match(tab, replacement);
+  }
+  const key = tab => JSON.stringify([tab.type, tab.name.trim().toLowerCase()]);
+  for (const tab of previous) {
+    if (mapping.has(String(tab.index)) || previous.some(other => other !== tab && key(other) === key(tab))) continue;
+    const candidates = next.filter(other => key(other) === key(tab) && !(tab.id && other.id));
+    if (candidates.length === 1 && available.has(candidates[0].index)) match(tab, candidates[0]);
+  }
+  for (const tab of previous) {
+    if (mapping.has(String(tab.index))) continue;
+    const replacement = available.get(tab.index);
+    if (replacement && !(tab.id && replacement.id) &&
+      (!tab.type || !replacement.type || tab.type === replacement.type)) match(tab, replacement);
+  }
+  return mapping;
 }
 
 function rememberPoe1Tabs(league, tabs) {
@@ -12542,28 +12996,61 @@ function rememberPoe1Tabs(league, tabs) {
 
 function applyPoe1StashTabs(draft, tabs) {
   if (!Array.isArray(tabs)) return;
+  const previous = draft.poe1Tabs;
   const next = tabs.filter(tab => Number.isInteger(tab?.index) && tab.index >= 0 && tab.index <= 500 && tab.name)
-    .map(tab => ({ index: tab.index, name: poe1TabName(tab.name), type: String(tab.type || ""), colour: String(tab.colour || ""), hidden: !!tab.hidden }));
+    .map(normalizePoe1Tab);
+  const mapping = previous.length ? poe1TabIndexMap(previous, next) : null;
+  const saved = state.poe1StashOn?.[draft.league];
+  if (mapping && saved) {
+    const moved = Object.fromEntries(Object.entries(saved)
+      .filter(([index]) => mapping.has(index))
+      .map(([index, tracked]) => [mapping.get(index), tracked]));
+    state.poe1StashOn = { ...state.poe1StashOn, [draft.league]: moved };
+  }
   draft.poe1Tabs = next;
   draft.tabsAsked = true;
-  const names = new Map(next.map(tab => [String(tab.index), tab.name]));
-  for (const slot of draft.slots) {
-    if (names.has(slot.stash)) slot.stashName = names.get(slot.stash);
+  const tracked = next.filter(tab => poe1StashOn(tab.index));
+  if (tracked.length > POE1_WEALTH_TAB_LIMIT) {
+    const existing = new Set(mapping?.values());
+    const bag = { ...state.poe1StashOn?.[draft.league] };
+    const defaults = tracked.filter(tab => !existing.has(String(tab.index)) && !Object.hasOwn(bag, tab.index));
+    const room = Math.max(0, POE1_WEALTH_TAB_LIMIT - (tracked.length - defaults.length));
+    const overflow = defaults.slice(room);
+    if (overflow.length) {
+      for (const tab of overflow) bag[tab.index] = false;
+      state.poe1StashOn = { ...state.poe1StashOn, [draft.league]: bag };
+    }
   }
-  draft.slots = draft.slots.filter(slot => names.has(slot.stash));
-  if (draft.stashFilter && !names.has(draft.stashFilter)) draft.stashFilter = "";
+  const names = new Map(next.map(tab => [String(tab.index), tab.name]));
+  draft.slots = draft.slots.filter(slot => {
+    const index = mapping ? mapping.get(slot.stash) : slot.stash;
+    if (!names.has(index)) return false;
+    slot.stash = index;
+    slot.stashName = names.get(index);
+    return true;
+  });
+  if (draft.stashFilter) {
+    const index = mapping ? mapping.get(draft.stashFilter) : draft.stashFilter;
+    draft.stashFilter = names.has(index) ? index : "";
+  }
   if (JSON.stringify(next) !== JSON.stringify(savedPoe1Tabs(draft.league))) rememberPoe1Tabs(draft.league, next);
 }
 
+function poe1StashUnavailable(tab) {
+  return /^(?:map|unique)stash$/i.test(String(tab?.type || "").trim());
+}
+
 function poe1StashOn(index) {
-  const bag = state.poe1StashOn?.[wealthLeague()];
   const key = String(index);
+  const rows = ui.wealth?.poe1Tabs?.length ? ui.wealth.poe1Tabs : savedPoe1Tabs(wealthLeague());
+  const tab = rows.find(tab => String(tab.index) === key);
+  if (poe1StashUnavailable(tab)) return false;
+  const bag = state.poe1StashOn?.[wealthLeague()];
   if (bag && Object.prototype.hasOwnProperty.call(bag, key)) {
     const value = bag[key];
     return typeof value === "string" ? !/^(?:false|0)$/i.test(value.trim()) && !!value.trim() : !!value;
   }
-  const rows = ui.wealth?.poe1Tabs?.length ? ui.wealth.poe1Tabs : savedPoe1Tabs(wealthLeague());
-  return !rows.find(tab => String(tab.index) === key)?.hidden;
+  return !tab?.hidden;
 }
 
 function queuePoe1Tabs(draft) {
@@ -12574,40 +13061,40 @@ function queuePoe1Tabs(draft) {
 }
 
 const POE1_STASH_ICONS = {
-  normalstash: ["Regular", "", "", "▤"],
-  premiumstash: ["Premium", "", "", "◆"],
-  quadstash: ["Quad", "", "", "⊞"],
-  folder: ["Folder", "", "", "▦"],
-  folderstash: ["Folder", "", "", "▦"],
-  currencystash: ["Currency", "Currency", "Chaos Orb"],
-  fragmentstash: ["Fragments", "Fragment", "Fragment of Knowledge"],
-  divinationcardstash: ["Divination cards", "DivinationCard", "The Apothecary"],
-  mapstash: ["Maps", "Map", ""],
-  scarabstash: ["Scarabs", "Scarab", ""],
-  essencestash: ["Essences", "Essence", ""],
-  delvestash: ["Delve", "Fossil", ""],
-  deliriumstash: ["Delirium", "Fragment", "Simulacrum"],
-  blightstash: ["Blight", "Oil", ""],
-  ultimatumstash: ["Ultimatum", "InscribedUltimatum", ""],
-  metastash: ["Metamorph", "", "Prismatic Catalyst"],
-  metamorphstash: ["Metamorph", "", "Prismatic Catalyst"],
-  gemstash: ["Gems", "SkillGem", "Fireball"],
-  flaskstash: ["Flasks", "UniqueFlask", ""],
-  uniquestash: ["Uniques", "UniqueAccessory", ""],
+  normalstash: ["Regular", "BlankTabIcon"],
+  premiumstash: ["Premium", "PremiumTabIcon"],
+  quadstash: ["Quad", "QuadTabIcon"],
+  folder: ["Folder", "StashFolderTabIcon"],
+  folderstash: ["Folder", "StashFolderTabIcon"],
+  currencystash: ["Currency", "CurrencyTabIcon"],
+  fragmentstash: ["Fragments", "FragmentTabIcon"],
+  divinationcardstash: ["Divination cards", "DivinationTabIcon"],
+  mapstash: ["Maps", "MapTabIcon"],
+  scarabstash: ["Scarabs"],
+  essencestash: ["Essences", "EssenceTabIcon"],
+  delvestash: ["Delve", "DelveTabIcon"],
+  deliriumstash: ["Delirium", "DeliriumTabIcon"],
+  blightstash: ["Blight", "BlightTabIcon"],
+  ultimatumstash: ["Ultimatum", "MetamorphTabIcon"],
+  metastash: ["Metamorph", "MetamorphTabIcon"],
+  metamorphstash: ["Metamorph", "MetamorphTabIcon"],
+  gemstash: ["Gems", "GemStash"],
+  flaskstash: ["Flasks", "FlaskStash"],
+  uniquestash: ["Uniques", "UniqueTabIcon"],
+  breachstash: ["Breach", "BreachTabIcon"],
+  tradestash: ["Merchant's", "BlankTabIcon"],
 };
 
 function poe1StashTabIcon(tab) {
   const type = String(tab.type || "").trim();
   const key = type.toLowerCase();
-  const [label, category, representative, glyph = "▤"] = (Object.hasOwn(POE1_STASH_ICONS, key) && POE1_STASH_ICONS[key]) ||
+  const [label, file] = (Object.hasOwn(POE1_STASH_ICONS, key) && POE1_STASH_ICONS[key]) ||
     [type ? type.replace(/Stash$/i, "").replace(/([a-z])([A-Z])/g, "$1 $2") : "Stash"];
-  const rows = poe1Prices.league === wealthLeague() ? poe1Prices.tables[category] || [] : [];
-  const icon = representative
-    ? rows.find(row => namesMatch(row.name, representative) && row.icon)?.icon || lookupIcon(representative)
-    : rows.find(row => row.icon)?.icon;
-  const src = gameIcon(icon);
+  const src = file ? `https://cdn.poedb.tw/image/Art/2DArt/UIImages/InGame/MTX/${file}.webp`
+    : key === "scarabstash" && poe1Prices.league === wealthLeague()
+      ? gameIcon(poe1Prices.tables.Scarab?.find(row => row.icon)?.icon) : "";
   return `<span class="wealth-tab-icon" role="img" aria-label="${esc((label || "Stash") + " tab")}" title="${esc((label || "Stash") + " tab")}">
-    ${src ? `<img src="${esc(src)}" alt="" loading="lazy">` : `<span aria-hidden="true">${glyph}</span>`}</span>`;
+    ${src ? `<img src="${esc(src)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '<span aria-hidden="true">▤</span>'}</span>`;
 }
 
 function poe1StashAccent(tab) {
@@ -12617,41 +13104,98 @@ function poe1StashAccent(tab) {
 function poe1WealthSidebar(draft, tabs, totals) {
   const all = Array.isArray(draft.poe1Tabs) && draft.poe1Tabs.length ? draft.poe1Tabs : tabs;
   const shown = all.filter(tab => poe1StashOn(tab.index ?? tab.id));
-  const hidden = all.filter(tab => !poe1StashOn(tab.index ?? tab.id));
-  const tracked = shown.length;
-  const hiddenOpen = !!draft.hiddenOpen && hidden.length > 0;
   const stashRow = tab => {
     const id = String(tab.index ?? tab.id);
     const value = totals.get(id);
     return `<div class="wealth-stash-row"${poe1StashAccent(tab)}>
-      <input type="checkbox" data-poe1-stash="${esc(id)}" ${poe1StashOn(id) ? "checked" : ""} ${draft.busy ? "disabled" : ""} aria-label="${poe1StashOn(id) ? "Hide" : "Show"} ${esc(tab.name)}">
       <button type="button" data-wealth-select-tab="${esc(id)}" aria-pressed="${draft.stashFilter === id}">
         <span class="wealth-tab-name">${poe1StashTabIcon(tab)}<span>${esc(tab.name)}</span></span>${value > 0 ? `<small>${esc(wealthAmountText(value, "divine"))}</small>` : ""}
       </button>
     </div>`;
   };
   return `<aside class="panel wealth-stash-sidebar">
-    <h3>Stash tabs</h3>
-    <div class="wealth-price-options">
-      <label for="wealth-min-chaos" title="Uses the total value of each row in the item table">Minimum stack value</label>
-      <span><input type="number" id="wealth-min-chaos" min="0" max="1000000000" step="1" value="${esc(poe1WealthMinChaos())}" ${draft.busy ? "disabled" : ""}> Chaos</span>
+    <div class="wealth-stash-heading">
+      <h3>Stash tabs</h3>
+      <span class="muted">${shown.length}/${POE1_WEALTH_TAB_LIMIT} tracked</span>
     </div>
-    <div class="wealth-track-actions">
-      <button type="button" class="btn ghost" data-poe1-stash-all="1" ${draft.busy || !all.length || !hidden.length ? "disabled" : ""}>Select all</button>
-      <button type="button" class="btn ghost" data-poe1-stash-all="0" ${draft.busy || !shown.length ? "disabled" : ""}>Deselect all</button>
-    </div>
-    ${tracked > POE1_WEALTH_TAB_LIMIT ? `<p class="muted">A stash read covers up to ${POE1_WEALTH_TAB_LIMIT} tabs. Choose which tabs to include.</p>` : ""}
     <button type="button" class="wealth-all-tabs" data-wealth-select-tab="" aria-pressed="${!draft.stashFilter}">All tabs</button>
     <nav class="wealth-stash-nav" aria-label="Filter items by stash tab">
       ${shown.map(stashRow).join("")}
     </nav>
-    <div class="wealth-hidden-tabs">
-      <button type="button" class="wealth-hidden-toggle" data-poe1-hidden-toggle aria-expanded="${hiddenOpen}" ${draft.busy || !hidden.length ? "disabled" : ""}>
-        <span>Hidden tabs</span><span aria-hidden="true">${hiddenOpen ? "▴" : "▾"}</span>
-      </button>
-      ${hiddenOpen ? `<div class="wealth-stash-nav wealth-hidden-list">${hidden.map(stashRow).join("")}</div>` : ""}
-    </div>
   </aside>`;
+}
+
+function poe1StashReadActions(draft) {
+  const retry = poe1StashRetryLabel(draft);
+  return `<div class="wealth-read-actions">
+    <button type="button" class="btn gold" id="wealth-poe1-read" data-wealth-read-tab ${draft.busy || retry ? "disabled" : ""}>${retry || (draft.busy ? "Reading…" : "Read stash")}</button>
+    <button type="button" class="btn ghost" data-poe1-sync-settings="open">Sync settings</button>
+    ${poe1SignedIn ? '<span class="muted">Signed in</span>' :
+      `<button type="button" class="btn ghost" data-poe1-login ${draft.busy ? "disabled" : ""}>Sign in</button>`}
+  </div>`;
+}
+
+function renderPoe1SyncSettings(draft) {
+  const tabs = draft.poe1Tabs;
+  const tracked = tabs.filter(tab => poe1StashOn(tab.index)).length;
+  const available = tabs.filter(tab => !poe1StashUnavailable(tab)).length;
+  const atLimit = tracked >= POE1_WEALTH_TAB_LIMIT;
+  const filteredCards = filteredWealthCardNames(trackedWealthSlots(draft)).length;
+  const rows = tabs.map(tab => {
+    const unavailable = poe1StashUnavailable(tab);
+    const selected = poe1StashOn(tab.index);
+    const limitBlocked = !unavailable && !draft.busy && atLimit && !selected;
+    return `<label${poe1StashAccent(tab)}${unavailable ? ' class="is-unavailable" title="This tab type is temporarily unavailable for sync"' : ""}>
+      <input type="checkbox" data-poe1-stash="${esc(tab.index)}" ${selected ? "checked" : ""} ${draft.busy || unavailable ? "disabled" : ""}${limitBlocked ? ' aria-disabled="true"' : ""}${unavailable ? ` aria-label="${esc(tab.name)} · unavailable for sync"` : ""}>
+      <span class="wealth-tab-name">${poe1StashTabIcon(tab)}<span>${esc(tab.name)}</span></span>
+    </label>`;
+  }).join("");
+  return `<section class="wealth-view poe1-wealth wealth-sync-settings">
+    <header class="wealth-panel-title">
+      <h2>Sync settings</h2>
+    </header>
+    <div class="wealth-sync-layout">
+      <section class="panel wealth-sync-options" aria-label="Sync options">
+        <div class="wealth-sync-field">
+          <label for="wealth-poe1-league">League</label>
+          <select id="wealth-poe1-league" ${draft.busy ? "disabled" : ""}>${leagueOptionsHtml(poe1LeagueChoices(), draft.league)}</select>
+        </div>
+        <label class="wealth-sync-hourly" title="The first automatic read waits an hour.">
+          <input type="checkbox" id="wealth-poe1-hourly-sync" ${poe1HourlyStashEnabled(draft.league) ? "checked" : ""}>
+          Hourly stash sync
+        </label>
+        <div class="wealth-price-options">
+          <label for="wealth-min-chaos" title="Uses the total value of each row in the item table">Minimum stack value</label>
+          <span><input type="number" id="wealth-min-chaos" min="0" max="1000000000" step="1" value="${esc(poe1WealthMinChaos())}" ${draft.busy ? "disabled" : ""}> Chaos</span>
+        </div>
+        ${!poe1SignedIn ? `<button type="button" class="btn ghost" data-poe1-login ${draft.busy ? "disabled" : ""}>Sign in</button>` : ""}
+        <section class="wealth-sync-card-filters" aria-labelledby="wealth-sync-card-filters-title">
+          <div class="wealth-stash-heading">
+            <h3 id="wealth-sync-card-filters-title">Card filters</h3>
+            <span class="muted">${filteredCards} filtered</span>
+          </div>
+          <button type="button" class="btn ghost" data-wealth-browse-cards>Browse cards</button>
+          <div class="wealth-card-filter-actions">
+            <button type="button" class="btn ghost" data-wealth-import-cards aria-label="Import card filters">Import</button>
+            <button type="button" class="btn ghost" data-wealth-export-cards aria-label="Export card filters" ${filteredCards ? "" : "disabled"}>Export</button>
+          </div>
+        </section>
+        <button type="button" class="btn ghost" data-poe1-sync-settings="close">Back to Wealth</button>
+      </section>
+      <section class="panel wealth-sync-tabs">
+        <div class="wealth-stash-heading">
+          <h3>Stash tabs</h3>
+          <span class="muted">${tracked}/${POE1_WEALTH_TAB_LIMIT} tracked · ${tabs.length} total</span>
+        </div>
+        ${tabs.length ? `<div class="wealth-track-actions">
+          <button type="button" class="btn ghost" data-poe1-stash-clear ${draft.busy || !tracked ? "disabled" : ""}>Deselect all</button>
+        </div>` : ""}
+        ${tracked > POE1_WEALTH_TAB_LIMIT ? `<p class="muted">Untrack ${tracked - POE1_WEALTH_TAB_LIMIT} to reach the ${POE1_WEALTH_TAB_LIMIT}-tab limit.</p>` : ""}
+        ${available < tabs.length ? '<p class="muted">Map and Unique Collection tabs are temporarily unavailable.</p>' : ""}
+        ${rows ? `<div class="wealth-poe1-tabs">${rows}</div>` : `<p class="muted" role="status">${esc(draft.message || (poe1SignedIn ? "Stash tabs appear after they load." : "Sign in to load your stash tabs."))}</p>`}
+      </section>
+    </div>
+  </section>`;
 }
 
 function activeGame() {
@@ -12673,7 +13217,7 @@ function wealthDraft() {
       league, busy: false, message: "",
       account: typeof state.wealthAccount === "string" ? state.wealthAccount : "",
       slots: [], find: "", stashFilter: "", setupOpen: false, setupAt: 0,
-      poe1Tabs: savedPoe1Tabs(league),
+      poe1Tabs: savedPoe1Tabs(league), hourlySyncFrom: Date.now(),
     };
   }
   if (!Array.isArray(ui.wealth.poe1Tabs) || !ui.wealth.poe1Tabs.length) ui.wealth.poe1Tabs = savedPoe1Tabs(league);
@@ -12827,8 +13371,7 @@ function poe1WealthCardVolume(slot) {
 
 function poe1CardQuoteSupported(name, quote) {
   const volume = poe1Prices.cardChaosPerHour.get(priceKey(name));
-  return !quote.lowConfidence && (quote.sampleCount == null || quote.sampleCount >= 5) &&
-    (volume > 0 || (volume == null && quote.kind !== "exchange" && quote.listings >= 5));
+  return !rowLowConfidence(quote) && (volume > 0 || (volume == null && quote.kind !== "exchange" && quote.listings >= 5));
 }
 
 function filteredWealthCardNames(slots) {
@@ -12913,12 +13456,25 @@ function setWealthCatalogCard(name, excluded) {
   savePoe1WealthSelection();
 }
 
-function exportFilteredWealthCards() {
+async function exportFilteredWealthCards() {
+  if (activeGame() !== "poe1") return;
   const draft = wealthDraft();
   const slots = trackedWealthSlots(draft);
   const names = filteredWealthCardNames(slots);
   if (!names.length) return;
-  const url = URL.createObjectURL(new Blob([names.join("\r\n") + "\r\n"], { type: "text/plain;charset=utf-8" }));
+  const text = names.join("\r\n") + "\r\n";
+  if (window.chrome?.webview) {
+    await withBackupLock(async () => {
+      try {
+        const result = await webviewJson({ type: "wealth-export-cards", text }, 20000, "Saving card filters timed out.");
+        showToast(result?.path ? "Card filters saved to " + result.path : "Card filters saved.");
+      } catch (error) {
+        showToast("Could not save card filters. " + (error.message || ""));
+      }
+    });
+    return;
+  }
+  const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
   const link = document.createElement("a");
   link.href = url;
   link.download = "sse-filtered-divination-cards.txt";
@@ -13016,14 +13572,14 @@ function wealthHistoryMatches(row, league, scope) {
   return scope == null ? row.poe1Scope == null : (row.poe1Scope || "[0,[],[]]") === scope;
 }
 
-function wealthValue(slots) {
+function wealthValue(slots, unitForSlot = slot => wealthUnit(slot.name, slot)) {
   let total = 0;
   let unpriced = 0;
   for (const slot of slots) {
     if (ignoredWealth(slot.name, slot)) continue;
     const count = Number(slot.count);
     if (!(count > 0)) continue;
-    const price = wealthUnit(slot.name, slot);
+    const price = unitForSlot(slot);
     if (price == null) unpriced++;
     else if (!belowWealthMinimum(price, count)) total += count * price;
   }
@@ -13518,13 +14074,13 @@ function publishWealthLive(label) {
   chrome.webview.postMessage({ type: "wealth-live", label: label == null ? wealthLiveLabel() : String(label) });
 }
 
-function wealthStashTotals(slots) {
+function wealthStashTotals(slots, unitForSlot = slot => wealthUnit(slot.name, slot)) {
   const byStash = new Map();
   for (const slot of slots || []) {
     const id = String(slot.stash || "");
     if (!id) continue;
     const count = Number(slot.count);
-    const price = ignoredWealth(slot.name, slot) ? 0 : wealthUnit(slot.name, slot);
+    const price = ignoredWealth(slot.name, slot) ? 0 : unitForSlot(slot);
     const row = byStash.get(id) || { id, name: poe1TabName(slot.stashName || "Stash"), total: 0 };
     if (count > 0 && price != null && !belowWealthMinimum(price, count)) row.total += count * price;
     if (slot.stashName) row.name = poe1TabName(slot.stashName);
@@ -13557,9 +14113,9 @@ function poe1WealthPricesReady(draft, slots) {
 function rememberWealthPoint(draft) {
   const poe1 = activeGame() === "poe1";
   const slots = trackedWealthSlots(draft);
+  if (poe1 && (!draft.completeRead || !poe1WealthPricesReady(draft, slots))) return false;
   const { total, unpriced } = wealthValue(slots);
-  if (!Number.isFinite(total) || (poe1 ? !draft.completeRead || (!total && unpriced > 0) : !slots.length)) return false;
-  if (poe1 && !poe1WealthPricesReady(draft, slots)) return false;
+  if (!Number.isFinite(total) || (poe1 ? !total && unpriced > 0 : !slots.length)) return false;
   const point = { at: Date.now(), league: draft.league, total, stashes: wealthStashTotals(slots) };
   if (poe1) {
     point.poe1Scope = poe1WealthScope();
@@ -13573,6 +14129,15 @@ function rememberWealthPoint(draft) {
   try { save(); } catch { /* the chart still shows this read */ }
   publishWealthLive();
   return true;
+}
+
+function recordPoe1WealthWhenPriced() {
+  if (activeGame() !== "poe1") return;
+  const draft = wealthDraft();
+  if (!draft.awaitingValuation || !rememberWealthPoint(draft)) return;
+  draft.awaitingValuation = false;
+  if (!draft.busy && draft.message.endsWith(" Waiting for market prices."))
+    draft.message = draft.message.slice(0, -" Waiting for market prices.".length);
 }
 
 function wealthHourSamples(points, xy) {
@@ -14003,13 +14568,13 @@ function openWealthCardCatalog() {
   poe1RefreshTask?.then(update, () => {});
 }
 
-function poe1WealthSlotVisible(slot, draft, cardView, waitingPrices) {
+function poe1WealthSlotVisible(slot, draft, cardView, waitingPrices, unitForSlot = slot => wealthUnit(slot.name, slot)) {
   if (cardView && !isPoe1WealthCard(slot)) return false;
   const ignored = ignoredWealth(slot.name, slot);
   if (draft.itemFilter === "filtered-items") return ignored;
   if (ignored) return false;
   if (waitingPrices) return true;
-  const unit = wealthUnit(slot.name, slot);
+  const unit = unitForSlot(slot);
   const count = Number(slot.count);
   if (!(count > 0)) return false;
   if (unit == null ? !isPoe1WealthCard(slot) && !poe1SlotBeast(slot) : belowWealthMinimum(unit, count)) return false;
@@ -14019,8 +14584,19 @@ function poe1WealthSlotVisible(slot, draft, cardView, waitingPrices) {
 function renderWealth() {
   const draft = wealthDraft();
   const poe1 = activeGame() === "poe1";
+  if (poe1 && ui.poe1SyncSettingsOpen) {
+    askPoe1Session();
+    queuePoe1Tabs(draft);
+    return renderPoe1SyncSettings(draft);
+  }
   const slots = trackedWealthSlots(draft);
   const waitingPrices = poe1 && !!draft.completeRead && !poe1WealthPricesReady(draft, slots);
+  const units = new Map();
+  const unitForSlot = slot => {
+    if (!poe1) return wealthUnit(slot.name, slot);
+    if (!units.has(slot)) units.set(slot, wealthUnit(slot.name, slot));
+    return units.get(slot);
+  };
   const scope = poe1 ? poe1WealthScope() : null;
   const history = (Array.isArray(state.wealthSnapshots) ? state.wealthSnapshots : [])
     .filter(snapshot => wealthHistoryMatches(snapshot, draft.league, scope) && Number.isFinite(snapshot.total));
@@ -14029,18 +14605,17 @@ function renderWealth() {
   const itemOptions = [["all", "All items"], ["filtered-items", cardView ? "Filtered cards" : "Filtered items"]];
   const itemFilter = draft.itemFilter === "filtered-items" ? "filtered-items" : "all";
   const filteredCardView = cardView && itemFilter === "filtered-items";
-  const exportCards = filteredCardView && filteredWealthCardNames(slots).length > 0;
   const sort = poe1 ? draft.sort || "value" : "value";
   const sortValue = slot => {
     if (waitingPrices) return 0;
-    const unit = wealthUnit(slot.name, slot);
+    const unit = unitForSlot(slot);
     if (sort === "unit-value") return unit ?? -1;
     const count = Number(slot.count);
     return unit == null || !(count > 0) ? -1 : unit * count;
   };
   const shown = slots.filter(slot => {
     if (!wealthSlotMatches(slot, draft.stashFilter, query)) return false;
-    return !poe1 || poe1WealthSlotVisible(slot, draft, cardView, waitingPrices);
+    return !poe1 || poe1WealthSlotVisible(slot, draft, cardView, waitingPrices, unitForSlot);
   }).sort((a, b) => {
     if (sort === "name") return a.name.localeCompare(b.name);
     if (sort === "quantity") return Number(b.count) - Number(a.count);
@@ -14053,7 +14628,7 @@ function renderWealth() {
   const rows = shown.slice(0, limit).map(slot => {
     const card = poe1 && isPoe1WealthCard(slot);
     const count = Number(slot.count);
-    const unit = waitingPrices ? null : wealthUnit(slot.name, slot);
+    const unit = waitingPrices ? null : unitForSlot(slot);
     const each = waitingPrices ? "—" : unit != null ? wealthShown(unit) : !poe1 ? '<span class="muted">unpriced</span>' :
       card ? '<span class="muted" title="No reliable market price">Unpriced</span>' : "—";
     const line = unit == null || !(count > 0) ? "—" : wealthShown(unit * count);
@@ -14092,7 +14667,7 @@ function renderWealth() {
     : WEALTH_STASHES.map(stash => ({ id: stash.id, name: stash.name }));
   const allPoints = wealthSamples(draft);
   const lastValuation = allPoints.at(-1);
-  const stashValues = waitingPrices ? lastValuation?.stashes || [] : wealthStashTotals(slots);
+  const stashValues = waitingPrices ? lastValuation?.stashes || [] : wealthStashTotals(slots, unitForSlot);
   const totalsById = new Map(stashValues.map(row => [row.id, row.total]));
   const byStash = stashRows.map(stash => ({ name: stash.name, value: totalsById.get(stash.id) || 0 }));
   const days = WEALTH_HISTORY_PERIODS.includes(Number(draft.days)) ? Number(draft.days) : poe1 && draft.days !== "league" ? 7 : null;
@@ -14101,12 +14676,12 @@ function renderWealth() {
   const perHour = poe1 ? poe1WealthRate(points) : wealthPerHour(allPoints);
   let value = (poe1 ? points : allPoints).at(-1)?.total ?? 0;
   if (waitingPrices) value = lastValuation?.total;
-  else if (slots.length || (poe1 && draft.completeRead)) value = wealthValue(slots).total;
+  else if (slots.length || (poe1 && draft.completeRead)) value = wealthValue(slots, unitForSlot).total;
   const categories = new Map();
   let belowMinimum = 0;
   if (poe1 && !waitingPrices) for (const slot of slots) {
     if (ignoredWealth(slot.name, slot)) continue;
-    const unit = wealthUnit(slot.name, slot);
+    const unit = unitForSlot(slot);
     const count = Number(slot.count);
     if (unit == null || !(count > 0)) continue;
     if (belowWealthMinimum(unit, count)) { belowMinimum++; continue; }
@@ -14117,7 +14692,6 @@ function renderWealth() {
   const breakdown = byCategory
     ? [...categories].map(([key, value]) => ({ key, name: econTypeLabel(key), value })).sort((a, b) => b.value - a.value) : byStash;
   const ignored = poe1 ? slots.filter(slot => ignoredWealth(slot.name, slot)).length : 0;
-  if (poe1) queuePoe1Tabs(draft);
   const readStatus = `<p id="wealth-status" role="status">${esc(draft.message)}</p>`;
   return `<section class="wealth-view${poe1 ? " poe1-wealth" : ""}">
     ${poe1 ? '<div class="wealth-overview">' : ""}
@@ -14128,12 +14702,7 @@ function renderWealth() {
       </div>
       <div class="wealth-read">
         ${poe1
-          ? `<label for="wealth-poe1-league">League</label>
-        <select id="wealth-poe1-league" ${draft.busy ? "disabled" : ""}>${leagueOptionsHtml(poe1LeagueChoices(), draft.league)}</select>
-        <div class="wealth-read-actions">
-          <button type="button" class="btn gold" data-wealth-read-tab ${draft.busy ? "disabled" : ""}>${draft.busy ? "Reading…" : "Read stash"}</button>
-          <button type="button" class="btn ghost" data-poe1-login ${draft.busy ? "disabled" : ""}>${poe1SignedIn ? "Signed in" : "Sign in"}</button>
-        </div>`
+          ? `<span class="muted">${esc(draft.league)}</span>${poe1StashReadActions(draft)}`
           : `<button type="button" class="btn ghost" data-wealth-add ${draft.busy ? "disabled" : ""}>Add stash</button>
         <label for="wealth-account">Account</label>
         <input id="wealth-account" data-wealth-account value="${esc(draft.account)}" maxlength="60" placeholder="Account#1234" ${draft.busy ? "disabled" : ""}>
@@ -14175,14 +14744,7 @@ function renderWealth() {
         </select>` : ""}
         ${poe1 ? `<select data-wealth-option="itemFilter" aria-label="Item visibility">${itemOptions.map(([v,t]) => `<option value="${v}" ${itemFilter === v ? "selected" : ""}>${t}</option>`).join("")}</select><select data-wealth-option="sort" aria-label="Sort items">${[["value","Highest total value"],["unit-value","Highest unit value"],["quantity","Most items"],["name","Name"]].map(([v,t]) => `<option value="${v}" ${sort === v ? "selected" : ""}>${t}</option>`).join("")}</select>` : ""}
       </div>
-      ${cardView ? `<div class="wealth-toolbar" role="group" aria-label="Divination card options">
-        ${filteredCardView || shown.length ? bulkSelection : ""}
-        ${filteredCardView ? `
-          <button type="button" class="btn ghost" data-wealth-export-cards ${exportCards ? "" : "disabled"} title="Export excluded card names across tracked tabs">Export filtered cards</button>
-          <button type="button" class="btn ghost" data-wealth-import-cards>Import filtered cards</button>
-        ` : ""}
-        <button type="button" class="btn ghost wealth-browse-cards" data-wealth-browse-cards>Browse cards</button>
-      </div>` : ""}
+      ${cardView && (filteredCardView || shown.length) ? `<div class="wealth-toolbar" role="group" aria-label="Divination card selection">${bulkSelection}</div>` : ""}
       <table class="rate-table wealth-counts"><thead><tr><th>Item</th><th>Stash</th><th>Units</th><th>Unit value</th><th>Total value</th></tr></thead>
         <tbody>${rows || `<tr><td colspan="5" class="muted">${poe1 && !draft.slots.length ? "Read stash to see your items." : "Nothing matches."}</td></tr>`}</tbody></table>
         ${poe1 && shown.length > limit ? `<button class="btn ghost" data-wealth-more>Show 100 more (${limit} of ${shown.length})</button>` : ""}
@@ -14256,6 +14818,7 @@ function repaintWealth() {
   if (ui.view !== "wealth" || wealthDraft().drawing) return;
   if (activeGame() === "poe1") hideItemTip();
   document.getElementById("main").innerHTML = renderWealth();
+  paintPoe1StashWait();
   const draft = wealthDraft();
   if (draft.focus) {
     const field = document.getElementById(draft.focus);
@@ -14428,11 +14991,17 @@ async function readWealthCounts() {
   }
 }
 
-const WEALTH_REFRESH_MS = 15 * 60 * 1000;
-const POE1_WEALTH_TAB_LIMIT = 24;
+const POE2_WEALTH_REFRESH_MS = 15 * 60 * 1000;
+const POE1_HOURLY_STASH_MS = 60 * 60 * 1000;
+const POE1_WEALTH_TAB_LIMIT = 15;
+const POE1_STASH_REPEAT_MS = 10000;
+const POE1_STASH_LONG_PAUSE_MS = 270000;
+const POE1_MANUAL_STASH_COOLDOWNS = [POE1_STASH_REPEAT_MS, POE1_STASH_REPEAT_MS, POE1_STASH_LONG_PAUSE_MS];
+const poe1ManualStashPacing = { step: 0, until: 0 };
 let wealthReadStarted = 0;
 let wealthRetryAt = 0;
 let wealthRefreshTimer = 0;
+let stashCountdownTimer = 0;
 let poe1SignedIn = false;
 let poe1SessionAsked = false;
 
@@ -14442,7 +15011,6 @@ function askPoe1Session() {
   webviewJson({ type: "poe1-session" }, 4000, "session")
     .then((result) => {
       poe1SignedIn = !!result?.signedIn;
-      if (activeGame() === "poe1") scheduleWealthRefresh();
       if (ui.view === "wealth" && activeGame() === "poe1") repaintWealth();
     })
     .catch(() => { poe1SessionAsked = false; });
@@ -14469,44 +15037,47 @@ function poe1WealthTabs() {
   return tabs.filter((tab) => poe1StashOn(tab.index));
 }
 
-function wealthAutoArmed() {
-  if (activeGame() !== "poe1" || !poe1SignedIn) return false;
-  const count = poe1WealthTabs().length;
-  return count > 0 && count <= POE1_WEALTH_TAB_LIMIT && (wealthHasBaseline() || !!wealthDraft().retryAt);
+function poe1HourlyStashEnabled(league) {
+  return state.poe1HourlyStashSync?.[league] === true;
 }
 
-function wealthRefreshDue() {
-  if (activeGame() === "poe1") {
-    const draft = wealthDraft();
-    if (draft.retryAt) return Date.now() >= draft.retryAt;
-    const last = Math.max(wealthLastReadAt(), draft.readStarted || 0);
-    return last > 0 && Date.now() - last >= WEALTH_REFRESH_MS;
-  }
+function poe1HourlyStashDue(draft) {
+  if (!poe1HourlyStashEnabled(draft.league) || draft.stashRead || draft.tabsRetryAt) return false;
+  const last = Math.max(draft.hourlySyncFrom, draft.lastStashAttemptAt || 0);
+  return Date.now() >= Math.max(last + POE1_HOURLY_STASH_MS, draft.nextAutoStashReadAt || 0, poe1ManualStashPacing.until);
+}
+
+function poe2WealthRefreshDue() {
   if (wealthRetryAt && Date.now() < wealthRetryAt) return false;
   const last = Math.max(wealthLastReadAt(), wealthReadStarted);
-  return !last || Date.now() - last >= WEALTH_REFRESH_MS;
+  return !last || Date.now() - last >= POE2_WEALTH_REFRESH_MS;
 }
 
-function scheduleWealthRefresh() {
+function schedulePoe1StashRetry() {
   clearTimeout(wealthRefreshTimer);
   if (activeGame() !== "poe1" || !poe1SignedIn) return;
   const draft = wealthDraft();
   if (draft.busy) return;
   const retryList = !!draft.tabsRetryAt;
-  if (!retryList && !wealthAutoArmed()) return;
-  const launch = !draft.readStarted && !draft.retryAt;
-  const due = draft.tabsRetryAt || draft.retryAt || Math.max(wealthLastReadAt(), draft.readStarted || 0) + WEALTH_REFRESH_MS;
-  const wait = launch && !retryList ? 1200 : Math.max(4000, due - Date.now());
+  if (!retryList && !draft.stashRead) return;
+  const due = retryList ? draft.tabsRetryAt : Math.max(draft.nextStashReadAt || 0, draft.retryAt || 0);
   wealthRefreshTimer = setTimeout(() => {
     if (activeGame() !== "poe1" || draft !== wealthDraft()) return;
     if (retryList) void listPoe1Stashes();
-    else void readWealthTab({ auto: true, launch });
-  }, wait);
+    else if (draft.stashRead?.selection === poe1WealthTabs().map(tab => tab.index).join(",")) {
+      void readWealthTab({ auto: true });
+    } else if (draft.stashRead) {
+      draft.stashRead = null;
+      draft.retryAt = 0;
+      draft.message = "Tracked tabs changed. Click Read stash to start a new read.";
+      repaintWealth();
+    }
+  }, Math.max(0, due - Date.now()));
 }
 
 async function signInPoe1() {
   const draft = wealthDraft();
-  if (draft.busy) return;
+  if (draft.busy || poe1SignedIn) return;
   if (!window.chrome?.webview) {
     draft.message = "Sign-in runs in Still Sane.";
     repaintWealth();
@@ -14521,7 +15092,6 @@ async function signInPoe1() {
       poe1SignedIn = true;
       poe1SessionAsked = true;
       draft.message = "Signed in. That login stays on this PC.";
-      scheduleWealthRefresh();
     }
   } catch (err) {
     if (draft === wealthDraft()) {
@@ -14553,11 +15123,12 @@ async function listPoe1Stashes() {
     const result = await webviewJson(
       { type: "wealth-stash", game: "poe1", league: draft.league, list: true },
       150000,
-      "The stash read timed out. Try again in a moment.");
+      "The stash read timed out. Try again in a moment.",
+      wait => showPoe1StashWait(draft, wait));
     if (draft !== wealthDraft()) return;
     if (result?.retryAfterMs > 0) {
       draft.tabsRetryAt = Date.now() + result.retryAfterMs;
-      draft.message = `Path of Exile paused stash requests. Retrying the tab list at ${formatWhen(draft.tabsRetryAt)}.`;
+      draft.message = `${poe1StashPauseMessage(result)} The tab list will retry automatically.`;
       return;
     }
     applyPoe1StashTabs(draft, result?.tabs);
@@ -14570,9 +15141,10 @@ async function listPoe1Stashes() {
     }
   } finally {
     if (draft === wealthDraft()) {
+      draft.stashWaitUntil = 0;
       draft.busy = false;
       repaintWealth();
-      scheduleWealthRefresh();
+      schedulePoe1StashRetry();
     }
   }
   if (draft !== wealthDraft() || draft.tabsRetryAt || !draft.readAfterTabList) return;
@@ -14580,13 +15152,63 @@ async function listPoe1Stashes() {
   if (draft.poe1Tabs.length) await readWealthTab();
 }
 
+function poe1StashPauseMessage(result) {
+  const rule = { ip: "shared network", account: "account", client: "client" }[result.rateScope];
+  if (result.serverLimited === false)
+    return rule ? `Waiting for room under the ${rule} limit. Retry time is estimated.` :
+      "Waiting for room under the stash limit. Retry time is estimated.";
+  return rule ? `Path of Exile paused stash requests (${rule} limit).` : "Path of Exile paused stash requests.";
+}
+
+function poe1StashRetryLabel(draft, now = Date.now()) {
+  const lastRead = draft.lastStashRead;
+  const repeatUntil = lastRead?.until > now && lastRead.selection === poe1WealthTabs().map(tab => tab.index).join(",")
+    ? lastRead.until : 0;
+  const until = Math.max(draft.stashWaitUntil || 0, draft.tabsRetryAt || 0, draft.stashRead ? draft.retryAt || 0 : 0,
+    draft.nextStashReadAt || 0, repeatUntil, poe1ManualStashPacing.until);
+  const remaining = until - now;
+  if (remaining <= 0) return "";
+  if (remaining > POE1_STASH_LONG_PAUSE_MS) return "Waiting for stash quota";
+  const seconds = Math.ceil(remaining / 1000);
+  const minutes = Math.floor(seconds / 60);
+  return `Retry in ${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function showPoe1StashWait(draft, wait) {
+  if (activeGame() !== "poe1" || draft !== wealthDraft() || !draft.busy) return;
+  draft.stashWaitUntil = wait.until;
+  draft.stashWaitScope = wait.rateScope;
+  draft.stashWaitServerLimited = wait.serverLimited;
+  paintPoe1StashWait();
+}
+
+function paintPoe1StashWait() {
+  clearTimeout(stashCountdownTimer);
+  if (activeGame() !== "poe1" || ui.view !== "wealth") return;
+  const button = document.getElementById("wealth-poe1-read");
+  if (!button) return;
+  const draft = wealthDraft();
+  const now = Date.now();
+  const retry = poe1StashRetryLabel(draft, now);
+  const label = retry || (draft.busy ? "Reading…" : "Read stash");
+  button.disabled = !!retry || draft.busy;
+  if (button.textContent !== label) button.textContent = label;
+  const status = document.getElementById("wealth-status");
+  const message = draft.stashWaitUntil > now ? poe1StashPauseMessage({
+    rateScope: draft.stashWaitScope, serverLimited: draft.stashWaitServerLimited,
+  }) : draft.message;
+  if (status && status.textContent !== message) status.textContent = message;
+  if (retry) stashCountdownTimer = setTimeout(paintPoe1StashWait, 1000);
+}
+
 async function readWealthTab(opts) {
   const draft = wealthDraft();
   const auto = opts?.auto === true;
   const poe1 = activeGame() === "poe1";
-  if (draft.busy) return;
-  if (auto && poe1 && !wealthAutoArmed()) return;
-  if (auto && !opts?.launch && !wealthRefreshDue()) return;
+  if (draft.busy || (poe1 && Date.now() < (draft.nextStashReadAt || 0))) return;
+  if (poe1 && !auto && Date.now() < poe1ManualStashPacing.until) return;
+  if (auto && !poe1 && !poe2WealthRefreshDue()) return;
+  if (auto && poe1 && (!poe1SignedIn || (!draft.stashRead && !poe1HourlyStashDue(draft)))) return;
   const account = draft.account.trim();
   if (!poe1 && account.length < 2) {
     if (auto) return;
@@ -14617,6 +15239,7 @@ async function readWealthTab(opts) {
     return;
   }
   if (poe1 && poe1Tabs.length > POE1_WEALTH_TAB_LIMIT) {
+    if (auto) return;
     draft.message = `Choose up to ${POE1_WEALTH_TAB_LIMIT} stash tabs before reading.`;
     repaintWealth();
     return;
@@ -14624,7 +15247,17 @@ async function readWealthTab(opts) {
   const tabIndices = poe1Tabs.map(tab => tab.index);
   const selection = tabIndices.join(",");
   const pending = poe1 && draft.stashRead?.selection === selection ? draft.stashRead : null;
-  if (pending && Date.now() < draft.retryAt) return;
+  if (poe1 && auto && !pending && !poe1HourlyStashDue(draft)) return;
+  const manualPoe1Read = poe1 && (pending?.manual ?? opts?.manual ?? !auto);
+  if (poe1 && draft.stashRead && Date.now() < draft.retryAt) return;
+  const lastRead = poe1 ? draft.lastStashRead : null;
+  if (!pending && lastRead?.selection === selection && Date.now() < lastRead.until) {
+    if (!auto && !lastRead.noticeShown) {
+      lastRead.noticeShown = true;
+      showToast("Stash just read. Try again in a few seconds.");
+    }
+    return;
+  }
   if (poe1 && !pending) draft.stashRead = null;
   if (!poe1 && !stashes.length) {
     if (auto) return;
@@ -14636,26 +15269,36 @@ async function readWealthTab(opts) {
     state.wealthAccount = account;
     try { save(); } catch { /* the read can still run */ }
   }
-  if (poe1) draft.readStarted = Date.now();
+  if (poe1) draft.lastStashAttemptAt = Date.now();
   else wealthReadStarted = Date.now();
   draft.busy = true;
   draft.message = poe1 ? "Reading stash tabs…" : "Reading public stash tabs…";
   publishWealthLive("Reading…");
   repaintWealth();
+  let retryWithUpdatedTabs = false;
   try {
-    if (poe1 && (poe1RefreshTask || poe1PricesDue(draft.league))) await refreshPoe1Prices();
-    if (poe1 && (activeGame() !== "poe1" || draft !== wealthDraft())) return;
+    if (poe1) maybeRefreshPoe1();
     const remaining = pending ? tabIndices.filter(index => !pending.groups.has(String(index))) : tabIndices;
     const result = await webviewJson(
       poe1
-        ? { type: "wealth-stash", game: "poe1", league: draft.league, tabs: remaining, resume: !!pending?.tabs }
+        ? { type: "wealth-stash", game: "poe1", league: draft.league, tabs: remaining, resume: !!pending?.tabs, knownTabs: poe1Tabs,
+          fullReadRequests: tabIndices.length + (tabIndices.includes(0) ? 0 : 1) }
         : { type: "wealth-stash", league: draft.league, account, stashes },
       poe1 ? 150000 : 90000,
-      poe1 ? "The stash read timed out. Try again in a moment." : "The trade site timed out. Try again in a moment.");
+      poe1 ? "The stash read timed out. Try again in a moment." : "The trade site timed out. Try again in a moment.",
+      poe1 ? wait => showPoe1StashWait(draft, wait) : undefined);
     if (draft !== wealthDraft()) return;
     let groups = Array.isArray(result?.stashes) ? result.stashes : [];
     const partial = groups.some(group => group?.partial);
     if (poe1) {
+      if (result?.tabsChanged && Array.isArray(result.tabs)) {
+        applyPoe1StashTabs(draft, result.tabs);
+        draft.stashRead = null;
+        draft.retryAt = 0;
+        retryWithUpdatedTabs = !opts?.tabsUpdated;
+        draft.message = retryWithUpdatedTabs ? "Stash tabs updated. Reading again…" : "Stash tabs changed during the read. Click Read stash to try again.";
+        return;
+      }
       const selected = new Set(tabIndices.map(String));
       const read = pending?.groups || new Map();
       const tabs = result?.tabs || pending?.tabs;
@@ -14667,16 +15310,21 @@ async function readWealthTab(opts) {
       }
       if (result?.retryAfterMs > 0 && read.size < tabIndices.length) {
         draft.retryAt = Date.now() + result.retryAfterMs;
-        draft.stashRead = { selection, groups: read, tabs };
-        draft.message = `Path of Exile paused stash requests. ${read.size}/${tabIndices.length} tabs read. Retrying at ${formatWhen(draft.retryAt)}.`;
+        draft.stashRead = { selection, groups: read, tabs, manual: manualPoe1Read };
+        draft.message = `${poe1StashPauseMessage(result)} ${read.size}/${tabIndices.length} tabs read. SSE will resume automatically.`;
         return;
       }
       draft.stashRead = null;
       if (result?.limited || partial || read.size < tabIndices.length) {
-        draft.retryAt = Date.now() + 2 * 60000;
+        draft.retryAt = 0;
+        const unread = poe1Tabs.filter(tab => !read.has(String(tab.index)));
+        const names = unread.slice(0, 3).map(tab => tab.name).join(", ");
+        const failed = names
+          ? `Could not read ${names}${unread.length > 3 ? ` and ${unread.length - 3} more` : ""}.`
+          : "Some selected tabs could not be read.";
         draft.message = draft.completeRead || wealthHasBaseline()
-          ? "Some selected tabs could not be read. Wealth still shows the last complete read."
-          : "Some selected tabs could not be read. Try reading the stash again.";
+          ? `${failed} Wealth still shows the last complete read.`
+          : `${failed} Try reading the stash again.`;
         return;
       }
       groups = tabIndices.map(index => read.get(String(index)));
@@ -14694,8 +15342,17 @@ async function readWealthTab(opts) {
     })));
     const recorded = rememberWealthPoint(draft);
     if (poe1) {
-      draft.readStarted = Date.now();
-      draft.retryAt = recorded ? 0 : Date.now() + 2 * 60000;
+      const now = Date.now();
+      draft.lastStashRead = { selection, until: now + POE1_STASH_REPEAT_MS };
+      if (manualPoe1Read) {
+        const pacing = poe1ManualStashPacing;
+        pacing.until = now + POE1_MANUAL_STASH_COOLDOWNS[pacing.step];
+        pacing.step = (pacing.step + 1) % POE1_MANUAL_STASH_COOLDOWNS.length;
+      }
+      draft.nextStashReadAt = Number(result?.nextReadAt) || 0;
+      draft.nextAutoStashReadAt = Number(result?.nextAutoReadAt) || 0;
+      draft.retryAt = 0;
+      draft.awaitingValuation = !recorded;
     } else {
       wealthReadStarted = Date.now();
       wealthRetryAt = 0;
@@ -14703,21 +15360,24 @@ async function readWealthTab(opts) {
     draft.message = draft.slots.length
       ? `Read ${draft.slots.length} stacks${partial || result.limited ? (poe1 ? ". Some selected tabs were not read." : ". The trade site stopped before every tab finished.") : "."}`
       : (poe1 ? "Nothing in the selected stash tabs." : "Nothing listed yet. Name each tab exactly as shown, set it public, change zones, then read again.");
-    if (poe1 && !recorded) draft.message += " No reliable prices to save to history yet.";
+    if (poe1 && !recorded) draft.message += " Waiting for market prices.";
   } catch (err) {
     if (draft === wealthDraft()) {
       draft.message = err.message || "Could not read the tab.";
       if (/sign in again/i.test(draft.message)) poe1SignedIn = false;
-      if (poe1) draft.retryAt = Date.now() + 2 * 60000;
+      if (poe1) draft.retryAt = draft.stashRead ? Date.now() + 2 * 60000 : 0;
       else wealthRetryAt = Date.now() + 2 * 60000;
     }
   } finally {
     if (draft === wealthDraft()) {
+      if (poe1) draft.stashWaitUntil = 0;
       draft.busy = false;
       publishWealthLive();
       repaintWealth();
     }
-    if (poe1) scheduleWealthRefresh();
+    if (retryWithUpdatedTabs && draft === wealthDraft()) {
+      await readWealthTab({ tabsUpdated: true, manual: manualPoe1Read });
+    } else if (poe1) schedulePoe1StashRetry();
   }
 }
 
@@ -14737,41 +15397,40 @@ function renderSettings() {
         window.chrome?.webview
           ? `<article class="panel">
         <h3>Hotkeys</h3>
-        <p class="muted" style="margin-top:8px">${activeGame() === "poe1" ? "Check prices or go to hideout in-game." : "Log boss drops or check prices in-game."}</p>
         <div class="hotkey-rows">
+          <div class="hotkey-row"><span>Open app</span><button class="hotkey-btn${ui.hotkeyCapture === "open" ? " is-listening" : ""}" data-hotkey-bind="open" type="button">${ui.hotkeyCapture === "open" ? "Press a key…" : esc(hotkeys().open)}</button></div>
           <div class="hotkey-row"><span>Go to hideout</span><button class="hotkey-btn${ui.hotkeyCapture === "hideout" ? " is-listening" : ""}" data-hotkey-bind="hideout" type="button">${ui.hotkeyCapture === "hideout" ? "Press a key…" : esc(hotkeys().hideout)}</button></div>
-          ${activeGame() === "poe1" ? "" : `<div class="hotkey-row">
+          ${poe1 ? "" : `<div class="hotkey-row">
             <span>Log copied item</span>
             <button class="hotkey-btn${ui.hotkeyCapture === "log" ? " is-listening" : ""}" data-hotkey-bind="log" type="button">${
               ui.hotkeyCapture === "log" ? "Press a key…" : esc(hotkeys().log)
+            }</button>
+          </div>
+          <div class="hotkey-row">
+            <span>Next kill</span>
+            <button class="hotkey-btn${ui.hotkeyCapture === "next" ? " is-listening" : ""}" data-hotkey-bind="next" type="button">${
+              ui.hotkeyCapture === "next" ? "Press a key…" : esc(hotkeys().next)
             }</button>
           </div>`}
           <div class="hotkey-row">
             <span>Price overlay</span>
             <span class="hotkey-combo">
-              ${poe1 ? `<span class="hotkey-modifiers" role="group" aria-label="Price overlay modifier">
+              <span class="hotkey-modifiers" role="group" aria-label="Price overlay modifier">
                 <button class="hotkey-btn hotkey-modifier" type="button" data-price-hotkey-modifier="Ctrl" aria-pressed="${priceModifier === "Ctrl"}">Ctrl</button>
                 <button class="hotkey-btn hotkey-modifier" type="button" data-price-hotkey-modifier="Alt" aria-pressed="${priceModifier === "Alt"}">Alt</button>
-              </span>` : '<span class="hotkey-lock">Ctrl</span>'}
+              </span>
               <span class="hotkey-plus">+</span>
               <button class="hotkey-btn${ui.hotkeyCapture === "price" ? " is-listening" : ""}" data-hotkey-bind="price" type="button">${
                 ui.hotkeyCapture === "price" ? "Press a key…" : esc(hotkeyMainKey(priceHotkey))
               }</button>
             </span>
           </div>
-          ${activeGame() === "poe1" ? "" : `<div class="hotkey-row">
-            <span>Next kill</span>
-            <button class="hotkey-btn${ui.hotkeyCapture === "next" ? " is-listening" : ""}" data-hotkey-bind="next" type="button">${
-              ui.hotkeyCapture === "next" ? "Press a key…" : esc(hotkeys().next)
-            }</button>
-          </div>`}
         </div>
-        <p class="muted">Click a key to change it. ${poe1 ? "" : "Price check stays on Ctrl. "}Esc cancels.</p>
+        <p class="muted">Click a key to change it. Esc cancels.</p>
         <label class="settings-check" style="margin-top:14px">
           <input type="checkbox" data-overlay-click-away ${overlayClickAway() ? "checked" : ""} />
           <span>Click outside to close price check</span>
         </label>
-        <p class="muted" style="margin-top:6px">Click outside the overlay to close it.</p>
       </article>`
           : `<article class="panel">
         <h3>Hotkeys</h3>
@@ -14783,20 +15442,6 @@ function renderSettings() {
       </article>`
       }
 
-      ${activeGame() === "poe1" ? "" : `<article class="panel settings-storage-panel">
-        <h3>Default save folder</h3>
-        ${
-          window.chrome?.webview
-            ? `<p class="muted" style="margin-top:8px">Export saves here. Import opens this folder.</p>
-        <p class="backup-path">${esc(backupInfo.folder || "Downloads")}</p>
-        <div class="export-places">${placeButtons()}</div>`
-            : `<p class="muted" style="margin-top:8px">Choose a save folder in the desktop app.</p>`
-        }
-        <div class="row-actions">
-          <button class="btn ghost" id="settings-import-btn" type="button">Import</button>
-          <button class="btn gold" id="settings-export-btn" type="button">Export</button>
-        </div>
-      </article>`}
       <article class="panel settings-app-panel">
         <h3>App</h3>
         <p class="muted" id="update-status" style="margin-top:8px"${APP_VERSION ? "" : " hidden"}>${esc(updateVersionLabel())}</p>
@@ -15280,6 +15925,10 @@ function wireFarmPad() {
 }
 
 function render() {
+  if (ui.view !== "settings" && ui.hotkeyCapture) {
+    ui.hotkeyCapture = "";
+    syncHotkeys();
+  }
   const shown = document.getElementById("item-tip")?.dataset.for || "";
   if (ui.view === "hunt" || ui.view === "bosses" || ui.view === "title" || ui.view === "decks" || ui.view === "guides") ui.view = "dash";
   if (activeGame() === "poe1" && ui.view === "dash") ui.view = "econ";
@@ -15385,26 +16034,27 @@ function onClick(event) {
       repaintWealth();
       return;
     }
-    const hiddenToggle = event.target.closest("[data-poe1-hidden-toggle]");
-    if (hiddenToggle) {
-      const draft = wealthDraft();
-      draft.hiddenOpen = !draft.hiddenOpen;
+    const syncSettings = event.target.closest("[data-poe1-sync-settings]");
+    if (syncSettings) {
+      const open = syncSettings.dataset.poe1SyncSettings === "open";
+      ui.poe1SyncSettingsOpen = open;
       repaintWealth();
-      document.querySelector("[data-poe1-hidden-toggle]")?.focus();
+      document.querySelector(".shell")?.scrollTo({ top: 0, left: 0 });
+      document.querySelector(`[data-poe1-sync-settings="${open ? "close" : "open"}"]`)?.focus({ preventScroll: true });
       return;
     }
-    const stashAll = event.target.closest("[data-poe1-stash-all]");
-    if (stashAll) {
+    if (event.target.closest("[data-poe1-stash-clear]")) {
       const draft = wealthDraft();
-      const on = stashAll.dataset.poe1StashAll === "1";
-      const league = wealthLeague();
+      if (draft.busy) return;
+      const tabs = poe1WealthTabs();
+      if (!tabs.length) return;
+      const league = draft.league;
       const bag = { ...(state.poe1StashOn?.[league] || {}) };
-      for (const tab of draft.poe1Tabs || []) bag[String(tab.index)] = on;
+      for (const tab of tabs) bag[tab.index] = false;
       state.poe1StashOn = { ...(state.poe1StashOn || {}), [league]: bag };
-      if (!on) draft.stashFilter = "";
+      draft.stashFilter = "";
       savePoe1WealthSelection();
-      document.querySelector(`[data-poe1-stash-all="${stashAll.dataset.poe1StashAll}"]`)?.focus();
-      scheduleWealthRefresh();
+      schedulePoe1StashRetry();
       return;
     }
     const tab = event.target.closest("[data-wealth-select-tab]");
@@ -15893,7 +16543,7 @@ function onClick(event) {
   }
   if (event.target.closest("[data-econ-chart-close]")) {
     ui.econChart = null;
-    render();
+    placeEconChart(null);
     return;
   }
   const econOpen = event.target.closest("[data-econ-open]");
@@ -15908,7 +16558,7 @@ function onClick(event) {
         || (prices.tables[type] || []).find((item) => item.name === name);
       ui.econChart = row ? { ...row, type: row.type || type } : { name, type, ninjaId, kind: econOpen.dataset.econKind };
     }
-    render();
+    placeEconChart(econOpen);
     return;
   }
   const tab = event.target.closest("[data-view]");
@@ -15929,25 +16579,18 @@ function onClick(event) {
     return;
   }
   const modifierButton = event.target.closest("[data-price-hotkey-modifier]");
-  if (modifierButton && activeGame() === "poe1") {
+  if (modifierButton) {
     const modifier = modifierButton.dataset.priceHotkeyModifier;
     const keys = hotkeys();
     const spec = modifier + "+" + hotkeyMainKey(keys.price);
-    if (["log", "next", "hideout"].some(slot => normalizeHotkey(keys[slot]) === spec)) {
-      showToast(spec + " is already assigned in SSE.");
-      return;
-    }
     if (!assignHotkey("price", spec)) return;
-    ui.hotkeyCapture = "";
-    save();
-    syncHotkeys();
-    render();
+    finishHotkeyEdit();
     return;
   }
   const bind = event.target.closest("[data-hotkey-bind]");
   if (bind) {
-    const asked = bind.dataset.hotkeyBind;
-    const slot = asked === "next" || asked === "price" || asked === "hideout" ? asked : "log";
+    const slot = bind.dataset.hotkeyBind;
+    if (!Object.hasOwn(GAME_HOTKEY_FIELDS[activeGame()], slot)) return;
     if (ui.hotkeyCapture === slot) {
       ui.hotkeyCapture = "";
       syncHotkeys();
@@ -16002,9 +16645,16 @@ function onChange(event) {
     savePoe1WealthSelection();
     return;
   }
-  if (activeGame() === "poe1" && target.matches("[data-econ-low-confidence]")) {
+  if (activeGame() === "poe1" && target.id === "wealth-poe1-hourly-sync") {
+    const draft = wealthDraft();
+    state.poe1HourlyStashSync = { ...state.poe1HourlyStashSync, [draft.league]: target.checked };
+    draft.hourlySyncFrom = Date.now();
+    try { save(); } catch { showToast("Hourly sync applies until SSE closes. It could not be saved."); }
+    return;
+  }
+  if (target.matches("[data-econ-low-confidence]")) {
     ui.econShowLowConfidence = target.checked;
-    if (!target.checked && ui.econChart?.lowConfidence) ui.econChart = null;
+    if (!target.checked && rowLowConfidence(ui.econChart)) ui.econChart = null;
     render();
     return;
   }
@@ -16022,27 +16672,31 @@ function onChange(event) {
     repaintWealth();
     return;
   }
-  if (activeGame() === "poe1" && ["gemLevel", "gemQuality", "gemCorrupt"].includes(target.dataset.gemFilter)) {
+  if ((activeGame() === "poe1" ? ["gemLevel", "gemQuality", "gemCorrupt"] : ["uncutGemLevel"]).includes(target.dataset.gemFilter)) {
     ui[target.dataset.gemFilter] = target.value;
     ui.econLimit = 100;
     render();
     return;
   }
   if (activeGame() === "poe1" && target.matches("[data-poe1-stash]")) {
+    if (target.disabled) return;
+    const draft = wealthDraft();
+    const index = target.dataset.poe1Stash;
+    const tab = draft.poe1Tabs.find(tab => String(tab.index) === index);
+    if (!tab || draft.busy || poe1StashUnavailable(tab)) return;
+    if (target.checked && !poe1StashOn(index) && poe1WealthTabs().length >= POE1_WEALTH_TAB_LIMIT) {
+      target.checked = false;
+      showToast(`${POE1_WEALTH_TAB_LIMIT}-tab limit reached. Deselect a tab to make room.`);
+      return;
+    }
     const league = wealthLeague();
     const bag = { ...(state.poe1StashOn?.[league] || {}) };
-    bag[target.dataset.poe1Stash] = target.checked;
+    bag[index] = target.checked;
     state.poe1StashOn = { ...(state.poe1StashOn || {}), [league]: bag };
-    const draft = wealthDraft();
-    if (draft.stashFilter === target.dataset.poe1Stash && !target.checked) draft.stashFilter = "";
-    const scroll = target.closest(".wealth-stash-nav")?.scrollTop || 0;
+    if (draft.stashFilter === index && !target.checked) draft.stashFilter = "";
     savePoe1WealthSelection();
-    const picker = document.querySelector(".wealth-stash-nav");
-    if (picker) {
-      picker.scrollTop = scroll;
-      picker.querySelector(`[data-poe1-stash="${CSS.escape(String(target.dataset.poe1Stash))}"]`)?.focus({ preventScroll: true });
-    }
-    scheduleWealthRefresh();
+    document.querySelector(`[data-poe1-stash="${CSS.escape(index)}"]`)?.focus({ preventScroll: true });
+    schedulePoe1StashRetry();
     return;
   }
   if (target.matches("[data-wealth-tab]")) {
@@ -16142,6 +16796,7 @@ function onChange(event) {
   }
   if (event.target.id === "econ-search") {
     ui.econSearch = event.target.value;
+    if (activeGame() === "poe2") ui.econLimit = 100;
     render();
     return;
   }
@@ -16335,10 +16990,7 @@ document.addEventListener("keydown", (event) => {
       if (!spec) return;
       if (!assignHotkey(ui.hotkeyCapture, spec)) return;
     }
-    ui.hotkeyCapture = "";
-    save();
-    syncHotkeys();
-    render();
+    finishHotkeyEdit();
     return;
   }
   if (event.key === "Enter" && event.target.matches('.price-overlay-q-input[data-span-rid]')) {
@@ -16683,7 +17335,7 @@ seedReliquaryLore();
 try {
   document.body.classList.add("fx-quality-" + fxQuality());
 } catch (_) {}
-refreshBackupInfo();
+restoreEconPlace();
 ui.view = lastCompanionView();
 render();
 syncHotkeys();
@@ -16714,9 +17366,10 @@ afterPaint(() => {
 setTimeout(() => kickFirstPriceCheck(), 2500);
 setTimeout(() => {
   if (activeGame() === "poe1") {
+    wealthDraft();
     askPoe1Session();
-    scheduleWealthRefresh();
-  } else readWealthTab({ auto: true });
+  }
+  else readWealthTab({ auto: true });
 }, 5000);
 setTimeout(() => ensureIcons(), 1600);
 setTimeout(() => checkAppUpdate(), 2800);
@@ -16739,11 +17392,12 @@ function ninjaCurrencyPrice(name) {
     }
     return null;
   }
-  if (prices.league && prices.league !== leagueId()) return null;
   for (const type of NINJA_EXCHANGE) {
     const row = (prices.tables[type] || []).find(row => namesMatch(row.name, name));
     if (row && Number.isFinite(row.divine) && row.divine > 0) return row.divine;
   }
+  const listed = lookupPrice(name);
+  if (listed && Number(listed.divine) > 0) return Number(listed.divine);
   // Reference currencies may be present only in poe.ninja's core rates.
   if (prices.exaltedPerDivine > 0 && prices.fetchedAt) {
     if (namesMatch(name, "Divine Orb")) return 1;
@@ -16798,7 +17452,13 @@ function currencyLotWorth(count, quote, divine, preferredUnit) {
   if (!(n > 0)) return "";
   if (activeGame() !== "poe1") {
     if (!(divine > 0)) return "";
-    return { text: currencyLotText(divine * n, "divine"), unit: "divine" };
+    const worth = divine * n;
+    if (preferredUnit === "divine") return { text: currencyLotText(worth, "divine", true), unit: "divine" };
+    if (preferredUnit === "exalted" && prices.exaltedPerDivine > 0) {
+      return { text: currencyLotText(worth * prices.exaltedPerDivine, "exalted", true), unit: "exalted" };
+    }
+    if (worth >= 1 || !(prices.exaltedPerDivine > 0)) return { text: currencyLotText(worth, "divine"), unit: "divine" };
+    return { text: currencyLotText(worth * prices.exaltedPerDivine, "exalted"), unit: "exalted" };
   }
   const rates = poe1Prices;
   let amount = 0;
@@ -16827,12 +17487,19 @@ function currencyRateCell(label, count, worth, sourceName, convertDropId) {
   const name = `<span class="item-tip-name">${esc(sourceName)}</span>`;
   const text = `${icon}${esc(worth.text)}`;
   let value = `<span class="currency-rate-worth">${text}</span>`;
-  if (convertDropId && (worth.unit === "divine" || worth.unit === "chaos")) {
-    const nextUnit = worth.unit === "divine" ? "chaos" : "divine";
-    const title = nextUnit === "chaos" ? "Show in Chaos" : "Show in Divines";
+  const baseUnit = activeGame() === "poe1" ? "chaos" : "exalted";
+  if (convertDropId && (worth.unit === "divine" || worth.unit === baseUnit)) {
+    const nextUnit = worth.unit === "divine" ? baseUnit : "divine";
+    const title = nextUnit === "divine" ? "Show in Divines" : nextUnit === "chaos" ? "Show in Chaos" : "Show in Exalted Orbs";
     value = `<button type="button" class="currency-rate-worth currency-unit-toggle price-overlay-swap-control" data-currency-unit="${nextUnit}" data-pick-drop="${esc(convertDropId)}" title="${title}" aria-label="${esc(`${label}, ${worth.text}. ${title}`)}">${text}${OVERLAY_SWAP_ICON}</button>`;
   }
   return `<div class="currency-rate"><span class="currency-rate-k">${esc(label)}</span><span class="currency-rate-n"><span class="currency-rate-worth currency-rate-source">${source}${name}<span class="currency-rate-x">× ${esc(count)}</span></span><span class="currency-rate-arrow">→</span>${value}</span></div>`;
+}
+
+function currencyOverlayCanConvert(drop) {
+  return activeGame() === "poe1"
+    ? poe1Prices.chaosPerDivine > 0 && poe1GeneralPriceItem(drop)
+    : prices.exaltedPerDivine > 0 && isClipboardCurrency(drop);
 }
 
 function currencyOverlayHtml(drop) {
@@ -16840,22 +17507,25 @@ function currencyOverlayHtml(drop) {
   const qty = Math.max(1, Number(drop.qty) || 1);
   const stackMax = Math.max(0, Number(drop.stackMax) || 0);
   const poe1 = activeGame() === "poe1";
-  const quote = poe1 ? poe1CurrencyExchangeQuote(shownName) : null;
-  const divine = quote ? null : ninjaCurrencyPrice(shownName);
-  const selectedUnit = poe1 && ui.inspect?.dropId === drop.id ? ui.inspect?.currencyUnit : "";
+  const card = /divination/i.test(`${drop?.rarity || ""} ${drop?.className || ""}`);
+  let quote = poe1 ? poe1CurrencyExchangeQuote(shownName) : null;
+  if (poe1 && card && quote && !poe1CardQuoteSupported(shownName, quote)) quote = null;
+  const divine = quote || (poe1 && card) ? null : ninjaCurrencyPrice(shownName);
+  const selectedUnit = ui.inspect?.dropId === drop.id ? ui.inspect?.currencyUnit : "";
   const have = currencyLotWorth(qty, quote, divine, selectedUnit);
   const stack = stackMax > 1 && stackMax !== qty ? currencyLotWorth(stackMax, quote, divine, selectedUnit) : "";
-  const convertDropId = poe1 && poe1Prices.chaosPerDivine > 0 ? drop.id : "";
+  const convertDropId = currencyOverlayCanConvert(drop) ? drop.id : "";
   const rates = currencyRateCell("You have", qty, have, shownName, convertDropId) + currencyRateCell("Stack", stackMax, stack, shownName, convertDropId);
   const at = poe1 ? (poe1Prices.league === econLeagueName() ? poe1Prices.fetchedAt : 0) : prices.fetchedAt;
   const note = at ? `Updated ${formatWhen(at)}` : "No price update received yet";
-  const missing = /divination/i.test(drop?.rarity || drop?.className || "")
-    ? "No price available for this divination card in the selected league."
+  const missing = card
+    ? poe1 ? "No reliable market price for this card yet." : "No price available for this divination card in the selected league."
     : poe1 ? "No market estimate for this item in the selected league." : "No price available for this currency in the selected league.";
   const who = `<div class="currency-rate-who">${itemIconHtml(shownName, "sm")}<span class="item-tip-name">${esc(shownName)}</span></div>`;
+  const summary = rates ? `<div class="currency-rates">${rates}</div>` : `${who}<p>${missing}</p>`;
   return `<article class="price-overlay-card item-tip-card is-currency" data-overlay-item="${esc(drop.id || "")}"><div class="price-overlay-shell"><div class="price-overlay-main">
     ${overlayBarHtml()}<div class="price-overlay-body">
-    <div class="currency-summary">${rates ? `<div class="currency-rates">${rates}</div>` : `${who}<p>${missing}</p>`}<p class="muted">${esc(note)}</p></div>
+    <div class="currency-summary">${summary}<p class="muted">${esc(note)}</p></div>
     </div></div></div></article>`;
 }
 

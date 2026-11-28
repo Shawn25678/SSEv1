@@ -31,7 +31,7 @@ body {
   flex-direction: column;
 }
 .price-overlay-card.has-offers {
-  width: 766px;
+  width: calc(466px + var(--offer-panel-width));
   max-width: 100%;
 }
 .price-overlay-shell {
@@ -53,33 +53,6 @@ body {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-}
-.price-overlay-side {
-  flex: 0 0 300px;
-  width: 300px;
-  max-width: 300px;
-  max-height: none;
-  position: relative;
-  z-index: 1;
-  overflow: hidden;
-}
-.price-overlay-card.has-offers .price-overlay-side {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  height: auto;
-  max-height: none;
-}
-.price-overlay-side .price-overlay-offers {
-  flex: 1 1 auto;
-  min-height: 0;
-  max-height: none;
-  margin-top: 0;
-  justify-content: flex-start;
-  align-content: start;
-  overflow-x: hidden;
-  overflow-y: auto;
 }
 .price-overlay-body {
   flex: 1 1 auto;
@@ -197,8 +170,7 @@ body {
   -webkit-user-select: text;
   user-select: text;
 }
-.price-overlay-offers,
-.price-overlay-offer {
+.price-overlay-offers {
   cursor: default;
 }
 

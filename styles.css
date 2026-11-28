@@ -3340,8 +3340,37 @@ button.roll-chip:hover {
 
 .econ-chart-plot {
   display: grid;
-  gap: 4px;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: start;
   min-width: 0;
+}
+
+.econ-chart-pending {
+  height: 146px;
+}
+
+.econ-chart-y {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  width: max-content;
+  height: 120px;
+  color: var(--muted);
+  font-size: 0.75rem;
+  text-align: right;
+}
+
+.econ-chart-main {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.econ-chart-frame {
+  position: relative;
+  min-width: 0;
+  height: 120px;
 }
 
 .econ-chart-plot .spark {
@@ -3351,11 +3380,93 @@ button.roll-chip:hover {
   overflow: hidden;
 }
 
-.econ-chart-axis {
-  display: flex;
-  justify-content: space-between;
+.econ-chart-hits {
+  position: absolute;
+  inset: 0;
+}
+
+.econ-chart-point {
+  position: absolute;
+  z-index: 1;
+  width: 22px;
+  height: 22px;
+  transform: translate(-50%, -50%);
+}
+
+.econ-chart-point i {
+  position: absolute;
+  left: 7px;
+  top: 7px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--gold-2);
+  box-shadow: 0 0 0 2px var(--bg-2);
+}
+
+.econ-chart-point b {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.econ-chart-point.is-below b {
+  bottom: auto;
+  top: 16px;
+}
+
+.econ-chart-point:first-child b {
+  left: 0;
+  transform: none;
+}
+
+.econ-chart-point:last-child b {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
+.econ-chart-point.is-quiet b {
+  opacity: 0;
+}
+
+.econ-chart-point:hover {
+  z-index: 2;
+}
+
+.econ-chart-point:hover b {
+  opacity: 1;
+}
+
+.econ-chart-time {
+  position: relative;
+  height: 1.15em;
   color: var(--muted);
-  font-size: 0.78rem;
+  font-size: 0.75rem;
+}
+
+.econ-chart-time span {
+  position: absolute;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+.econ-chart-time span:first-child {
+  transform: none;
+}
+
+.econ-chart-time span:last-child:not(:first-child) {
+  transform: translateX(-100%);
 }
 
 .econ-list {
@@ -3443,6 +3554,11 @@ button.roll-chip:hover {
 
 .spark.lg path {
   stroke-width: 2.2;
+}
+
+.spark path.econ-chart-grid {
+  stroke: rgba(255, 255, 255, 0.08);
+  stroke-width: 1;
 }
 
 .spark.empty {
@@ -3846,6 +3962,7 @@ button.roll-chip:hover {
 }
 
 .price-overlay-card {
+  --offer-panel-width: 178px;
   position: relative;
   z-index: 1;
   display: flex;
@@ -3862,8 +3979,8 @@ button.roll-chip:hover {
 }
 
 .price-overlay-card.has-offers {
-  width: 766px;
-  max-width: min(786px, calc(100vw - 32px));
+  width: calc(466px + var(--offer-panel-width));
+  max-width: calc(100vw - 32px);
 }
 
 .price-overlay-shell {
@@ -3892,13 +4009,9 @@ button.roll-chip:hover {
 }
 
 .price-overlay-side {
-  flex: 0 0 300px;
-  width: 300px;
-  max-width: 300px;
+  width: var(--offer-panel-width);
   display: flex;
   flex-direction: column;
-  justify-content: flex-start;
-  align-content: start;
   min-width: 0;
   min-height: 0;
   border-left: 1px solid var(--line);
@@ -3908,7 +4021,11 @@ button.roll-chip:hover {
   overflow: hidden;
 }
 
-/* Main column drives shell height; side fills shell above foot and scrolls offers. */
+/* The item sets the height and the listings scroll independently. */
+.price-overlay-card.has-offers .price-overlay-main {
+  max-width: calc(100% - var(--offer-panel-width));
+}
+
 .price-overlay-card.has-offers .price-overlay-side {
   position: absolute;
   top: 0;
@@ -3916,37 +4033,6 @@ button.roll-chip:hover {
   bottom: 0;
   height: auto;
   max-height: none;
-}
-
-.price-overlay-side-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  flex: none;
-  gap: 6px;
-  padding: 10px 10px 8px;
-  border-bottom: 1px solid var(--line);
-}
-
-.price-overlay-side-label {
-  margin-right: auto;
-  color: var(--muted);
-  font-size: 0.78rem;
-  white-space: nowrap;
-}
-
-.price-overlay-side .price-overlay-offers {
-  flex: 1 1 auto;
-  min-height: 0;
-  max-height: none;
-  margin-top: 0;
-  border: 0;
-  border-radius: 0;
-  justify-content: flex-start;
-  align-content: start;
-  overflow-x: hidden;
-  overflow-y: auto;
 }
 
 .price-overlay-card.item-tip-card {
@@ -4716,6 +4802,13 @@ button.roll-chip:hover {
   gap: 6px;
 }
 
+.price-overlay-identify-grid.is-poe1-jewel-picker {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-height: 24rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .price-overlay-identify-item {
   display: flex;
   align-items: center;
@@ -4820,7 +4913,7 @@ button.roll-chip:hover {
 .price-overlay-mod-group.is-rune,
 .price-overlay-mod-group.is-corrupt,
 .price-overlay-mod-group.is-enchant,
-.poe1-item-header .price-overlay-mod-group.is-implicit:not(.is-logbook-faction) {
+.price-overlay-mod-group.is-implicit:not(.is-logbook-faction) {
   --group-accent: #7898ff;
   padding: 6px 6px 4px;
   border: 1px solid var(--group-accent);
@@ -4877,15 +4970,15 @@ button.roll-chip:hover {
   color: #c6d5ff;
 }
 
-.price-overlay-mod-group.is-implicit {
+.price-overlay-mod-group.is-implicit.is-logbook-faction {
   border-radius: 0;
   background: transparent;
 }
 
-.poe1-item-header .price-overlay-mod-group.is-implicit:not(.is-logbook-faction) {
+.price-overlay-mod-group.is-implicit:not(.is-logbook-faction) {
   --group-accent: #c9ac72;
 }
-.poe1-item-header .is-implicit:not(.is-logbook-faction) > .price-overlay-mod-group-label {
+.price-overlay-mod-group.is-implicit:not(.is-logbook-faction) > .price-overlay-mod-group-label {
   border: 1px solid color-mix(in srgb, var(--group-accent) 65%, transparent);
   background: color-mix(in srgb, var(--group-accent) 17%, transparent);
   color: #f1d9aa;
@@ -6094,50 +6187,51 @@ button.roll-chip:hover {
 }
 
 .price-overlay-offers {
-  display: grid;
-  gap: 0;
-  justify-content: flex-start;
-  align-content: start;
-  max-height: min(360px, 42vh);
-  overflow-y: auto;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
 }
 
-.price-overlay-offer {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  gap: 8px;
-  align-items: center;
-  padding: 6px 8px;
-  border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+.price-overlay-offer-table {
+  width: 100%;
+  table-layout: fixed;
+  border-spacing: 0;
   font-size: 0.8rem;
 }
 
-.price-overlay-offer:last-child {
-  border-bottom: 0;
+.price-overlay-offer-table :is(th, td) {
+  padding: 6px 8px;
+  text-align: left;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
 }
 
-.price-overlay-offer-who {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.price-overlay-offer-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
   color: var(--ink);
 }
 
-.price-overlay-offer-tag {
+.price-overlay-offer-table th:first-child { width: 52%; }
+.price-overlay-offer-table tbody tr:nth-child(even) { background: rgb(255 255 255 / 3%); }
+
+.price-overlay-offer-age {
   color: var(--muted);
-  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .price-overlay-offer-price {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 4px;
   color: var(--gold-2);
   white-space: nowrap;
 }
+
+.price-overlay-offer-price .item-icon { flex: none; width: 21px; height: 21px; }
+.price-overlay-offer-price > span { overflow: hidden; text-overflow: ellipsis; }
 
 .price-overlay-span {
   display: grid;
@@ -7043,7 +7137,7 @@ body.top-navigation .settings > div:first-child { grid-column: 1 / -1; }
   display: grid;
   gap: 6px;
 }
-.poe1-wealth .wealth-top #wealth-poe1-league {
+.poe1-wealth #wealth-poe1-league {
   width: 100%;
   min-width: 0;
   padding: 6px 8px;
@@ -7097,7 +7191,9 @@ body.top-navigation .settings > div:first-child { grid-column: 1 / -1; }
 }
 .poe1-wealth .wealth-items-layout > * { min-width: 0; }
 .poe1-wealth .wealth-stash-sidebar { display: grid; gap: 10px; padding: 12px; }
+.poe1-wealth .wealth-stash-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 8px; }
 .poe1-wealth .wealth-stash-sidebar h3 { margin: 0; font-size: .92rem; }
+.poe1-wealth .wealth-stash-heading span { font-size: .8rem; font-variant-numeric: tabular-nums; }
 .poe1-wealth .wealth-all-tabs {
   display: flex;
   align-items: center;
@@ -7154,34 +7250,7 @@ body.top-navigation .settings > div:first-child { grid-column: 1 / -1; }
   gap: 4px;
   min-width: 0;
 }
-.poe1-wealth .wealth-stash-row input {
-  flex: 0 0 18px;
-  width: 18px;
-  height: 18px;
-  margin: 0;
-  accent-color: var(--gold);
-  cursor: pointer;
-}
 .poe1-wealth .wealth-stash-row button { flex: 1 1 auto; min-width: 0; }
-.poe1-wealth .wealth-hidden-tabs { display: grid; gap: 4px; }
-.poe1-wealth .wealth-hidden-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  min-height: 34px;
-  padding: 6px 8px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.poe1-wealth .wealth-hidden-toggle[aria-expanded="true"] { border-color: var(--line-strong); }
-.poe1-wealth .wealth-hidden-toggle:disabled { opacity: .45; cursor: default; }
-.poe1-wealth .wealth-hidden-list { max-height: 220px; }
 .poe1-wealth .wealth-stash-nav button:hover { background: var(--bg-2); }
 .poe1-wealth .wealth-stash-nav button[aria-pressed="true"] {
   border-color: var(--line-strong);
@@ -7213,7 +7282,6 @@ body.top-navigation .settings > div:first-child { grid-column: 1 / -1; }
 .poe1-wealth .wealth-card-preview:focus-visible > span { text-decoration: underline; text-underline-offset: .18em; }
 .poe1-wealth .wealth-stash { max-width: 100%; }
 .poe1-wealth .wealth-toolbar > * { min-width: 0; max-width: 100%; }
-.poe1-wealth .wealth-browse-cards { margin-inline-start: auto; }
 .wealth-card-catalog {
   width: min(960px, calc(100% - 24px));
 }
@@ -7389,26 +7457,57 @@ body.top-navigation .settings > div:first-child { grid-column: 1 / -1; }
   background: var(--bg);
   color: var(--ink);
 }
-.poe1-wealth .wealth-track-panel {
-  min-width: 0;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
+.wealth-sync-settings .wealth-panel-title h2,
+.wealth-sync-tabs h3,
+.wealth-sync-card-filters h3 { margin: 0; }
+.wealth-sync-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 230px) minmax(0, 1fr);
+  gap: 12px;
 }
+.wealth-sync-options,
+.wealth-sync-tabs { display: grid; align-content: start; gap: 12px; min-width: 0; }
+.poe1-wealth .wealth-sync-options .wealth-price-options { padding-bottom: 0; border-bottom: 0; }
+.wealth-sync-card-filters {
+  --sync-divider: linear-gradient(90deg, var(--line-strong), var(--gold), var(--line-strong));
+  display: grid;
+  gap: 8px;
+  padding-block: 10px;
+  background:
+    var(--sync-divider) top / 100% 1px no-repeat,
+    var(--sync-divider) bottom / 100% 1px no-repeat;
+}
+.wealth-sync-card-filters h3 { font-size: .92rem; }
+.wealth-card-filter-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.wealth-sync-field { display: grid; gap: 6px; font-size: .85rem; }
+.wealth-sync-hourly { display: flex; align-items: center; gap: 6px; font-size: .85rem; cursor: pointer; }
+.wealth-sync-hourly input { accent-color: var(--gold); }
+.wealth-sync-options #wealth-poe1-league,
+.wealth-sync-options #wealth-min-chaos { min-height: 36px; }
+.wealth-sync-options #wealth-min-chaos { flex: 1; max-width: none; }
+.wealth-sync-settings .wealth-stash-heading { align-items: center; }
 .poe1-wealth .wealth-track-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
-.poe1-wealth .wealth-track-actions .btn { flex: 1 1 0; }
+.wealth-sync-tabs .wealth-track-actions .btn { min-width: 108px; }
 .poe1-wealth .wealth-poe1-tabs {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  max-height: 280px;
-  overflow-y: auto;
-  gap: 5px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 176px), 1fr));
+  gap: 6px;
+  margin: 0;
 }
-.poe1-wealth .wealth-poe1-tabs label { padding: 5px 8px; border: 1px solid var(--line); }
+.poe1-wealth .wealth-poe1-tabs label { min-width: 0; padding: 5px 8px; border: 1px solid var(--line); line-height: 1.25; }
 .poe1-wealth .wealth-poe1-tabs input { flex: 0 0 18px; }
+.wealth-sync-tabs .wealth-tab-icon img { display: block; width: 18px; height: 18px; }
 .poe1-wealth .wealth-poe1-tabs label:has(input:checked) { border-color: var(--line-strong); }
+.poe1-wealth .wealth-poe1-tabs .is-unavailable { opacity: .55; cursor: default; }
+.poe1-wealth .wealth-poe1-tabs .is-unavailable input { cursor: default; }
+.wealth-sync-tabs .wealth-poe1-tabs label:has(input:is(:disabled, [aria-disabled="true"]):not(:checked)) {
+  opacity: .55;
+}
+.wealth-sync-tabs .wealth-poe1-tabs input:disabled { cursor: default; }
 .poe1-wealth .wealth-poe1-tabs span { min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 890px) {
   .poe1-wealth { --wealth-sidebar-width: clamp(196px, 28%, 230px); }
@@ -7418,7 +7517,8 @@ body.top-navigation .settings > div:first-child { grid-column: 1 / -1; }
 }
 @media (max-width: 720px) {
   .poe1-wealth .wealth-overview,
-  .poe1-wealth .wealth-items-layout { grid-template-columns: minmax(0, 1fr); }
+  .poe1-wealth .wealth-items-layout,
+  .wealth-sync-layout { grid-template-columns: minmax(0, 1fr); }
   .poe1-wealth .wealth-overview .wealth-top { grid-row: auto; }
   .poe1-wealth .wealth-overview .wealth-breakdown-panel { grid-column: auto; }
 }

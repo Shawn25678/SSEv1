@@ -357,13 +357,30 @@ sealed class TrackerWindow : Form
     bool SettingsShortcutContext(bool gameFocused) => gameFocused ||
         (_launcher?.GameRunning == true && SseHasForeground());
 
-    bool SettingsShortcutAvailable() => !_hotkeysPaused &&
-        !new[] { _hotLog, _hotNext, _hotPrice, _hotHideout }
-            .Any(spec => TryParseHotkey(spec, out var mod, out var key) && (mod & 15) == 4 && key == 0x20);
+    bool OpenHotkey(out uint mod, out uint vk) =>
+        TryParseHotkey(string.IsNullOrWhiteSpace(_hotOpen) ? "Shift+Space" : _hotOpen, out mod, out vk);
+
+    bool SettingsShortcutAvailable()
+    {
+        if (_hotkeysPaused || !OpenHotkey(out var openMod, out var openKey)) return false;
+        var bindings = _poe1Hotkeys ? new[] { _hotPrice, _hotHideout } : new[] { _hotLog, _hotNext, _hotPrice, _hotHideout };
+        return !bindings
+            .Any(spec => TryParseHotkey(spec, out var mod, out var key) && (mod & 15) == (openMod & 15) && key == openKey);
+    }
+
+    bool OpenChord(Keys keyData)
+    {
+        if (!OpenHotkey(out var mod, out var vk)) return false;
+        var chord = (Keys)vk;
+        if ((mod & 1) != 0) chord |= Keys.Alt;
+        if ((mod & 2) != 0) chord |= Keys.Control;
+        if ((mod & 4) != 0) chord |= Keys.Shift;
+        return keyData == chord;
+    }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        if (keyData == (Keys.Shift | Keys.Space) && SettingsShortcutAvailable() &&
+        if (OpenChord(keyData) && SettingsShortcutAvailable() &&
             SettingsShortcutContext(GameHasFocus()))
         {
             OpenCompanionView("last");
@@ -472,6 +489,7 @@ sealed class TrackerWindow : Form
 
     void HideCompanionWindow()
     {
+        if (_poe1Hotkeys && _hotkeysPaused) PushJson(new { type = "companion-hidden" });
         _companionOpenGeneration++;
         _companionAboveGame = false;
         HideTradePreview();
@@ -543,8 +561,8 @@ sealed class TrackerWindow : Form
             PlaceCompanionWindow(recenter: false);
         HideCompanionIfUnfocused(gameFocused);
         var enabled = SettingsShortcutContext(gameFocused) && SettingsShortcutAvailable();
-        if (enabled && !_launcherHotkeyRegistered)
-            _launcherHotkeyRegistered = RegisterHotKey(Handle, HotSettingsId, ModNoRepeat | 4, 0x20);
+        if (enabled && !_launcherHotkeyRegistered && OpenHotkey(out var openMod, out var openKey))
+            _launcherHotkeyRegistered = RegisterHotKey(Handle, HotSettingsId, openMod, openKey);
         else if (!enabled && _launcherHotkeyRegistered)
         {
             UnregisterHotKey(Handle, HotSettingsId);
@@ -975,14 +993,19 @@ sealed class TrackerWindow : Form
         UnregisterHotKey(Handle, HotWealthId);
     }
 
-    void ApplyHotkeys(string logSpec, string nextSpec, string priceSpec, string hideoutSpec = "F6")
+    string _hotOpen = "Shift+Space";
+    bool _poe1Hotkeys;
+
+    void ApplyHotkeys(string logSpec, string nextSpec, string priceSpec, string hideoutSpec = "F6", string openSpec = "Shift+Space", bool poe1 = false)
     {
         ClearHotkeys();
         _hotkeysPaused = false;
+        _poe1Hotkeys = poe1;
         _hotLog = string.IsNullOrWhiteSpace(logSpec) ? "F8" : logSpec.Trim();
         _hotNext = string.IsNullOrWhiteSpace(nextSpec) ? "F9" : nextSpec.Trim();
         _hotPrice = string.IsNullOrWhiteSpace(priceSpec) ? "F7" : priceSpec.Trim();
         _hotHideout = string.IsNullOrWhiteSpace(hideoutSpec) ? "F6" : hideoutSpec.Trim();
+        _hotOpen = string.IsNullOrWhiteSpace(openSpec) ? "Shift+Space" : openSpec.Trim();
         var used = new HashSet<(uint mod, uint vk)>();
         bool Bind(int id, string spec, out string shown)
         {
@@ -993,16 +1016,19 @@ sealed class TrackerWindow : Form
             _gameKeyBindings.Add((id, mod, vk));
             return true;
         }
-        var logOk = Bind(HotLogId, _hotLog, out _);
-        var nextOk = Bind(HotNextId, _hotNext, out _);
+        var logOk = poe1 || Bind(HotLogId, _hotLog, out _);
+        var nextOk = poe1 || Bind(HotNextId, _hotNext, out _);
         var priceOk = Bind(HotPriceId, _hotPrice, out _);
         var hideoutOk = Bind(HotHideoutId, _hotHideout, out _);
+        var openOk = OpenHotkey(out _, out _);
         var wealthOk = Bind(HotWealthId, "Ctrl+Shift+F9", out _);
         PushJson(new { type = "wealth-hotkey", available = wealthOk });
         EnsureGameKeyboardHook();
-        if (!logOk || !nextOk || !priceOk || !hideoutOk)
+        if (SettingsShortcutContext(GameHasFocus()) && SettingsShortcutAvailable() && OpenHotkey(out var openMod, out var openKey))
+            _launcherHotkeyRegistered = RegisterHotKey(Handle, HotSettingsId, openMod, openKey);
+        if (!logOk || !nextOk || !priceOk || !hideoutOk || !openOk)
         {
-            var bad = !logOk ? _hotLog : !nextOk ? _hotNext : !priceOk ? _hotPrice : _hotHideout;
+            var bad = !logOk ? _hotLog : !nextOk ? _hotNext : !priceOk ? _hotPrice : !hideoutOk ? _hotHideout : _hotOpen;
             PushJson(new
             {
                 type = "hotkey-status",
@@ -1060,9 +1086,9 @@ sealed class TrackerWindow : Form
                 var c = char.ToUpperInvariant(p[0]);
                 if (c is >= 'A' and <= 'Z' or >= '0' and <= '9') vk = c;
                 else if (allowComma && c == ',') vk = 0xBC; // VK_OEM_COMMA
-                else if (_focusedGame == "poe1" && c == ';') vk = 0xBA;
-                else if (_focusedGame == "poe1" && c == '/') vk = 0xBF;
-                else if (_focusedGame == "poe1" && c == (char)39) vk = 0xDE;
+                else if (c == ';') vk = 0xBA;
+                else if (c == '/') vk = 0xBF;
+                else if (c == (char)39) vk = 0xDE;
                 else return false;
             }
             else return false;
@@ -1186,9 +1212,10 @@ sealed class TrackerWindow : Form
         {
             var web = EnsureWebAsync();
             var before = ReadClipboardText();
-            if (_focusedGame == "poe1" && action == "price-item" && _hotPrice.StartsWith("Alt+", StringComparison.OrdinalIgnoreCase))
+            if (action == "price-item" && _hotPrice.StartsWith("Alt+", StringComparison.OrdinalIgnoreCase))
             {
-                if (FocusedGame() != "poe1" || !SendAltPriceCopy()) return;
+                var game = _focusedGame;
+                if ((game != "poe1" && game != "poe2") || FocusedGame() != game || !SendAltPriceCopy()) return;
             }
             else SendCtrlC();
             var text = before;
@@ -1504,7 +1531,11 @@ sealed class TrackerWindow : Form
 
     static readonly HttpClient Poe1Http = CreatePoe1Http();
     static readonly SemaphoreSlim Poe1StashGate = new(1);
+    const int Poe1WealthTabLimit = 15;
     static DateTimeOffset _poe1StashCooldown;
+    static string _poe1StashRateScope = "";
+    static bool _poe1StashServerLimited;
+    static readonly Poe1StashRateLimits Poe1StashLimits = new();
 
     static HttpClient CreatePoe1Http()
     {
@@ -1773,6 +1804,7 @@ sealed class TrackerWindow : Form
     static List<RollFilter> ReadPreMappedFilters(JsonElement root)
     {
         var list = new List<RollFilter>();
+        var poe1 = root.TryGetProperty("game", out var game) && game.ValueKind == JsonValueKind.String && game.GetString() == "poe1";
         void AddArray(JsonElement arr)
         {
             if (arr.ValueKind != JsonValueKind.Array) return;
@@ -1789,7 +1821,13 @@ sealed class TrackerWindow : Form
                 else
                 {
                     if (fid.Length is < 8 or > 80) continue;
-                    if (list.Count(x => !x.Id.StartsWith("item.", StringComparison.OrdinalIgnoreCase)) >= 12) continue;
+                    var poe1Metadata = poe1 && IsPoe1TradeMetadata(fid);
+                    if (poe1Metadata)
+                    {
+                        if (list.Count(x => IsPoe1TradeMetadata(x.Id)) >= 24) continue;
+                    }
+                    else if (list.Count(x => !x.Id.StartsWith("item.", StringComparison.OrdinalIgnoreCase) &&
+                        !(poe1 && IsPoe1TradeMetadata(x.Id))) >= 12) continue;
                 }
                 double? min = null;
                 double? max = null;
@@ -1821,6 +1859,11 @@ sealed class TrackerWindow : Form
             AddArray(filtersEl);
         return list;
     }
+
+    static bool IsPoe1TradeMetadata(string id) =>
+        id == "trade.discriminator" || id.StartsWith("misc.", StringComparison.Ordinal) ||
+        id.StartsWith("map.", StringComparison.Ordinal) || id.StartsWith("heist.", StringComparison.Ordinal) ||
+        id.StartsWith("ultimatum.", StringComparison.Ordinal) || id.StartsWith("pseudo.", StringComparison.Ordinal);
 
     static string TradeSearchUrl(string league, string queryId) =>
         "https://www.pathofexile.com/trade2/search/poe2/" + Uri.EscapeDataString(league) + (string.IsNullOrWhiteSpace(queryId) ? "" : "/" + Uri.EscapeDataString(queryId));
@@ -2138,12 +2181,17 @@ sealed class TrackerWindow : Form
         JsonObject MiscFilters()
         {
             var inner = new JsonObject();
+            var gem = rarity.Equals("Gem", StringComparison.OrdinalIgnoreCase);
             if (corrupted is bool flag)
                 inner["corrupted"] = new JsonObject { ["option"] = flag ? "true" : "false" };
             if (unidentified is bool unidFlag)
                 inner["identified"] = new JsonObject { ["option"] = unidFlag ? "false" : "true" };
             if (unidentifiedTier is int ut && ut > 0)
                 inner["unidentified_tier"] = new JsonObject { ["min"] = ut };
+            if (gem && ilvlMin is int gemLevel && gemLevel > 0)
+                inner["gem_level"] = new JsonObject { ["min"] = gemLevel };
+            if (gem && runeSockets is int gemSockets && gemSockets > 0)
+                inner["gem_sockets"] = new JsonObject { ["min"] = gemSockets };
             var bag = new JsonObject();
             if (inner.Count > 0)
             {
@@ -2153,7 +2201,7 @@ sealed class TrackerWindow : Form
                 };
             }
             var equipInner = new JsonObject();
-            if (runeSockets is int n && n is >= 0 and <= 6)
+            if (runeSockets is int n && n is >= 0 and <= 6 && !rarity.Equals("Gem", StringComparison.OrdinalIgnoreCase))
                 equipInner["rune_sockets"] = new JsonObject { ["min"] = n, ["max"] = n };
             foreach (var filter in filters)
             {
@@ -2189,7 +2237,7 @@ sealed class TrackerWindow : Form
                      rarity.Equals("Magic", StringComparison.OrdinalIgnoreCase) ||
                      rarity.Equals("Normal", StringComparison.OrdinalIgnoreCase))
                 bag["rarity"] = new JsonObject { ["option"] = rarityFilter is "normal" or "magic" or "rare" ? rarityFilter : "nonunique" };
-            if (ilvlMin is int il && il > 0)
+            if (ilvlMin is int il && il > 0 && !rarity.Equals("Gem", StringComparison.OrdinalIgnoreCase))
                 bag["ilvl"] = new JsonObject { ["min"] = il };
             if (qualityMin is int ql && ql > 0)
                 bag["quality"] = new JsonObject { ["min"] = ql };
@@ -2277,7 +2325,7 @@ sealed class TrackerWindow : Form
             if (filter.Id == "trade.discriminator")
             {
                 if ((rarity.Equals("Gem", StringComparison.OrdinalIgnoreCase) && filter.Option is "alt_x" or "alt_y" or "alt_z") ||
-                    (category == "map" && filter.Option == "map"))
+                    (category == "map" && filter.Option == "map") || (category == "chart" && filter.Option == "chart"))
                     discriminator = filter.Option;
                 continue;
             }
@@ -2913,8 +2961,22 @@ sealed class TrackerWindow : Form
         return picks;
     }
 
-    async Task<string> LookupPoe1Wealth(string league, IReadOnlyList<int>? only, bool resume)
+    static bool Poe1StashTabMatches(JsonElement known, string id, string name, string type)
     {
+        if (known.TryGetProperty("id", out var idEl) && JsonString(idEl) is { Length: > 0 } oldId && id.Length > 0)
+            return oldId == id;
+        if (known.TryGetProperty("type", out var typeEl) && JsonString(typeEl) is { Length: > 0 } oldType &&
+            !oldType.Equals(type, StringComparison.OrdinalIgnoreCase)) return false;
+        var oldName = known.TryGetProperty("name", out var nameEl) ? JsonString(nameEl).Trim() : "";
+        if (name.Equals("currancy", StringComparison.OrdinalIgnoreCase)) name = "Currency";
+        return oldName.Equals(name, StringComparison.OrdinalIgnoreCase);
+    }
+
+    async Task<string> LookupPoe1Wealth(string league, IReadOnlyList<int>? only, JsonElement knownTabs, bool resume, int fullReadRequests,
+        Action<DateTimeOffset, string, bool> onWait)
+    {
+        if (only is { Count: > Poe1WealthTabLimit })
+            throw new InvalidOperationException($"Choose up to {Poe1WealthTabLimit} stash tabs before reading.");
         var account = ReadPoe1Account();
         league = league.Trim();
         if (account.Length < 2)
@@ -2928,7 +2990,7 @@ sealed class TrackerWindow : Form
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(135));
         // A resumed read already has the tab list from its first response.
         resume = resume && only is { Count: > 0 };
-        var first = resume ? default : await GetPoe1Stash(session, account, league, 0, true, retryDeadline, timeout.Token);
+        var first = resume ? default : await GetPoe1Stash(session, account, league, 0, true, retryDeadline, timeout.Token, onWait);
         using var firstDocument = first.Json;
         var tabs = new List<(int Index, string Name)>();
         JsonArray? listed = null;
@@ -2943,7 +3005,7 @@ sealed class TrackerWindow : Form
                     ? "Sign in again. Path of Exile rejected the stash read."
                     : "Path of Exile did not return the stash. The saved sign-in was kept.");
             if (first.Status == 429)
-                return new JsonObject { ["limited"] = true, ["retryAfterMs"] = first.RetryAfterMs }.ToJsonString();
+                return new JsonObject { ["limited"] = true, ["retryAfterMs"] = first.RetryAfterMs, ["rateScope"] = first.RateScope, ["serverLimited"] = first.ServerLimited }.ToJsonString();
             if (first.Status != 200 || first.Json is null)
                 throw new InvalidOperationException("Path of Exile did not return the stash.");
             if (first.Json.RootElement.ValueKind != JsonValueKind.Object ||
@@ -2952,6 +3014,7 @@ sealed class TrackerWindow : Form
                 throw new InvalidOperationException("Path of Exile did not return the stash tab list.");
             }
             listed = new JsonArray();
+            var selected = new Dictionary<int, (string Id, string Name, string Type)>();
             foreach (var tab in tabRows.EnumerateArray())
             {
                 var hiddenTab = tab.TryGetProperty("hidden", out var hidden) && hidden.ValueKind == JsonValueKind.True;
@@ -2961,28 +3024,53 @@ sealed class TrackerWindow : Form
                 name = name.Trim();
                 tabs.Add((index, name));
                 var type = tab.TryGetProperty("type", out var typeEl) ? JsonString(typeEl) : "";
-                listed.Add(new JsonObject { ["index"] = index, ["name"] = name, ["type"] = type, ["colour"] = Poe1TabColour(tab), ["hidden"] = hiddenTab });
+                var id = tab.TryGetProperty("id", out var idEl) ? JsonString(idEl) : "";
+                listed.Add(new JsonObject { ["index"] = index, ["id"] = id, ["name"] = name, ["type"] = type, ["colour"] = Poe1TabColour(tab), ["hidden"] = hiddenTab });
+                if (only?.Contains(index) == true) selected[index] = (id, name, type);
             }
             if (only is null)
                 return new JsonObject { ["tabs"] = listed, ["stashes"] = new JsonArray() }.ToJsonString();
+            // Indices change when tabs move. Stop before reading the wrong tab and let the client update its selections.
+            var tabsChanged = selected.Count != only.Count ||
+                selected.Values.Any(tab => tab.Type.Equals("MapStash", StringComparison.OrdinalIgnoreCase) ||
+                    tab.Type.Equals("UniqueStash", StringComparison.OrdinalIgnoreCase));
+            if (!tabsChanged && knownTabs.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var known in knownTabs.EnumerateArray())
+                {
+                    if (known.ValueKind != JsonValueKind.Object || !known.TryGetProperty("index", out var indexEl) ||
+                        !JsonInt(indexEl, out var index) || !selected.TryGetValue(index, out var tab)) continue;
+                    if (Poe1StashTabMatches(known, tab.Id, tab.Name, tab.Type)) continue;
+                    tabsChanged = true;
+                    break;
+                }
+            }
+            if (tabsChanged)
+                return new JsonObject { ["tabs"] = listed, ["tabsChanged"] = true }.ToJsonString();
             tabs = tabs.Where(tab => only.Contains(tab.Index)).ToList();
         }
-        var limited = tabs.Count > 24;
+        var limited = tabs.Count > Poe1WealthTabLimit;
         var results = new JsonArray();
         var taken = 0;
         var retryAfterMs = 0;
+        var rateScope = "";
+        var serverLimited = false;
+        var nextReadAt = first.RetryAfterMs > 0 ? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + first.RetryAfterMs : 0;
         foreach (var tab in tabs)
         {
-            if (taken >= 24) break;
+            if (taken >= Poe1WealthTabLimit) break;
             JsonDocument? doc = tab.Index == 0 ? firstDocument : null;
             var owned = false;
             if (doc is null)
             {
                 await Task.Delay(750, timeout.Token);
-                var next = await GetPoe1Stash(session, account, league, tab.Index, false, retryDeadline, timeout.Token);
+                var next = await GetPoe1Stash(session, account, league, tab.Index, false, retryDeadline, timeout.Token, onWait);
+                nextReadAt = next.RetryAfterMs > 0 ? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + next.RetryAfterMs : 0;
                 if (next.Status == 429)
                 {
                     retryAfterMs = next.RetryAfterMs;
+                    rateScope = next.RateScope;
+                    serverLimited = next.ServerLimited;
                     limited = true;
                     break;
                 }
@@ -3022,7 +3110,17 @@ sealed class TrackerWindow : Form
                 if (owned) doc.Dispose();
             }
         }
-        return new JsonObject { ["tabs"] = listed, ["stashes"] = results, ["limited"] = limited, ["retryAfterMs"] = retryAfterMs }.ToJsonString();
+        long nextAutoReadAt = 0;
+        if (!limited && only is { Count: > 0 } && await Poe1StashGate.WaitAsync(0))
+        {
+            // A full read fetches the tab list with tab zero, even when zero is untracked.
+            var requestCount = resume ? Math.Clamp(fullReadRequests, only.Count, Poe1WealthTabLimit + 1) : only.Count + (only.Contains(0) ? 0 : 1);
+            try { nextAutoReadAt = Poe1StashLimits.NextBatchAt(requestCount, DateTimeOffset.UtcNow).ToUnixTimeMilliseconds(); }
+            finally { Poe1StashGate.Release(); }
+        }
+        return new JsonObject { ["tabs"] = listed, ["stashes"] = results, ["limited"] = limited,
+            ["retryAfterMs"] = retryAfterMs, ["rateScope"] = rateScope, ["serverLimited"] = serverLimited,
+            ["nextReadAt"] = nextReadAt, ["nextAutoReadAt"] = nextAutoReadAt }.ToJsonString();
     }
 
     static string Poe1TabColour(JsonElement tab)
@@ -3039,8 +3137,9 @@ sealed class TrackerWindow : Form
         return Regex.IsMatch(hex, @"\A[0-9a-fA-F]{6}\z") ? hex : "";
     }
 
-    async Task<(int Status, JsonDocument? Json, bool AuthRejected, int RetryAfterMs)> GetPoe1Stash(
-        string session, string account, string league, int tabIndex, bool listTabs, DateTimeOffset retryDeadline, CancellationToken cancellation)
+    async Task<(int Status, JsonDocument? Json, bool AuthRejected, int RetryAfterMs, string RateScope, bool ServerLimited)> GetPoe1Stash(
+        string session, string account, string league, int tabIndex, bool listTabs, DateTimeOffset retryDeadline,
+        CancellationToken cancellation, Action<DateTimeOffset, string, bool> onWait)
     {
         await Poe1StashGate.WaitAsync(cancellation);
         try
@@ -3052,26 +3151,24 @@ sealed class TrackerWindow : Form
                 if (wait > TimeSpan.Zero)
                 {
                     if (_poe1StashCooldown > retryDeadline) break;
+                    onWait(_poe1StashCooldown, _poe1StashRateScope, _poe1StashServerLimited);
                     await Task.Delay(wait, cancellation);
                 }
                 var result = await RequestPoe1Stash(session, account, league, tabIndex, listTabs, cancellation);
-                if (result.Status != 429) return (result.Status, result.Json, result.AuthRejected, 0);
-                _poe1StashCooldown = DateTimeOffset.UtcNow + result.RetryAfter;
+                _poe1StashCooldown = DateTimeOffset.UtcNow + result.Wait;
+                _poe1StashRateScope = result.Scope;
+                _poe1StashServerLimited = result.ServerLimited;
+                if (result.Status != 429)
+                    return (result.Status, result.Json, result.AuthRejected,
+                        (int)Math.Clamp(Math.Ceiling(result.Wait.TotalMilliseconds), 0, int.MaxValue), result.Scope, result.ServerLimited);
             }
             var remaining = (_poe1StashCooldown - DateTimeOffset.UtcNow).TotalMilliseconds;
-            return (429, null, false, (int)Math.Clamp(Math.Ceiling(remaining), 1, int.MaxValue));
+            return (429, null, false, (int)Math.Clamp(Math.Ceiling(remaining), 1, int.MaxValue), _poe1StashRateScope, _poe1StashServerLimited);
         }
         finally { Poe1StashGate.Release(); }
     }
 
-    static TimeSpan Poe1StashRetryAfter(HttpResponseMessage response, DateTimeOffset now)
-    {
-        var retry = response.Headers.RetryAfter;
-        var wait = retry?.Delta ?? (retry?.Date - now) ?? TimeSpan.FromMinutes(1);
-        return (wait < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : wait) + TimeSpan.FromSeconds(1);
-    }
-
-    async Task<(int Status, JsonDocument? Json, bool AuthRejected, TimeSpan RetryAfter)> RequestPoe1Stash(
+    async Task<(int Status, JsonDocument? Json, bool AuthRejected, TimeSpan Wait, string Scope, bool ServerLimited)> RequestPoe1Stash(
         string session, string account, string league, int tabIndex, bool listTabs, CancellationToken cancellation)
     {
         var url = "https://www.pathofexile.com/character-window/get-stash-items?accountName="
@@ -3083,17 +3180,18 @@ sealed class TrackerWindow : Form
         request.Headers.Referrer = new Uri("https://www.pathofexile.com/");
         using var response = await Poe1Http.SendAsync(request, cancellation);
         var status = (int)response.StatusCode;
-        if (status == 429) return (status, null, false, Poe1StashRetryAfter(response, DateTimeOffset.UtcNow));
+        var (wait, scope, serverLimited) = Poe1StashLimits.Observe(response, DateTimeOffset.UtcNow);
+        if (status == 429) return (status, null, false, wait, scope, serverLimited);
         var body = await response.Content.ReadAsStringAsync(cancellation);
         var rejected = status is 401 or 403 && Poe1AuthRejected(body);
         if (rejected)
         {
             try { File.Delete(Poe1SessionPath()); } catch { /* the next sign-in replaces it */ }
-            return (status, null, true, TimeSpan.Zero);
+            return (status, null, true, wait, scope, serverLimited);
         }
-        if (status != 200) return (status, null, false, TimeSpan.Zero);
-        try { return (status, JsonDocument.Parse(body), false, TimeSpan.Zero); }
-        catch { return (status, null, false, TimeSpan.Zero); }
+        if (status != 200) return (status, null, false, wait, scope, serverLimited);
+        try { return (status, JsonDocument.Parse(body), false, wait, scope, serverLimited); }
+        catch { return (status, null, false, wait, scope, serverLimited); }
     }
 
     static bool Poe1AuthRejected(string body)
@@ -3410,7 +3508,7 @@ sealed class TrackerWindow : Form
             mapped,
             league,
             url = string.IsNullOrWhiteSpace(queryId) ? "" : TradeSearchUrl(league, queryId),
-            offers = offers.Select(row => new { ign = row.Ign, amount = row.Amount, currency = row.Currency, instant = row.Instant }),
+            offers = offers.Select(row => new { row.Amount, row.Currency, row.Indexed }),
         }, JsonOut);
     }
 
@@ -3428,7 +3526,7 @@ sealed class TrackerWindow : Form
             url,
             tag,
             bulk = true,
-            offers = offers.Select(row => new { ign = row.Ign, amount = row.Amount, currency = row.Currency, instant = row.Instant }),
+            offers = offers.Select(row => new { row.Amount, row.Currency, row.Indexed }),
         }, JsonOut);
     }
 
@@ -3475,16 +3573,14 @@ sealed class TrackerWindow : Form
                 if (!NumberIsPositive(unit)) continue;
                 var currency = ex.TryGetProperty("currency", out var curEl) ? JsonString(curEl) : "";
                 if (string.IsNullOrWhiteSpace(currency)) continue;
-                var ign = ListingIgn(listing);
-                var instant = listing.TryGetProperty("fee", out var feeEl) && feeEl.ValueKind is JsonValueKind.Number or JsonValueKind.String;
-                rows.Add(new OfferRow(ign, unit, currency, instant, fallbackName));
+                rows.Add(new OfferRow(unit, currency, fallbackName, ListingIndexedAt(listing)));
             }
             if (rows.Count >= TradeFetchCap) break;
         }
         return rows;
     }
 
-    sealed record OfferRow(string Ign, double Amount, string Currency, bool Instant, string Name);
+    sealed record OfferRow(double Amount, string Currency, string Name, DateTimeOffset? Indexed);
 
     static List<OfferRow> ReadOfferRows(string fetchJson, string fallbackName, int? sacrificeQuantity = null)
     {
@@ -3509,23 +3605,14 @@ sealed class TrackerWindow : Form
             var amount = price.TryGetProperty("amount", out var amountEl) && JsonDouble(amountEl, out var n) ? n : double.NaN;
             var currency = price.TryGetProperty("currency", out var curEl) ? JsonString(curEl) : "";
                 if (!NumberIsPositive(amount) || string.IsNullOrWhiteSpace(currency)) continue;
-            var ign = ListingIgn(listing);
-            var instant = listing.TryGetProperty("fee", out var feeEl) && feeEl.ValueKind is JsonValueKind.Number or JsonValueKind.String;
-            rows.Add(new OfferRow(ign, amount, currency, instant, ItemDisplayName(row, fallbackName)));
+            rows.Add(new OfferRow(amount, currency, ItemDisplayName(row, fallbackName), ListingIndexedAt(listing)));
         }
         return rows;
     }
 
-    static string ListingIgn(JsonElement listing)
-    {
-        if (!listing.TryGetProperty("account", out var account) || account.ValueKind != JsonValueKind.Object)
-            return "";
-        var ign = account.TryGetProperty("lastCharacterName", out var ignEl) ? JsonString(ignEl) : "";
-        if (!string.IsNullOrWhiteSpace(ign)) return ign;
-        var name = account.TryGetProperty("name", out var nameEl) ? JsonString(nameEl) : "";
-        var hash = name.IndexOf('#');
-        return hash > 0 ? name[..hash] : name;
-    }
+    static DateTimeOffset? ListingIndexedAt(JsonElement listing) =>
+        listing.TryGetProperty("indexed", out var value) && value.ValueKind == JsonValueKind.String &&
+        value.TryGetDateTimeOffset(out var indexed) ? indexed : null;
 
     static string ItemDisplayName(JsonElement row, string fallback)
     {
@@ -3691,8 +3778,15 @@ sealed class TrackerWindow : Form
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _web.CoreWebView2.Settings.AreDevToolsEnabled = false;
         _web.CoreWebView2.Settings.AreDefaultContextMenusEnabled = false;
+        _web.CoreWebView2.Settings.AreBrowserAcceleratorKeysEnabled = false;
         _web.CoreWebView2.Settings.IsStatusBarEnabled = false;
         _web.CoreWebView2.Settings.IsWebMessageEnabled = true;
+        _web.CoreWebView2.DownloadStarting += (_, ev) => ev.Handled = true;
+        _web.CoreWebView2.IsDefaultDownloadDialogOpenChanged += (sender, _) =>
+        {
+            if (sender is CoreWebView2 web && web.IsDefaultDownloadDialogOpen)
+                web.CloseDefaultDownloadDialog();
+        };
         await _web.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(CompanionStartupScript());
         _web.CoreWebView2.WebMessageReceived += OnWebMessage;
         _web.CoreWebView2.NavigationCompleted += (_, ev) =>
@@ -3789,7 +3883,9 @@ sealed class TrackerWindow : Form
                 var next = root.TryGetProperty("next", out var nextEl) ? nextEl.GetString() ?? "F9" : "F9";
                 var price = root.TryGetProperty("price", out var priceEl) ? priceEl.GetString() ?? "F7" : "F7";
                 var hideout = root.TryGetProperty("hideout", out var hideoutEl) ? hideoutEl.GetString() ?? "F6" : "F6";
-                BeginInvoke(() => ApplyHotkeys(log, next, price, hideout));
+                var open = root.TryGetProperty("open", out var openEl) ? openEl.GetString() ?? "Shift+Space" : "Shift+Space";
+                var poe1 = root.TryGetProperty("game", out var gameEl) && gameEl.GetString() == "poe1";
+                BeginInvoke(() => ApplyHotkeys(log, next, price, hideout, open, poe1));
                 return;
             }
             if (type == "rate-status")
@@ -4064,7 +4160,10 @@ sealed class TrackerWindow : Form
                 {
                     var body = game == "poe1"
                         ? await LookupPoe1Wealth(league, Poe1TabPicks(root),
-                            root.TryGetProperty("resume", out var resume) && resume.ValueKind == JsonValueKind.True)
+                            root.TryGetProperty("knownTabs", out var knownTabs) ? knownTabs : default,
+                            root.TryGetProperty("resume", out var resume) && resume.ValueKind == JsonValueKind.True,
+                            root.TryGetProperty("fullReadRequests", out var fullReadEl) && JsonInt(fullReadEl, out var fullRead) ? fullRead : 0,
+                            (until, rateScope, serverLimited) => PushJson(new { type = "poe1-stash-wait", id, until = until.ToUnixTimeMilliseconds(), rateScope, serverLimited }))
                         : await LookupWealthTabs(league, account, WealthJobs(root));
                     Reply(id, true, 200, body);
                 }
@@ -4117,6 +4216,17 @@ sealed class TrackerWindow : Form
                 var json = root.TryGetProperty("json", out var jsonEl) ? jsonEl.GetString() ?? "" : "";
                 var replyId = id ?? "";
                 BeginInvoke(() => SaveBackup(replyId, json));
+                return;
+            }
+            if (type == "wealth-export-cards" && id is not null)
+            {
+                if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var source)
+                    || !source.IsFile || !SamePath(source.LocalPath, _indexPage)) return;
+                var text = root.GetProperty("text").GetString() ?? "";
+                if (string.IsNullOrWhiteSpace(text) || System.Text.Encoding.UTF8.GetByteCount(text) > 256_000)
+                    throw new InvalidOperationException("The card list must contain text and fit in 256 KB.");
+                var exportPath = SaveFilteredCards(LastBackupFolder(), text);
+                Reply(id, true, 200, JsonSerializer.Serialize(new { path = exportPath }));
                 return;
             }
             if (type == "import")
@@ -4588,6 +4698,28 @@ sealed class TrackerWindow : Form
         {
             Reply(id, false, 0, JsonSerializer.Serialize(new { error = ex.Message }));
         }
+    }
+
+    static string SaveFilteredCards(string folder, string text)
+    {
+        Directory.CreateDirectory(folder);
+        const string name = "sse-filtered-divination-cards";
+        var temp = Path.Combine(folder, $".{name}-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllText(temp, text);
+            for (var copy = 0; ; copy++)
+            {
+                var path = Path.Combine(folder, copy == 0 ? name + ".txt" : $"{name} ({copy}).txt");
+                try
+                {
+                    File.Move(temp, path);
+                    return path;
+                }
+                catch (IOException) when (File.Exists(path)) { /* try the next filename */ }
+            }
+        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
     }
 
     void OpenBackup(string id)
@@ -5260,7 +5392,7 @@ sealed class PriceOverlayForm : Form
     string? _pendingNotice;
 
     const int OverlayNarrowCssW = 470;
-    const int OverlayWideCssW = 770; // main 466 + side 300 + chrome
+    const int OverlayWideCssW = 648; // main 466 + side 178 + chrome
 
     public PriceOverlayForm(Action<string> forward, Func<Rectangle>? gameBounds = null, bool pinnedPreview = false)
     {

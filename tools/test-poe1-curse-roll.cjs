@@ -30,7 +30,8 @@ const context = vm.createContext({
 });
 
 for (const name of ['foldTradeMatcher', 'invertedTradeRoll', 'firstClipboardRoll', 'pickTradeStat',
-  'isClusterGrantEnchant', 'clusterGrantTradeKey', 'tradeStatVariable', 'isPoe1Map', 'isPoe1MapRuleLine', 'mapRollsToTradeFilters']) {
+  'isClusterGrantEnchant', 'clusterGrantTradeKey', 'tradeNumberTokens', 'tradeStatVariable', 'timelessJewelSeedStat',
+  'isPoe1Map', 'isPoe1MapRuleLine', 'poe1ImbuedSupportText', 'mapRollsToTradeFilters']) {
   vm.runInContext(fn(name), context);
 }
 
