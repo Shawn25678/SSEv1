@@ -711,6 +711,38 @@ run('state.activeGame="poe1"; state.hotkeyLog="F8"; delete state.poe1HotkeyOpen;
   }
   c.ensureTradeStats = async () => new Map();
   const queryFor = async (item) => JSON.parse(new URL(await c.tradeSiteUrl(item)).searchParams.get('q')).query;
+  const rarityStat = {id:'explicit.stat_3917489142',text:'+#% to Item Rarity'};
+  const slainRarityStat = {id:'fractured.stat_2161689853',text:'+#% to Item Rarity from Slain Rare or Unique Enemies'};
+  const rarityStats = c.buildTradeStatIndex({result:[
+    {id:'explicit',entries:[rarityStat]},
+    {id:'fractured',entries:[slainRarityStat]},
+    {id:'pseudo',entries:[{id:'pseudo.pseudo_increased_rarity',text:'#% increased Rarity of Items found'}]},
+  ]});
+  c.ensureTradeStats = async () => rarityStats;
+  const rarityItem = c.parsePoeItem([
+    'Item Class: Boots', 'Rarity: Rare', 'Test Boots', 'Eelskin Boots', '--------',
+    '{ Prefix Modifier "Lucky" (Tier: 1) }', '+24(20-24)% to Item Rarity',
+    '{ Fractured Suffix Modifier "of the Hunt" }', '+60% to Item Rarity from Slain Rare or Unique Enemies',
+    '{ Suffix Modifier "of Wealth" (Tier: 1) }', '+26(25-30)% to Item Rarity',
+  ].join('\n'));
+  const rarityRolls = Array.from(rarityItem.mods, roll => ({...roll,pick:true}));
+  const rarityQuery = async rolls => (await queryFor({...rarityItem,rolls})).stats[0].filters;
+  assert.deepEqual(await rarityQuery(rarityRolls),[
+    {id:slainRarityStat.id,disabled:false,value:{min:60}},
+    {id:'pseudo.pseudo_increased_rarity',disabled:false,value:{min:50}},
+  ]);
+  assert.deepEqual(await rarityQuery(rarityRolls.map(roll => ({...roll,pick:!roll.text.startsWith('+26')}))),[
+    {id:rarityStat.id,disabled:false,value:{min:24}},
+    {id:slainRarityStat.id,disabled:false,value:{min:60}},
+  ]);
+  const editedRarityRolls = rarityRolls.map(roll => roll.text.startsWith('+24') ? {...roll,wantMin:21} : roll);
+  assert.equal((await rarityQuery(editedRarityRolls)).find(row=>row.id==='pseudo.pseudo_increased_rarity').value.min,47);
+  run('state.activeGame="poe2";');
+  assert.deepEqual(Array.from(c.mapRollsToTradeFilters(rarityRolls.filter(roll=>!roll.fractured),rarityStats,true), row=>({...row})),[
+    {id:rarityStat.id,min:24},
+  ]);
+  run('state.activeGame="poe1";');
+  c.ensureTradeStats = async () => new Map();
   const flask = c.parsePoeItem('Item Class: Utility Flasks\nRarity: Magic\nGranite Flask\n--------\nItem Level: 84');
   assert.match(c.overlayPropsHtml({id:''},flask), /Item level[\s\S]*?value="84"/);
   assert.equal((await queryFor(flask)).filters.misc_filters?.filters.ilvl,undefined);
@@ -1432,6 +1464,10 @@ Corrupted`);
   const beforeWatchFetch = c.loadPoe1Watch;
   const beforeClockPaint = c.paintPriceClock;
   const beforeMarketRender = c.render;
+  const beforeStashStorage = {...c.localStorage};
+  const stashStorage = new Map();
+  c.localStorage.getItem = key => stashStorage.get(key) ?? null;
+  c.localStorage.setItem = (key,value) => stashStorage.set(key,value);
   let stashResult;
   c.webviewJson = async message => {
     assert.equal(message.type,'wealth-stash');
@@ -1494,6 +1530,8 @@ Corrupted`);
   c.schedulePoe1StashRetry();
   c.setTimeout = beforeIdleTimer;
   assert.equal(idleTimers,0,'starting with saved Wealth history queues no stash scan');
+  run('wealthDraft().stashReadAt=Date.now()-3600000;');
+  assert.equal(c.savePoe1StashSnapshot(c.wealthDraft()),true);
   for (const response of [
     {limited:true,stashes:[{id:1,name:'Currency',stacks:[{name:'Divine Orb',count:2}]}]},
     {stashes:[{id:1,name:'Currency',stacks:[]}]},
@@ -1502,6 +1540,7 @@ Corrupted`);
     await c.readWealthTab();
     assert.deepEqual(savedPoints(),[12]);
     assert.equal(c.wealthValue(c.wealthDraft().slots).total,12,'a partial read cannot replace the full balance');
+    assert.equal(c.loadPoe1StashSnapshot('Covens').slots[0].count,12,'a partial read cannot replace the saved stash');
     assert.match(c.wealthDraft().message,/last complete read/);
   }
   assert.equal(c.wealthDraft().stashRead,null,'a failed read without a quota wait does not schedule a retry');
@@ -1525,8 +1564,24 @@ Corrupted`);
   assert.equal(c.wealthDraft().slots[0].stashName,'Currency');
   assert.equal(c.wealthDraft().stashRead,null);
   assert.equal(run('poe1ManualStashPacing.step'),1,'a paused manual read advances only when its automatic resume completes');
+  const stashSnapshot = c.loadPoe1StashSnapshot('Covens');
+  assert.equal(stashSnapshot.slots[0].count,'2');
+  assert.equal(stashSnapshot.valued,true);
+  assert.equal(c.loadPoe1StashSnapshot('Standard'),null,'the saved read is scoped to its league');
+  run('state=loadState(); ui.wealth=null;');
+  assert.equal(c.wealthDraft().completeRead,true);
+  assert.equal(c.wealthDraft().slots[0].count,'2');
+  assert.equal(c.wealthDraft().stashReadAt,stashSnapshot.at);
+  assert.match(c.wealthDraft().message,/Last read/);
+  const marketAtBeforeRelaunch = run('poe1Prices.fetchedAt');
+  run('poe1Prices.fetchedAt=0;');
+  assert.match(c.wealthLiveLabel(),/Total wealth\s+2\.0d/,'the saved balance displays while market prices load');
+  run(`poe1Prices.fetchedAt=${marketAtBeforeRelaunch};`);
+  run('state.activeGame="poe2"; ui.wealth=null;');
+  assert.equal(c.wealthDraft().slots.length,0);
+  run('state.activeGame="poe1"; ui.wealth=null;');
   c.webviewJson = fullStashRequest;
-  run('wealthDraft().retryAt=Date.now()-1; wealthDraft().lastStashRead.until=0;');
+  run('wealthDraft().retryAt=Date.now()-1;');
   stashResult = {tabs:c.readTabs,stashes:[{id:1,name:'Currency',stacks:[]},{id:2,name:'Cards',stacks:[]}]};
   let hourlyRequests = 0;
   c.webviewJson = async message => { hourlyRequests++; return fullStashRequest(message); };
@@ -1704,7 +1759,7 @@ Corrupted`);
   await c.readWealthTab();
   assert.deepEqual(capReads,[15],'15 tracked tabs can be read');
   c.paintPoe1StashWait();
-  assert.equal(readButton.textContent,'Retry in 4:30','the third completed manual read has a long cooldown');
+  assert.equal(readButton.textContent,'Retry in 5:00','the third completed manual read has a long cooldown');
   assert.equal(readButton.disabled,true);
   await c.readWealthTab();
   assert.deepEqual(capReads,[15],'manual reads are blocked during the long cooldown');
@@ -1713,6 +1768,11 @@ Corrupted`);
   assert.deepEqual(capReads,[15,15]);
   c.paintPoe1StashWait();
   assert.equal(readButton.textContent,'Retry in 0:10','the cycle restarts after the long cooldown');
+  const pacing = {step:0,until:0,lastAt:0};
+  for (const [now,wait] of [[600000,10000],[610000,10000],[620000,300000],[920000,10000],[930000,10000],[1230000,10000],[1240000,10000],[1250000,300000]]) {
+    c.advancePoe1ManualStashPacing(pacing,now);
+    assert.equal(pacing.until-now,wait,'the cycle restarts after the long cooldown or after five idle minutes');
+  }
   {
     const draft = c.wealthDraft();
     draft.poe1Tabs = [
@@ -1765,6 +1825,7 @@ Corrupted`);
   c.loadPoe1Watch = beforeWatchFetch;
   c.paintPriceClock = beforeClockPaint;
   c.render = beforeMarketRender;
+  Object.assign(c.localStorage,beforeStashStorage);
   const hasteClipboard = 'Item Class: Skill Gems\nRarity: Gem\nHaste\n--------\nAura, Spell, AoE\nLevel: 20 (Max)\n--------\nCorrupted';
   const vaalHaste = c.parsePoeItem(hasteClipboard + '\n--------\nVaal Haste');
   assert.equal(vaalHaste.name,'Vaal Haste');
@@ -2010,6 +2071,13 @@ Corrupted`);
     {id:'explicit.stat_3561450806'},
     {id:'explicit.stat_2436559047'},
     {id:'explicit.stat_2752993899',min:3},
+  ]);
+  c.ensureTradeStats = async () => rarityStats;
+  await c.quoteRolledDrop(null, {...rarityItem,rolls:rarityRolls,id:'double-rarity-test',manualQuoteRequested:true});
+  assert.deepEqual(Array.from(requests.at(-1)[4].filters,row=>({...row})),[
+    {id:slainRarityStat.id,min:60},
+    {id:'pseudo.pseudo_increased_rarity',min:50},
+    {id:'misc.fractured_item:true'},
   ]);
   c.exaltedFeed = {
     core: {primary:'chaos',rates:{divine:0.004408}},

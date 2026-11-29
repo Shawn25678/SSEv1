@@ -3497,6 +3497,8 @@ function knownPoe1ImbuedSupportId(text) {
 function mapRollsToTradeFilters(rolls, index, exact = false, extra = {}) {
   const grouped = new Map();
   const poe1 = activeGame() === "poe1";
+  let rarityAffixCount = 0;
+  let rarityAffixTotal = 0;
   const grants = poe1 ? (rolls || []).filter(isClusterGrantEnchant) : [];
   if (grants.length) {
     const text = grants.map(rollLineText).join("\n");
@@ -3581,6 +3583,11 @@ function mapRollsToTradeFilters(rolls, index, exact = false, extra = {}) {
     if (inverted && Number.isFinite(amount) && amount > 0) amount = -amount;
     if (Number.isFinite(amount)) amount = snapRollNum(amount, roll);
     if (Number.isFinite(amount)) {
+      if (poe1 && kind === "explicit" && hit.id.endsWith(".stat_3917489142") &&
+          /^[+-]?\d+(?:\.\d+)?% to item rarity$/i.test(text)) {
+        rarityAffixCount += 1;
+        rarityAffixTotal += amount;
+      }
       if (poe1 && timelessJewelSeedStat(hit)) {
         row.min = amount;
         row.max = amount;
@@ -3590,6 +3597,10 @@ function mapRollsToTradeFilters(rolls, index, exact = false, extra = {}) {
     }
     grouped.set(hit.id, row);
     if (!poe1 && grouped.size >= 12) break;
+  }
+  if (rarityAffixCount > 1) {
+    grouped.delete("explicit.stat_3917489142");
+    grouped.set("pseudo.pseudo_increased_rarity", { id: "pseudo.pseudo_increased_rarity", min: rarityAffixTotal });
   }
   let rows = [...grouped.values()];
   if (!exact) {
@@ -13033,7 +13044,10 @@ function applyPoe1StashTabs(draft, tabs) {
     const index = mapping ? mapping.get(draft.stashFilter) : draft.stashFilter;
     draft.stashFilter = names.has(index) ? index : "";
   }
-  if (JSON.stringify(next) !== JSON.stringify(savedPoe1Tabs(draft.league))) rememberPoe1Tabs(draft.league, next);
+  if (JSON.stringify(next) !== JSON.stringify(savedPoe1Tabs(draft.league))) {
+    rememberPoe1Tabs(draft.league, next);
+    if (draft.stashReadAt) savePoe1StashSnapshot(draft);
+  }
 }
 
 function poe1StashUnavailable(tab) {
@@ -13213,15 +13227,40 @@ function wealthLeague() {
 function wealthDraft() {
   const league = wealthLeague();
   if (ui.wealth?.league !== league) {
+    const snapshot = activeGame() === "poe1" ? loadPoe1StashSnapshot(league) : null;
     ui.wealth = {
-      league, busy: false, message: "",
+      league, busy: false,
+      message: snapshot ? `Last read ${formatWhen(snapshot.at)} · ${snapshot.slots.length} stacks` : "",
       account: typeof state.wealthAccount === "string" ? state.wealthAccount : "",
-      slots: [], find: "", stashFilter: "", setupOpen: false, setupAt: 0,
+      slots: snapshot?.slots || [], find: "", stashFilter: "", setupOpen: false, setupAt: 0,
       poe1Tabs: savedPoe1Tabs(league), hourlySyncFrom: Date.now(),
+      ...(snapshot ? { completeRead: true, stashReadAt: snapshot.at, awaitingValuation: !snapshot.valued } : {}),
     };
   }
   if (!Array.isArray(ui.wealth.poe1Tabs) || !ui.wealth.poe1Tabs.length) ui.wealth.poe1Tabs = savedPoe1Tabs(league);
   return ui.wealth;
+}
+
+function poe1StashSnapshotKey(league) {
+  return `${STORAGE_KEY}:poe1-stash:${league}`;
+}
+
+function loadPoe1StashSnapshot(league) {
+  try {
+    const snapshot = JSON.parse(localStorage.getItem(poe1StashSnapshotKey(league)));
+    if (Number.isFinite(snapshot?.at) && snapshot.at > 0 && Array.isArray(snapshot.slots) &&
+        snapshot.slots.every(slot => typeof slot?.name === "string" && typeof slot.stash === "string")) return snapshot;
+  } catch { /* Wealth can still start with an empty list. */ }
+  return null;
+}
+
+function savePoe1StashSnapshot(draft) {
+  try {
+    localStorage.setItem(poe1StashSnapshotKey(draft.league), JSON.stringify({
+      at: draft.stashReadAt, slots: draft.slots, valued: !draft.awaitingValuation,
+    }));
+    return true;
+  } catch { return false; }
 }
 
 function wealthShown(divine) {
@@ -14116,7 +14155,7 @@ function rememberWealthPoint(draft) {
   if (poe1 && (!draft.completeRead || !poe1WealthPricesReady(draft, slots))) return false;
   const { total, unpriced } = wealthValue(slots);
   if (!Number.isFinite(total) || (poe1 ? !total && unpriced > 0 : !slots.length)) return false;
-  const point = { at: Date.now(), league: draft.league, total, stashes: wealthStashTotals(slots) };
+  const point = { at: (poe1 && draft.stashReadAt) || Date.now(), league: draft.league, total, stashes: wealthStashTotals(slots) };
   if (poe1) {
     point.poe1Scope = poe1WealthScope();
     point.cardValues = poe1WealthCardValues(slots);
@@ -14136,6 +14175,7 @@ function recordPoe1WealthWhenPriced() {
   const draft = wealthDraft();
   if (!draft.awaitingValuation || !rememberWealthPoint(draft)) return;
   draft.awaitingValuation = false;
+  if (draft.stashReadAt) savePoe1StashSnapshot(draft);
   if (!draft.busy && draft.message.endsWith(" Waiting for market prices."))
     draft.message = draft.message.slice(0, -" Waiting for market prices.".length);
 }
@@ -14995,15 +15035,22 @@ const POE2_WEALTH_REFRESH_MS = 15 * 60 * 1000;
 const POE1_HOURLY_STASH_MS = 60 * 60 * 1000;
 const POE1_WEALTH_TAB_LIMIT = 15;
 const POE1_STASH_REPEAT_MS = 10000;
-const POE1_STASH_LONG_PAUSE_MS = 270000;
+const POE1_STASH_LONG_PAUSE_MS = 5 * 60 * 1000;
 const POE1_MANUAL_STASH_COOLDOWNS = [POE1_STASH_REPEAT_MS, POE1_STASH_REPEAT_MS, POE1_STASH_LONG_PAUSE_MS];
-const poe1ManualStashPacing = { step: 0, until: 0 };
+const poe1ManualStashPacing = { step: 0, until: 0, lastAt: 0 };
 let wealthReadStarted = 0;
 let wealthRetryAt = 0;
 let wealthRefreshTimer = 0;
 let stashCountdownTimer = 0;
 let poe1SignedIn = false;
 let poe1SessionAsked = false;
+
+function advancePoe1ManualStashPacing(pacing, now) {
+  if (now - pacing.lastAt >= POE1_STASH_LONG_PAUSE_MS) pacing.step = 0;
+  pacing.until = now + POE1_MANUAL_STASH_COOLDOWNS[pacing.step];
+  pacing.step = (pacing.step + 1) % POE1_MANUAL_STASH_COOLDOWNS.length;
+  pacing.lastAt = now;
+}
 
 function askPoe1Session() {
   if (poe1SessionAsked || !window.chrome?.webview) return;
@@ -15340,19 +15387,18 @@ async function readWealthTab(opts) {
       stash: String(group.id || ""),
       stashName: String(group.name || ""),
     })));
+    if (poe1) draft.stashReadAt = Date.now();
     const recorded = rememberWealthPoint(draft);
+    let snapshotSaved = true;
     if (poe1) {
-      const now = Date.now();
+      const now = draft.stashReadAt;
       draft.lastStashRead = { selection, until: now + POE1_STASH_REPEAT_MS };
-      if (manualPoe1Read) {
-        const pacing = poe1ManualStashPacing;
-        pacing.until = now + POE1_MANUAL_STASH_COOLDOWNS[pacing.step];
-        pacing.step = (pacing.step + 1) % POE1_MANUAL_STASH_COOLDOWNS.length;
-      }
+      if (manualPoe1Read) advancePoe1ManualStashPacing(poe1ManualStashPacing, now);
       draft.nextStashReadAt = Number(result?.nextReadAt) || 0;
       draft.nextAutoStashReadAt = Number(result?.nextAutoReadAt) || 0;
       draft.retryAt = 0;
       draft.awaitingValuation = !recorded;
+      snapshotSaved = savePoe1StashSnapshot(draft);
     } else {
       wealthReadStarted = Date.now();
       wealthRetryAt = 0;
@@ -15361,6 +15407,7 @@ async function readWealthTab(opts) {
       ? `Read ${draft.slots.length} stacks${partial || result.limited ? (poe1 ? ". Some selected tabs were not read." : ". The trade site stopped before every tab finished.") : "."}`
       : (poe1 ? "Nothing in the selected stash tabs." : "Nothing listed yet. Name each tab exactly as shown, set it public, change zones, then read again.");
     if (poe1 && !recorded) draft.message += " Waiting for market prices.";
+    if (!snapshotSaved) draft.message += " Could not save this stash read locally.";
   } catch (err) {
     if (draft === wealthDraft()) {
       draft.message = err.message || "Could not read the tab.";
