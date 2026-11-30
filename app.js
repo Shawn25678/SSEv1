@@ -486,6 +486,7 @@ function applyTheme() {
   const t = currentTheme();
   const root = document.documentElement;
   root.dataset.look = "reliquary";
+  document.body.classList.toggle("dark-matter", state.mainWindowTheme === "dark-matter");
   root.style.setProperty("--gold", t.gold);
   root.style.setProperty("--crimson", t.crimson);
   root.style.setProperty("--crimson-2", t.danger);
@@ -8382,7 +8383,7 @@ function closeInspect() {
 
 function overlayThemeVars() {
   const cs = getComputedStyle(document.documentElement);
-  return [
+  const vars = [
     "--bg",
     "--panel",
     "--panel-2",
@@ -8399,6 +8400,10 @@ function overlayThemeVars() {
   ]
     .map((key) => key + ":" + cs.getPropertyValue(key).trim())
     .join(";");
+  if (state.mainWindowTheme !== "dark-matter") return vars;
+  const skin = getComputedStyle(document.body);
+  return vars + ["--popup-surface", "--popup-frame", "--popup-bar", "--popup-footer", "--popup-accent"]
+    .map(key => ";" + key + ":" + skin.getPropertyValue(key).trim()).join("");
 }
 
 function pushNativeOverlay(html, notice, fresh) {
@@ -15505,9 +15510,14 @@ function renderSettings() {
       </div>
       <div class="settings-side">
       <article class="panel">
-        <h3>Interface size</h3>
-        <p class="muted" style="margin-top:8px">Adjust each view separately. Changes save automatically.</p>
+        <h3>Interface</h3>
         <div class="ui-size-settings">
+          <label class="ui-size-row">App theme
+            <select id="main-window-theme">
+              <option value="reliquary">SSE</option>
+              <option value="dark-matter"${state.mainWindowTheme === "dark-matter" ? " selected" : ""}>SSE Dark Matter</option>
+            </select>
+          </label>
           ${uiSizeSettingHtml("app", "Main window", appScaleValue())}
           ${uiSizeSettingHtml("overlay", "Trade popup", overlayScaleValue())}
         </div>
@@ -16676,6 +16686,13 @@ function onClick(event) {
 
 function onChange(event) {
   const target = event.target;
+  if (target.id === "main-window-theme") {
+    state.mainWindowTheme = target.value === "dark-matter" ? "dark-matter" : "reliquary";
+    applyTheme();
+    save();
+    if (ui.tradePreviewOpen) syncTradePreview();
+    return;
+  }
   if (target.matches?.("[data-close-with-game]")) {
     closeWithGame = target.checked;
     window.chrome?.webview?.postMessage({ type: "close-with-game", enabled: closeWithGame });
