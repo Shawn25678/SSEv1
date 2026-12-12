@@ -7634,3 +7634,30 @@ body.top-navigation.dark-matter {
   --poe1-middle: url("art/poe1-header-foil-middle.png");
   --poe1-right: url("art/poe1-header-foil-right.png");
 }
+
+/* The second game's living portraits use a single animated canvas. */
+.rank-flesh .rank-icon-stage { cursor: pointer; }
+.rank-flesh .rank-icon-stage:focus-visible { outline: 1px solid var(--gold); outline-offset: 2px; }
+.rank-flesh .rank-still {
+  position: absolute;
+  inset: 11%;
+  width: 78%;
+  height: 78%;
+  object-fit: contain;
+  mix-blend-mode: screen;
+  pointer-events: none;
+}
+.rank-flesh .rank-icon-stage[data-ready] .rank-still { visibility: hidden; }
+.rank-flesh .rank-fx { transform: none; }
+.rank-flesh .rank-icon-stage[data-awaken] + .rank-title span {
+  background: none;
+  -webkit-text-fill-color: currentColor;
+  filter: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rank-flesh .rank-title span { animation: none; }
+}
+.rank-stat .rank-icon-stage[data-awaken="flesh"] { --rank-ember: 231, 54, 27; }
+.rank-stat .rank-icon-stage[data-awaken] .rank-fx { filter: none; }
+.rank-stat .rank-icon-stage[data-awaken] .rank-live { mask-image: radial-gradient(ellipse, black 58%, transparent 74%); }
+.rank-stat .rank-icon-stage[data-awaken="flesh"] + .rank-title span { color: #ffb289; text-shadow: 0 1px 4px #130100, 0 0 13px #bc2b0a; }

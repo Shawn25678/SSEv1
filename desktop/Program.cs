@@ -252,6 +252,7 @@ sealed class TrackerWindow : Form
         PlaceCompanionWindow(recenter);
         TopMost = true;
         Opacity = 1;
+        PushJson(new { type = "companion-visibility", visible = true });
         if (_tray != null) _tray.Visible = true;
         FocusCompanionWindow();
     }
@@ -489,6 +490,7 @@ sealed class TrackerWindow : Form
 
     void HideCompanionWindow()
     {
+        if (_companionAboveGame) PushJson(new { type = "companion-visibility", visible = false });
         if (_poe1Hotkeys && _hotkeysPaused) PushJson(new { type = "companion-hidden" });
         _companionOpenGeneration++;
         _companionAboveGame = false;
@@ -4793,7 +4795,7 @@ sealed class TrackerWindow : Form
         var artDir = Path.Combine(dir, "art");
         var needed = new[]
         {
-            "index.html", "overlay.html", "overlay.css", "styles.css", "app.js", "affix-ladders.js",
+            "index.html", "overlay.html", "overlay.css", "styles.css", "app.js", "rank-awaken.js", "rank-portraits.js", "affix-ladders.js",
             "bosses.js", "icons.js", "still-sane-sigil.png",
         };
         if (File.Exists(stampPath)
@@ -4811,6 +4813,8 @@ sealed class TrackerWindow : Form
         WriteResource(asm, "www.overlay.css", Path.Combine(dir, "overlay.css"));
         WriteResource(asm, "www.styles.css", Path.Combine(dir, "styles.css"));
         WriteResource(asm, "www.app.js", Path.Combine(dir, "app.js"));
+        WriteResource(asm, "www.rank-awaken.js", Path.Combine(dir, "rank-awaken.js"));
+        WriteResource(asm, "www.rank-portraits.js", Path.Combine(dir, "rank-portraits.js"));
         WriteResource(asm, "www.affix-ladders.js", Path.Combine(dir, "affix-ladders.js"), skipUnchanged: true);
         WriteResource(asm, "www.bosses.js", Path.Combine(dir, "bosses.js"));
         WriteResource(asm, "www.icons.js", Path.Combine(dir, "icons.js"), skipUnchanged: true);

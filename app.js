@@ -856,6 +856,8 @@ function rankIconHtml(rankId, className = "rank-icon", alt = "", tier = null) {
 let rankLiveRaf = 0;
 let rankLiveAlive = false;
 let rankFrameTimer = 0;
+let stopPoe2Portrait = null;
+let companionVisible = !window.chrome?.webview;
 
 /** Auto FX budget for lower-end PCs (rank canvas is the heavy path). */
 function fxQuality() {
@@ -870,6 +872,8 @@ function fxQuality() {
 }
 
 function destroyRankLive() {
+  stopPoe2Portrait?.();
+  stopPoe2Portrait = null;
   rankLiveAlive = false;
   if (rankLiveRaf) {
     cancelAnimationFrame(rankLiveRaf);
@@ -1761,12 +1765,56 @@ function mountRankLiveIce(stage, canvas, baseImg, power = 1, rankId = "") {
   rankLiveRaf = requestAnimationFrame(tick);
 }
 
+// The PoE 2 portrait is independent of PoE 1's ice artwork, even during loading.
+const portraitScripts = new Map();
+function loadPortraitScript(src) {
+  if (!portraitScripts.has(src)) {
+    const ready = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.onload = resolve;
+      script.onerror = reject;
+      script.src = src;
+      document.head.appendChild(script);
+    });
+    portraitScripts.set(src, ready);
+    ready.catch(() => portraitScripts.delete(src));
+  }
+  return portraitScripts.get(src);
+}
+
+function mountPoe2Portrait(stage, canvas) {
+  let disposed = false, stop;
+  stopPoe2Portrait = () => { disposed = true; stop?.(); };
+  const still = stage.querySelector(".rank-still");
+  const tier = Number(stage.dataset.tier);
+  const portraits = loadPortraitScript("rank-portraits.js").then(() => {
+    if (disposed || !stage.isConnected) return;
+    still.src = window.SSERankPortraits.flesh[tier];
+    still.hidden = false;
+  });
+  Promise.all([portraits, loadPortraitScript("rank-awaken.js")]).then(() => {
+    if (!disposed && stage.isConnected) stop = window.SSERankAwaken.mount(stage, canvas, fxQuality());
+  }).catch(error => {
+    if (disposed || !stage.isConnected) return;
+    console.warn("Rank animation unavailable", error);
+    stage.removeAttribute("role");
+    stage.removeAttribute("tabindex");
+    stage.removeAttribute("title");
+    stage.removeAttribute("aria-label");
+  });
+}
+
 function mountRankFx() {
   destroyRankFx();
   const stage = document.querySelector(".rank-stat .rank-icon-stage");
   const canvas = stage?.querySelector("canvas.rank-live");
   const img = stage?.querySelector("img.rank-icon");
-  if (!stage || !canvas || !img) return;
+  if (!stage || !canvas) return;
+  if (stage.dataset.awaken) {
+    mountPoe2Portrait(stage, canvas);
+    return;
+  }
+  if (!img) return;
   const element = stage.dataset.element || img.dataset.element;
   if (element === "ice") {
     const conf = RANK_ELEMENTAL[stage.dataset.rank] || RANK_ELEMENTAL[img.dataset.rank] || {};
@@ -1798,22 +1846,27 @@ function rankBadgeHtml() {
   const nextLabel = p.next
     ? `${p.kills} / ${p.next.kills} kills`
     : `${p.kills} kills`;
-  const elemental = RANK_ELEMENTAL[p.current.id];
-  const art = elemental
-    ? elemental.art
-    : "art/rank-" + encodeURIComponent(p.current.id) + ".png";
+  const portrait = activeGame() === "poe2";
+  const elemental = portrait ? null : RANK_ELEMENTAL[p.current.id];
+  const art = portrait ? "" : elemental ? elemental.art : "art/rank-" + encodeURIComponent(p.current.id) + ".png";
   const elAttr = elemental ? ` data-element="${esc(elemental.element)}"` : "";
-  return `<article class="stat rank-stat">
-      <div class="rank-icon-stage" data-rank="${esc(p.current.id)}" data-tier="${p.idx}"${elAttr} style="--rank-art:url('${esc(art)}')">
-        <span class="rank-haze" aria-hidden="true"></span>
+  const attrs = portrait
+    ? ' data-awaken="flesh" data-element="flesh" role="button" tabindex="0" title="Replay The Flesh Below effect" aria-label="Replay The Flesh Below effect"'
+    : `${elAttr} style="--rank-art:url('${esc(art)}')"`;
+  const artHtml = portrait
+    ? '<img class="rank-still" alt="" width="188" height="188" hidden />'
+    : `<span class="rank-haze" aria-hidden="true"></span>
         <span class="rank-rays" aria-hidden="true"></span>
         <span class="rank-sparks" aria-hidden="true"></span>
-        ${rankIconHtml(p.current.id, "rank-icon", p.current.name, p.idx)}
+        ${rankIconHtml(p.current.id, "rank-icon", p.current.name, p.idx)}`;
+  return `<article class="stat rank-stat${portrait ? " rank-flesh" : ""}">
+      <div class="rank-icon-stage" data-rank="${esc(p.current.id)}" data-tier="${p.idx}"${attrs}>
+        ${artHtml}
         <div class="rank-fx" aria-hidden="true">
           <canvas class="rank-live" width="200" height="168"></canvas>
         </div>
       </div>
-      <div class="rank-title" data-rank="${esc(p.current.id)}" data-element="${esc(elemental ? elemental.element : "")}">
+      <div class="rank-title" data-rank="${esc(p.current.id)}" data-element="${esc(portrait ? "flesh" : elemental ? elemental.element : "")}">
         <span>${esc(p.current.name)}</span>
       </div>
       <div class="rank-copy">
@@ -3726,6 +3779,11 @@ if (window.chrome?.webview) {
     }
     if (msg?.type === "hotkey") {
       handleAppHotkey(msg);
+      return;
+    }
+    if (msg?.type === "companion-visibility") {
+      companionVisible = !!msg.visible;
+      if (activeGame() === "poe2") renderStats(companionVisible && (ui.view === "dash" || ui.view === "log"));
       return;
     }
     if (msg?.type === "companion-hidden" && activeGame() === "poe1" && ui.hotkeyCapture) {
@@ -12775,8 +12833,15 @@ function renderDivineTape() {
     </table>`;
 }
 
-function renderStats() {
+function renderStats(show = true) {
   const stats = document.getElementById("stats");
+  if (!show) {
+    if (!stats.firstChild) return;
+    renderStats.generation = (renderStats.generation || 0) + 1;
+    destroyRankFx();
+    stats.replaceChildren();
+    return;
+  }
   const html = rankBadgeHtml();
   if (renderStats.html === html && stats.querySelector(".rank-stat")) return;
   renderStats.html = html;
@@ -12790,7 +12855,8 @@ function renderStats() {
   const later = typeof requestIdleCallback === "function"
     ? (fn) => requestIdleCallback(fn, { timeout: 1500 })
     : (fn) => setTimeout(fn, 600);
-  later(mount);
+  if (html.includes("rank-flesh")) mount();
+  else later(mount);
 }
 
 function renderFilters() {
@@ -15994,7 +16060,7 @@ function render() {
   document.body.classList.toggle("view-bosses", ui.view === "bosses");
   document.body.classList.toggle("view-econ", ui.view === "econ");
   document.body.classList.toggle("view-dash", ui.view === "dash");
-  renderStats();
+  renderStats(activeGame() !== "poe2" || (companionVisible && (ui.view === "dash" || ui.view === "log")));
   renderDivineTape();
   renderFilters();
   const bossPicker = document.getElementById("boss-picker");
