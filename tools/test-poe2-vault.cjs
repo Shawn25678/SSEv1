@@ -62,7 +62,7 @@ for (const [id,item] of pool) {
   assert.ok(id && item.base && item.name && item.type && item.mods.length);
   assert.ok(item.mods.every(line=>typeof line === "string" && line.trim()));
 }
-assert.equal([...pool.values()].filter(x=>x.name==="Voices").length,3);
+assert.equal([...pool.values()].filter(x=>x.name==="Voices").length,1);
 assert.equal([...pool.values()].filter(x=>x.name==="Grand Spectrum").length,3);
 assert.ok(pool.get("Apron_of_Emiran").mods.includes("Bleeding you inflict is Aggravated"));
 
@@ -288,20 +288,44 @@ assert.equal(pool.get("Abyssus").tier,null);
 assert.ok([...pool.values()].every(x=>x.tier===null || Number.isInteger(x.tier) && x.tier>=0 && x.tier<=5));
 const allWeights=[1,3,7,14,24,40];
 const mass=[0,0,0,0,0,0,0], draws=mass.slice();
-for(const x of pool.values())mass[x.tier??6]+=allWeights[x.tier]??12;
+for(const x of pool.values())if(x.name!=="Voices")mass[x.tier??6]+=allWeights[x.tier]??12;
 const total=mass.reduce((a,b)=>a+b);
 const seen=new Set();
+let voicesDraws=0;
 let repeated=false;
 for(let i=0;i<50000;i++){
   const {item}=reward((i*2654435761)>>>0);
   assert.ok(pool.has(item));
+  if(item==="Voices"){assert.equal(reward((i*2654435761)>>>0).finish,"gold");voicesDraws++;continue;}
   if(seen.size<pool.size && seen.has(item))repeated=true;
   seen.add(item);
   draws[pool.get(item).tier??6]++;
 }
 assert.ok(repeated);
-assert.equal(seen.size,pool.size);
-mass.forEach((m,i)=>assert.ok(Math.abs(draws[i]-50000*m/total)<6*Math.sqrt(50000*m/total)+1));
+assert.equal(seen.size,pool.size-1);
+assert(voicesDraws<2);
+mass.forEach((m,i)=>assert.ok(Math.abs(draws[i]-(50000-voicesDraws)*m/total)<6*Math.sqrt(50000*m/total)+1));
+// A guaranteed Voices ticket only wins within a Special finish range,
+// including a duplicate trade. No socket-specific text or ordinary draws.
+for(const [seed,chance] of [[425205000,.1],[212605000,.05]]){
+  const pull=reward(seed,chance);
+  assert.equal(pull.item,"Voices");
+  assert.equal(pull.finish,"gold");
+  assert.equal(pull.foil,true);
+  assert.equal(pull.draw.weight/pull.draw.total,1/5000);
+  assert.notEqual(reward(seed,0).item,"Voices");
+  assert.notEqual(reward(seed+1,chance).item,"Voices");
+  assert.notEqual(reward(seed,chance===.1?.05:.1).item,"Voices");
+}
+const face=card(pool.get("Voices"),2);
+assert.match(face,/>Sapphire</);
+assert.doesNotMatch(face,/sockets|undefined|unid/i);
+assert.doesNotMatch(pool.get("Voices").mods.join(" "),/unid/i);
+const oldVoices=[2,3,4].map(n=>({item:"Voices_"+n+"_sockets",seed:n,finish:"standard",foil:false}));
+const legacy=inventory(oldVoices.map(uniqueBox=>({uniqueBox})));
+assert.equal(legacy.counts.size,1);
+assert.equal(legacy.counts.get("Voices").byFinish[0].length,3);
+assert.equal(legacy.counts.get("Voices").byFinish[0][2],oldVoices[2]);
 assert.equal(reward(Math.ceil(.05*2**32)-1,.05).foil,true);
 assert.equal(reward(Math.ceil(.05*2**32),.05).foil,false);
 assert.equal(reward(4294967295,.05).finish,"standard");
@@ -318,6 +342,10 @@ const {priceTable}=ctx.window.test, league="Conquerors of Wraeclast";
 const listed=(item,divine,extra={})=>({name:item.name,baseType:item.base,divine,listings:18,...extra});
 const feed=(...rows)=>({league,fetchedAt:Date.now(),tables:{UniqueArmours:rows}});
 const apron=pool.get(id), row=(...rows)=>priceTable(feed(...rows)).items.get(id);
+const voicePrice=pool.get("Voices");
+const voiceTable=priceTable(feed(listed(voicePrice,1),listed(voicePrice,200,{variant:"4 sockets"}),listed(apron,500)));
+assert(!voiceTable.items.has("Voices"));
+assert.equal([...voiceTable.items.values()].reduce((a,x)=>a+x.weight,0),voiceTable.total);
 for(const [price,tier] of [[40,0],[20,0],[19.99,1],[5,1],[4.99,2],[1,2],[.999,3],[.1,3],[.099,4],[.03,4],[.029,5]]) {
   assert.equal(row(listed(apron,price)).tier,tier);
 }
@@ -335,6 +363,19 @@ for(const mixed of [listed(ruby,40),listed(ruby,40,{marketAt:Date.now()-7200001}
 }
 assert.equal(lookup.items.get(ruby.id).tier,5);
 assert.equal(lookup.items.get(emerald.id).tier,0);
+// Prefer an exact jewel quote whether it raises or lowers the price tier.
+// A sibling base and non-jewel items must keep their normal valuations.
+ctx.cardJewelQuote=item=>item===ruby?{amount:23,unit:"divine",at:Date.now()}:undefined;
+const jewelFeed=feed(listed(ruby,.01),listed(emerald,30),listed(apron,70));
+const cached=priceTable(jewelFeed);
+assert.equal(cached.items.get(ruby.id).tier,0);
+assert.equal(cached.items.get(ruby.id).divine,23);
+assert.equal(cached.items.get(emerald.id).divine,30);
+assert.equal(cached.items.get(apron.id).divine,70);
+assert.equal(cached.jewels,1);
+ctx.cardJewelQuote=item=>item===emerald?{amount:.01,unit:"divine",at:Date.now()}:undefined;
+assert.equal(priceTable(jewelFeed).items.get(emerald.id).tier,5);
+delete ctx.cardJewelQuote;
 const sample=pool.get(reward(0).item);
 ctx.leagueId=()=>league;
 ctx.prices=feed(listed(sample,50));

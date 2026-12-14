@@ -87,7 +87,7 @@ async function autoChecks() {
       tradeRate:{readyAt:0}, esc:String, itemIconHtml:()=>'',tradeCurrency:()=>({name:'Divine Orb'}), formatAmount:(v,u)=>v+" "+u, tradeUnit:u=>u,
       tradeRateError:e=>e.message.includes("429"),tradeBlockedError:e=>e.message.includes("403"),
       tradeFetch:async(name,which,bust,thorough,extra)=>{
-        calls.push({name,which,bust,...extra});
+        calls.push({name,which,bust,at:now,...extra});
         if (reply instanceof Error) throw reply;
         return typeof reply==="function" ? reply() : reply;
       }
@@ -156,12 +156,96 @@ async function autoChecks() {
   reply={league,listings:0,url:good(1).url};await v.tick(600000);
   assert.match(v.row(),/No listing/);assert.doesNotMatch(v.row(),/53 divine/);
   v.scheduleBossUnids();await v.tick(30000);assert.equal(calls.length,10);
+  // Dashboard Voices quotes are reusable in Cards after a restart. Expiry,
+  // no listings and a different league must not erase or misapply the price.
+  const voice={name:"Voices",type:"Jewels",base:"Sapphire"};
+  now+=7200000;
+  v=launch();v.ui.view="cards";v.showToast=()=>{};
+  assert.doesNotMatch(v.row("Voices"),/27 divine/);
+  assert.equal(v.cardJewelQuote(voice).amount,27);
+  await v.checkBossJewel("Voices",true);
+  await v.checkBossJewel(prism);
+  assert.equal(calls.length,10);
+  await v.checkBossJewel("Voices",false,"Sapphire");
+  assert.equal(calls.at(-1).name,"Voices");
+  assert.equal(calls.at(-1).unidentified,true);
+  assert.equal(calls.at(-1).typeLine,"Sapphire");
+  assert.equal(calls.at(-1).bust,true);
+  assert.equal(v.cardJewelQuote(voice).amount,27);
+  v=launch();v.ui.view="cards";v.showToast=()=>{};
+  assert.equal(v.cardJewelQuote(voice).amount,27);
+  v.league="Standard";
+  assert.equal(v.cardJewelQuote(voice),undefined);
+  reply=good(311,"Standard");await v.checkBossJewel("Voices",false,"Sapphire");
+  assert.equal(v.cardJewelQuote(voice).amount,311);
+  v.league=league;
+  await v.tick(3600000);reply=good(57);await v.checkBossJewel("Voices",false,"Sapphire");
+  assert.equal(v.cardJewelQuote(voice).amount,57);
+  await v.tick(3600000);reply=new Error("429");await v.checkBossJewel("Voices",false,"Sapphire");
+  v=launch();
+  assert.equal(v.cardJewelQuote(voice).amount,57);
+  v.game="poe1";
+  assert.equal(v.cardJewelQuote(voice),undefined);
   store.set(cacheKey,"bad JSON");v=launch();assert.match(v.row(),/Check/);
   store.set(cacheKey,JSON.stringify([{league,name:prism,unit:"divine",amount:20,at:now,url:"https://example.com/"}]));
   v=launch();assert.doesNotMatch(v.row(),/data-open-trade/);
   v.localStorage.setItem=()=>{throw Error("Storage full")};
   reply=good(2);await v.checkBossJewel(prism);assert.match(v.row(),/2 divine/);
   console.log("Unid scheduling, restart cache, expiry, rate limits, hidden views, two-jewel pacing and manual refresh passed.");
+
+  // Cards do no scheduled work. Price one viewed jewel at a time, even after
+  // hours have passed. A valid empty search is cached for the same hour.
+  const data={window:{}};
+  vm.runInNewContext(fs.readFileSync("unique-vault-data.js","utf8"),data);
+  const jewels=Array.from(data.window.SSEUniqueCatalog).filter(item=>item.type==="Jewels");
+  const expected=jewels.map(x=>x.name+"/"+x.base).sort();
+  const key=c=>c.name+"/"+c.typeLine;
+  store.clear();calls.length=0;
+  v=launch();v.ui.view="cards";
+  const hour=3600000;
+  const inspect=item=>v.checkBossJewel(item.name,true,item.base);
+  v.scheduleBossUnids();await v.tick(hour*2);
+  assert.equal(calls.length,0);
+  v.ui.inspect=true;await inspect(voice);v.ui.inspect=false;
+  v.tradeRate.readyAt=now+15000;await inspect(voice);await v.tick(15000);
+  await inspect({name:"Voices",base:"Diamond"});
+  await inspect({name:"Temporalis",base:"Silk Robe"});
+  assert.equal(calls.length,0);
+  reply=()=>good(calls.length);
+  for(const item of jewels){
+    await inspect(item);
+    assert.equal(v.cardJewelDue(item.name,item.base),false);
+    await inspect(item);await v.tick(8000);
+  }
+  assert.deepEqual(calls.map(key).sort(),expected);
+  assert(calls.every(c=>c.unidentified && c.exactBase && !c.bust && c.category==="jewel"));
+  const spectrum=jewels.filter(x=>x.name==="Grand Spectrum");
+  assert.equal(new Set(spectrum.map(item=>v.cardJewelQuote(item).amount)).size,3);
+  const old=v.cardJewelQuote(voice).amount;
+  v=launch();v.ui.view="cards";
+  await v.tick(hour-8001);
+  await inspect(voice);
+  assert.equal(calls.length,jewels.length);
+  await v.tick(1);
+  assert.equal(v.cardJewelDue(voice.name,voice.base),true);
+  assert.equal(calls.length,jewels.length,"Expiry alone must never request prices");
+  reply={league,url:good(1).url,listings:0};
+  await inspect(voice);
+  assert.equal(calls.length,jewels.length+1);
+  assert.equal(v.cardJewelQuote(voice).amount,old);
+  v=launch();v.ui.view="cards";
+  await v.tick(hour-1);await inspect(voice);
+  assert.equal(calls.length,jewels.length+1);
+  await v.tick(hour);assert.equal(calls.length,jewels.length+1);
+  reply=good(.5);
+  await inspect(voice);
+  assert.equal(v.cardJewelQuote(voice).amount,.5);
+  assert.equal(calls.length,jewels.length+2);
+  v.game="poe1";await v.tick(hour);await inspect(voice);
+  v.game="poe2";v.window.navigator.onLine=false;await inspect(voice);
+  v.window.navigator.onLine=true;v.document.hidden=true;await inspect(voice);
+  assert.equal(calls.length,jewels.length+2);
+  console.log("Inspect-only price checks passed for "+jewels.length+" jewels, including one-hour expiry and cached empty searches.");
 }
 
 verify().then(autoChecks).catch(error=>{console.error(error);process.exitCode=1;});

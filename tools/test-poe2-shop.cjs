@@ -438,8 +438,18 @@ for(let remaining=18;remaining>0;remaining--){
 }
 assert.equal(stock().queue.has("booster"),false);
 
-// The same 10,000 seeds have the same items and different finish bands.
+// One Special-only print for all pack types, without changing the foil rates.
 delete ctx.prices;
+for(const [winner,seed] of [425205000,1632090000,4080220000].entries()){
+ for(const [index,product] of t.packs.entries()){
+   const last=t.packCards(seed,product).at(-1);
+   assert.equal(last.item==="Voices",index===winner);
+   assert.equal(last.finish==="gold",index===winner);
+   const first=t.packCards((seed-0x9e3779b9)>>>0,product)[0];
+   assert.notEqual(first.item,"Voices");
+   assert.equal(first.finish,"standard");
+ }
+}
 const histogram=t.packs.map(()=>[0,0,0]);
 for(let i=0;i<10000;i++){
  const seed=Math.floor((i+.5)*2**32/10000);
@@ -447,13 +457,72 @@ for(let i=0;i<10000;i++){
  for(const [index,p] of t.packs.entries()) {
    const batch=t.packCards(seed,p);
    const next=batch.map(c=>c.item).join("/");
-   assert.equal(next,ids??next);ids=next;
+   if(batch.at(-1).item==="Voices")assert.equal(batch.at(-1).finish,"gold");
+   else {assert.equal(next,ids??next);ids=next;}
    assert(batch.slice(0,9).every(c=>!c.foil && c.finish==="standard"));
    const last=batch.at(-1);
    histogram[index][last.finish==="gold"?2:last.foil?1:0]++;
  }
 }
 assert.deepEqual(Array.from(histogram,x=>Array.from(x)),[[9000,990,10],[6000,3800,200],[0,9500,500]]);
+
+// For other jewels prefer the cached trade quote, retaining all finishes.
+{
+  const gem=t.pool.get("Prism_of_Belief");
+  ctx.prices={league,fetchedAt:Date.now(),exaltedPerDivine:100,tables:{
+    UniqueJewels:[{name:gem.name,baseType:gem.base,listings:40,divine:7}]}};
+  t.syncMarket();
+  assert.equal(t.offerFor(gem,0).amount,79);
+  ctx.cardJewelQuote=x=>x===gem?{unit:"divine",amount:2,at:Date.now()}:undefined;
+  ctx.jewelPriceRevision=1;
+  assert(t.syncMarket());
+  assert.deepEqual([0,1,2].map(rank=>t.offerFor(gem,rank).amount),[29,58,145]);
+  assert.equal(t.offerFor(gem,1).source,"2 Div · Cached");
+  ctx.cardJewelQuote=x=>x===gem?{unit:"exalted",amount:900,at:Date.now()}:undefined;
+  ctx.jewelPriceRevision++;
+  assert(t.syncMarket());
+  assert.equal(t.offerFor(gem,0).amount,99);
+  delete ctx.cardJewelQuote;delete ctx.jewelPriceRevision;
+  t.syncMarket();
+  assert.equal(t.offerFor(gem,0).amount,79);
+}
+
+// Socket-specific receipts stay in their pockets. No identified listing
+// or generic estimate can price them, even in a mixed batch.
+{
+const voices=t.pool.get("Voices");
+ctx.state={activeGame:"poe2",logs:[box("standard"),...[2,3,4].map(n=>({uniqueBox:{
+  item:"Voices_"+n+"_sockets",seed:n,finish:"gold",foil:true
+}}))],poe2Cards:{slots:{0:"Voices_2_sockets/gold",1:"Voices_3_sockets/gold"},
+  sleeves:{"Voices_2_sockets/gold":"clear"},sleeveFits:{"Voices_2_sockets/gold":"loader"}}};
+const voiceStock=stock();
+assert.equal(voiceStock.counts.get("Voices").copies,3);
+assert.equal(t.readBinder(voiceStock.counts).locations.get("Voices/gold").length,2);
+ctx.prices={league,fetchedAt:Date.now(),exaltedPerDivine:100,chaosPerDivine:20,tables:{
+  UniqueJewels:[{name:"Voices",baseType:"Sapphire",listings:40,divine:700}]}};
+t.syncMarket();
+assert.equal(t.offerFor(voices,2).unavailable,"No price yet");
+assert(!t.quoteSale(new Map([["Voices/gold",1],["Temporalis/standard",1]]),voiceStock));
+ctx.cardJewelQuote=()=>({unit:"divine",amount:3,at:Date.now()});
+const stale=quote("Voices/gold",3);
+assert.equal(stale.total,3*(9+30)*5);
+assert.equal(stale.lines[0].sleeve,"clear");
+assert.equal(stale.lines[0].fit,"loader");
+assert.equal(stale.lines[0].source,"3 Div · Cached");
+ctx.cardJewelQuote=()=>({unit:"chaos",amount:40,at:Date.now()});
+assert.equal(t.offerFor(voices,2).amount,(9+20)*5);
+assert(!t.sellCards(stale));
+delete ctx.prices;
+assert.equal(t.offerFor(voices,2).unavailable,"Refresh Economy");
+ctx.cardJewelQuote=()=>({unit:"exalted",amount:400,at:Date.now()});
+assert(t.sellCards(quote("Voices/gold",3)));
+reload();
+assert.equal(stock().balance,3*(9+40)*5);
+assert(!stock().counts.has("Voices"));
+assert.deepEqual(ctx.state.poe2Cards.slots,{});
+assert.deepEqual(ctx.state.poe2Cards.sleeves,{});
+delete ctx.cardJewelQuote;
+}
 
 // Removing a kill unwinds linked trades and related credits without
 // rolling back independent purchases or letting the same copy be resold.

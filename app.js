@@ -12382,14 +12382,39 @@ const bossJewelBases = new Map([
   ["Against the Darkness", "Time-Lost Diamond"], ["Split Personality", "Ruby"],
   ["Voices", "Sapphire"],
 ]);
-// Dashboard-only trade estimates. Keep them separate from general market
-// prices, logged loot and the user's backup.
+// Keep Unid estimates separate from general prices, logged loot and backups.
 const BOSS_UNID_CACHE = "poe2-exile-ledger-boss-unid-v1";
 const BOSS_UNID_TTL = 10 * 60 * 1000;
 const BOSS_UNID_KEEP = 60 * 60 * 1000;
 let bossUnidLoaded = false, bossUnidTimer, bossSearchAfter = 0, bossUnidBlocked = false;
 const bossJewelQuotes = new Map();
-const jewelKey = (league, name) => JSON.stringify([league, name]);
+// Name and base distinguish the three Grand Spectrums. Older dashboard
+// entries have no stored base, but each of their names has a single base.
+const jewelKey = (league,name,base=bossJewelBases.get(name)) => JSON.stringify([league,name,base]);
+const CARD_JEWEL_INTERVAL = 60 * 60 * 1000;
+let jewelPriceRevision = 0;
+const lastJewelChecks = new Map();
+function knownJewel(name,base) {
+  return !!base && (bossJewelBases.get(name) === base ||
+    (name === "Grand Spectrum" && ["Ruby","Emerald","Sapphire"].includes(base)) ||
+    (name === "Heart of the Well" && base === "Diamond"));
+}
+
+// This is a freshness check, not a scheduled job. A new request only
+// happens when the player inspects an eligible jewel again.
+function cardJewelDue(name,base) {
+  if (activeGame() !== "poe2" || !knownJewel(name,base)) return false;
+  loadBossUnids();
+  const entry = lastJewelChecks.get(jewelKey(leagueId(),name,base));
+  return !entry || Date.now()-entry.checkedAt >= CARD_JEWEL_INTERVAL;
+}
+
+function cardJewelQuote(item) {
+  if (activeGame() !== "poe2" || item.type !== "Jewels") return;
+  loadBossUnids();
+  const quote = lastJewelChecks.get(jewelKey(leagueId(),item.name,item.base));
+  if (quote?.amount && ["divine","exalted","chaos","mirror"].includes(quote.unit)) return quote;
+}
 
 function jewelTradeUrl(url, league) {
   const prefix = "https://www.pathofexile.com/trade2/search/poe2/" + encodeURIComponent(league) + "/";
@@ -12403,15 +12428,28 @@ function loadBossUnids() {
     const rows = JSON.parse(localStorage.getItem(BOSS_UNID_CACHE) || "[]");
     if (!Array.isArray(rows)) return;
     const now = Date.now();
-    for (const row of rows.slice(0,48)) {
-      if (!row || !bossJewelBases.has(row.name) || typeof row.league !== "string" || !row.league.trim()) continue;
-      const { league, name, amount, unit, listings, at } = row;
-      if (!Number.isSafeInteger(at) || at > now || now-at >= BOSS_UNID_KEEP ||
+    for (const row of rows.slice(0,64)) {
+      if (!row || typeof row.league !== "string" || !row.league.trim()) continue;
+      const { league, name, amount, unit, listings, at, checkedAt=at } = row;
+      // Older entries were unique by name, before Grand Spectrum was tracked.
+      const base = row.base ?? bossJewelBases.get(name);
+      if (!knownJewel(name,base)) continue;
+      if (!Number.isSafeInteger(checkedAt) || checkedAt <= 0 || checkedAt > now) continue;
+      const key = jewelKey(league,name,base);
+      if ((lastJewelChecks.get(key)?.checkedAt || 0) >= checkedAt) continue;
+      if (amount == null && at == null) {
+        if (now-checkedAt < CARD_JEWEL_INTERVAL) lastJewelChecks.set(key,{checkedAt});
+        continue;
+      }
+      if (!Number.isSafeInteger(at) || at <= 0 || at > checkedAt ||
           !Number.isFinite(amount) || amount <= 0 || typeof unit !== "string" || !/^[a-z0-9-]{1,60}$/.test(unit)) continue;
-      bossJewelQuotes.set(jewelKey(league,name), {
+      const quote = {
         amount, unit, at, listings:Number.isSafeInteger(listings) && listings > 0 ? listings : 0,
         url:jewelTradeUrl(row.url,league)
-      });
+      };
+      lastJewelChecks.set(key,{...quote,checkedAt});
+      // An empty search retains the card price, never a live dashboard listing.
+      if (at === checkedAt && now-at < BOSS_UNID_KEEP) bossJewelQuotes.set(key,quote);
     }
   } catch { /* A missing or unreadable cache does not block price checks. */ }
 }
@@ -12419,13 +12457,13 @@ function loadBossUnids() {
 function saveBossUnids() {
   try {
     const rows = [];
-    for (const [key,quote] of bossJewelQuotes) {
-      const [league,name] = JSON.parse(key);
-      const { amount, unit, at, listings, url } = quote;
-      if (amount > 0 && Date.now()-at < BOSS_UNID_KEEP) rows.push({league,name,amount,unit,at,listings,url});
+    for (const [key,quote] of lastJewelChecks) {
+      const [league,name,base] = JSON.parse(key);
+      if (quote.amount || Date.now()-quote.checkedAt < CARD_JEWEL_INTERVAL)
+        rows.push({league,name,base,...quote});
     }
-    rows.sort((a,b)=>b.at-a.at);
-    localStorage.setItem(BOSS_UNID_CACHE, JSON.stringify(rows.slice(0,48)));
+    rows.sort((a,b)=>b.checkedAt-a.checkedAt);
+    localStorage.setItem(BOSS_UNID_CACHE, JSON.stringify(rows.slice(0,64)));
   } catch { /* Keep the in-memory prices if the browser store is full. */ }
 }
 
@@ -12502,17 +12540,21 @@ function bossJewelTile(item, meta, marked) {
   </div>`;
 }
 
-async function checkBossJewel(name, automatic = false) {
-  const typeLine = bossJewelBases.get(name);
-  if (!typeLine || activeGame() !== "poe2" || ui.view !== "dash" ||
-      !getBoss(farmBossId())?.uniques?.some(item => item.name === name)) return;
+async function checkBossJewel(name, automatic = false, cardBase) {
+  const typeLine = cardBase || bossJewelBases.get(name);
+  if (!typeLine || activeGame() !== "poe2") return;
+  if (cardBase) {
+    if (ui.view !== "cards" || document.hidden || !window.chrome?.webview || window.navigator?.onLine === false ||
+        !cardJewelDue(name,typeLine)) return;
+    if (automatic && (bossUnidBlocked || ui.inspect || ui.tradePreviewOpen)) return;
+  } else if (ui.view !== "dash" || !getBoss(farmBossId())?.uniques?.some(item => item.name === name)) return;
   const league = leagueId();
   loadBossUnids();
-  const key = jewelKey(league,name);
+  const key = jewelKey(league,name,typeLine);
   const previous = bossJewelQuotes.get(key);
-  if (previous?.pending) return;
-  if (tradeWaiting()) {
-    if (automatic) return scheduleBossUnids();
+  if (previous?.pending || (cardBase && automatic && previous?.retryAt > Date.now())) return;
+  if (tradeWaiting() || (cardBase && automatic && bossSearchAfter > Date.now())) {
+    if (automatic) return cardBase ? undefined : scheduleBossUnids();
     showToast("Trade is cooling down. Check again in " + Math.ceil((tradeRate.readyAt - Date.now()) / 1000) + "s.");
     return;
   }
@@ -12543,11 +12585,17 @@ async function checkBossJewel(name, automatic = false) {
     const priced = Number.isFinite(amount) && amount > 0 && unit;
     // A failed search can come back without a query ID. Don't discard a
     // known price unless the trade site actually returned an empty search.
-    if (!priced && (result.listings > 0 || (last && result.url === ""))) throw new Error("No trade response");
+    if (!priced && (result.listings > 0 || (!cardBase && last && result.url === ""))) throw new Error("No trade response");
     bossUnidBlocked = false;
+    const checkedAt = Date.now();
     if (priced) {
-      paint({amount, unit, url, listings:Number(result.listings) || 0, at:Date.now()});
+      const quote = {amount, unit, url, listings:Number(result.listings) || 0, at:checkedAt};
+      const previousPrice = lastJewelChecks.get(key);
+      lastJewelChecks.set(key,{...quote,checkedAt});
+      if (previousPrice?.amount !== amount || previousPrice?.unit !== unit) jewelPriceRevision++;
+      paint(quote);
     } else {
+      lastJewelChecks.set(key,{...lastJewelChecks.get(key),checkedAt});
       paint({status:"No listing", retryAt:Date.now()+BOSS_UNID_TTL});
     }
     saveBossUnids();
@@ -12557,9 +12605,18 @@ async function checkBossJewel(name, automatic = false) {
       /no listings/i.test(error?.message || "") ? "No listing" : "Retry";
     if (limited) bossSearchAfter = Math.max(tradeRate.readyAt || 0, Date.now()+60000);
     if (blocked) bossUnidBlocked = true; // A successful manual Unid check re-enables automatic checks.
+    if (cardBase && status === "No listing") {
+      lastJewelChecks.set(key,{...lastJewelChecks.get(key),checkedAt:Date.now()});
+      saveBossUnids();
+    }
     paint({...last, status, retryAt:Date.now()+BOSS_UNID_TTL});
   } finally {
     scheduleBossUnids();
+    if (ui.view === "cards" && leagueId() === league && activeGame() === "poe2") {
+      globalThis.SSEVault?.refresh(!automatic);
+      const status = bossJewelQuotes.get(key)?.status;
+      if (!automatic && cardBase && status) showToast(status + (lastJewelChecks.get(key)?.amount ? " · Keeping the last price" : ""));
+    }
   }
 }
 
