@@ -7,7 +7,7 @@ const vault = fs.readFileSync("unique-vault.js", "utf8");
 const data = fs.readFileSync("unique-vault-data.js", "utf8");
 const ctx = vm.createContext({ window: {}, state: {logs:[], activeGame:"poe2"} });
 vm.runInContext(data, ctx);
-vm.runInContext(app.slice(app.indexOf("const UNIQUE_BOX_CHANCE ="), app.indexOf("async function openUniqueVault")), ctx);
+vm.runInContext(app.slice(app.indexOf("function recordBossKill("), app.indexOf("async function openUniqueVault")), ctx);
 const start = app.indexOf("function activeGame()");
 vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
@@ -208,16 +208,22 @@ assert.doesNotMatch(reveal,/\b(?:save|reward|unseal|testReward)\s*\(|\bstate\.lo
 assert.ok(css.includes('content:"???"') && css.includes(".uv-binder"));
 
 const {logs} = ctx.state;
-const push = (value, game) => {
+// Recording a kill must never roll for a pack, even on PoE 2.
+const random=vm.runInContext("Math.random",ctx);
+vm.runInContext("Math.random = () => { throw Error('Unexpected kill roll') }",ctx);
+for (const game of ["poe1","poe2"]) {
   ctx.state.activeGame = game;
-  vm.runInContext("Math.random = () => "+value,ctx);
   const row = {drops:[]};
   ctx.recordBossKill(row);
-  return row;
-};
-assert.equal(push(0, "poe1").uniqueBox,undefined);
-assert.equal(push(.2,"poe2").uniqueBox,undefined);
-const first = push(0,"poe2"), second = push(.199,"poe2");
+  assert.equal(logs[0],row);
+  assert.equal(row.uniqueBox,undefined);
+}
+vm.runInContext("Math",ctx).random=random;
+assert.equal(inventory(logs).sealed,0);
+assert.doesNotMatch(vault,/per boss|per kill/i);
+// Old, unopened boss packs still open in order.
+const first={drops:[],uniqueBox:{seed:0}},second={drops:[],uniqueBox:{seed:1}};
+logs.unshift(second,first);
 assert.equal(inventory(logs).sealed,2);
 // The shipped collection only accepts earned packs.
 assert.doesNotMatch(vault,/testPack|data-v-(?:force|test|replay|sample)|data-uv-watch|run\.test|view\.test/i);

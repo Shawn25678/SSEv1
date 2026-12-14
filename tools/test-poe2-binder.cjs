@@ -16,11 +16,11 @@ const ctx = vm.createContext({
   save(){if(failed)throw Error("full"); storage=JSON.stringify(ctx.state);}
 });
 vm.runInContext(data,ctx);
-vm.runInContext(app.slice(app.indexOf("const UNIQUE_BOX_CHANCE ="),app.indexOf("async function openUniqueVault")),ctx);
+vm.runInContext(app.slice(app.indexOf("function recordBossKill("),app.indexOf("async function openUniqueVault")),ctx);
 const active=app.indexOf("function activeGame()");
 vm.runInContext(app.slice(active,app.indexOf("\n}",active)+2),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
-  "loadCatalog(); window.test={inventory, recentStash, readBinder, binderCollection, stashRows, fileStash, changeBinder, collectPack, tradeCopies, sleeveFor, sleeveFitFor, setSleeve, claimSleeve, CARD_SLEEVES};"),ctx);
+  "loadCatalog(); window.test={inventory, recentStash, readBinder, binderCollection, stashRows, fileStash, changeBinder, collectPack, tradeCopies, sleeveFor, sleeveFitFor, setSleeve, claimSleeve, CARD_SLEEVES, redeemWelcome};"),ctx);
 const test=ctx.window.test;
 const inventory=()=>test.inventory(ctx.collectionReceipts());
 const book=()=>test.readBinder(inventory().counts);
@@ -287,4 +287,39 @@ ctx.state.poe2Cards.packs=[receipt("holo",94)];
 assert.deepEqual(Object.fromEntries(test.fileStash("upgrade")),{14:holo});
 assert.equal(stacks("loose","standard")[0].qty,2);
 console.log("PASS stash auto-placement, best finish, filtering, manual duplicates and in-place upgrades.");
+
+// Welcome receipts are free and have the same pack types as their shop equivalents.
+ctx.state={logs:[],activeGame:"poe1"};
+assert.equal(test.redeemWelcome("WELCOME"),false);
+ctx.state.activeGame="poe2";
+for(const code of ["",null,"welcome1","xyz"])assert.equal(test.redeemWelcome(code),false);
+assert.equal(ctx.state.poe2Cards,undefined);
+ctx.crypto.getRandomValues=a=>{for(let i=0;i<a.length;i++)a[i]=54321+i;return a;};
+failed=true;
+assert.throws(()=>test.redeemWelcome("WELCOME"),/full/);
+assert.equal(ctx.state.poe2Cards,undefined);
+failed=false;
+assert(test.redeemWelcome("  wELcome  "));
+assert.equal(inventory().sealed,12);
+assert.deepEqual(Object.fromEntries([...inventory().queue].map(([id,q])=>[id,q.count])),{standard:10,celestial:1,eclipse:1});
+assert(Object.values(inventory().funds).every(v=>v===0));
+assert.equal(new Set(ctx.state.poe2Cards.packs.map(p=>p.uniqueBox.seed)).size,12);
+assert.equal(test.redeemWelcome("WELCOME"),false);
+reload();
+assert.equal(test.redeemWelcome("WELCOME"),false);
+const divineGift=test.collectPack(inventory().queue.get("eclipse").next);
+assert.equal(divineGift.length,11);
+assert(divineGift.at(-1).foil);
+for(let i=0;i<11;i++)assert.equal(test.collectPack(inventory().next).length,11);
+reload();
+assert.equal(test.redeemWelcome("WELCOME"),false);
+assert.equal(inventory().sealed,0);
+const prior={elapsed:43123,packs:[{at:5,uniqueBox:{seed:9876}}],claimedSleeves:["clear"]};
+ctx.state.poe2Cards=prior;
+assert(test.redeemWelcome("WELCOME"));
+assert.equal(ctx.state.poe2Cards.elapsed,prior.elapsed);
+assert.equal(ctx.state.poe2Cards.claimedSleeves,prior.claimedSleeves);
+assert.equal(inventory().sealed,13);
+assert.equal(inventory().next.seed,9876);
+console.log("PASS welcome code, free pack types, save rollback, existing progress, reloading and repeat claims.");
 console.log("PASS PoE 2 runtime, exact 10% boundaries, partial intervals, missed ticks, pack queue, trades, loose and bound sleeves, removal, unlocks, slots, persistence, rollback and isolation.");

@@ -2141,13 +2141,7 @@ function rarityLabel(rarity) {
   return (rarity || "common").replace("-", " ");
 }
 
-// Only a newly recorded kill can earn a boss pack. Its saved seed is separate
-// from game drops, so editing loot or reloading a backup never rolls again.
-const UNIQUE_BOX_CHANCE = 0.2;
 function recordBossKill(log) {
-  if (activeGame() === "poe2" && Math.random() < UNIQUE_BOX_CHANCE) {
-    log.uniqueBox = { seed: Math.floor(Math.random() * 4294967296) };
-  }
   state.logs.unshift(log);
 }
 
@@ -2172,6 +2166,7 @@ function timedCardPacks() {
   return Array.isArray(state.poe2Cards?.packs) ? state.poe2Cards.packs : [];
 }
 function collectionReceipts() {
+  // Old kill records can still hold sealed packs, cards and their transactions.
   const packs = timedCardPacks();
   return packs.length ? state.logs.concat(packs) : state.logs;
 }
@@ -2268,7 +2263,6 @@ function addKill(bossId, extras = {}) {
   state.farmBossId = bossId;
   save();
   render();
-  if (log.uniqueBox) showToast("Card pack earned · Open it in Cards.");
   return log;
 }
 
@@ -7015,9 +7009,9 @@ function undoLastDrop(bossId) {
   showToast("Removed " + name + ".");
 }
 
-function toastKill(boss, log, earnedBox = false) {
+function toastKill(boss, log) {
   const names = (log.drops || []).map((drop) => drop.name + (drop.qty > 1 ? " ×" + drop.qty : "")).join(", ") || "nothing dropped";
-  showToast((earnedBox ? "Card pack earned · " : "") + boss.name + " · " + names + " · " + hotkeys().next + " for Next kill", [
+  showToast(boss.name + " · " + names + " · " + hotkeys().next + " for Next kill", [
     { id: "undo", label: "Undo", logId: log.id },
   ]);
 }
@@ -7048,7 +7042,7 @@ function farmLogDrop(bossId, drop) {
   }
   save();
   render();
-  toastKill(boss, log, !!log.uniqueBox && log !== open);
+  toastKill(boss, log);
   return log;
 }
 
@@ -13191,6 +13185,7 @@ function applyImportedState(next) {
   }
   const collection = next.poe2Cards;
   if (collection && ((!Number.isSafeInteger(collection.elapsed ?? 0) || collection.elapsed < 0) ||
+      (collection.welcomeClaimed != null && typeof collection.welcomeClaimed !== "boolean") ||
       (collection.packs != null && (!Array.isArray(collection.packs) || collection.packs.some(row =>
         !Number.isInteger(row?.uniqueBox?.seed) || row.uniqueBox.seed < 0 || row.uniqueBox.seed >= 4294967296))))) {
     throw new Error("Invalid card progress");
@@ -13205,6 +13200,10 @@ function applyImportedState(next) {
     claimed: next.claimed || {},
     theme: migrateTheme(next.theme),
   };
+  // A pre-reward backup must not re-enable a spent welcome code on this profile.
+  if (state.poe2Cards?.welcomeClaimed) {
+    imported.poe2Cards = { ...imported.poe2Cards, welcomeClaimed: true };
+  }
   restorePoe1WealthState(imported);
   localStorage.setItem(STORAGE_KEY, JSON.stringify(imported));
   state = imported;

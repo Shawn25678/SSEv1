@@ -27,4 +27,13 @@ assert.equal(sizeSyncs, 1, "Apply window size only after a successful restore");
 assert.equal(context.state.logs[0].id, 'imported');
 assert.equal(context.state.customBosses.length, 0);
 assert.equal(JSON.parse(stored).logs[0].id, 'imported');
+assert.throws(() => context.applyImportedState({logs:[],poe2Cards:{welcomeClaimed:"no"}}));
+context.applyImportedState({logs:[],poe2Cards:{welcomeClaimed:true}});
+assert.equal(context.state.poe2Cards.welcomeClaimed,true);
+for (const older of [{logs:[]},{logs:[],poe2Cards:{elapsed:42,welcomeClaimed:false}}]) {
+  context.applyImportedState(older);
+  assert.equal(context.state.poe2Cards.welcomeClaimed,true);
+  assert.equal(JSON.parse(stored).poe2Cards.welcomeClaimed,true);
+  assert.equal(context.state.poe2Cards.elapsed,older.poe2Cards?.elapsed);
+}
 console.log('Backup import: invalid inputs preserve data; storage failure preserves session; valid import succeeds.');
