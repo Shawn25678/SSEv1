@@ -12382,88 +12382,93 @@ const bossJewelBases = new Map([
   ["Against the Darkness", "Time-Lost Diamond"], ["Split Personality", "Ruby"],
   ["Voices", "Sapphire"],
 ]);
-// Keep Unid estimates separate from general prices, logged loot and backups.
+// Share trade quotes with Cards, keeping them out of general prices, loot and backups.
+// Keep the original storage key so existing jewel prices survive updates.
 const BOSS_UNID_CACHE = "poe2-exile-ledger-boss-unid-v1";
 const BOSS_UNID_TTL = 10 * 60 * 1000;
 const BOSS_UNID_KEEP = 60 * 60 * 1000;
-let bossUnidLoaded = false, bossUnidTimer, bossSearchAfter = 0, bossUnidBlocked = false;
-const bossJewelQuotes = new Map();
+let uniqueQuotesLoaded = false, bossUnidTimer, bossSearchAfter = 0, bossUnidBlocked = false;
+const uniqueQuotes = new Map();
 // Name and base distinguish the three Grand Spectrums. Older dashboard
 // entries have no stored base, but each of their names has a single base.
-const jewelKey = (league,name,base=bossJewelBases.get(name)) => JSON.stringify([league,name,base]);
-const CARD_JEWEL_INTERVAL = 60 * 60 * 1000;
-let jewelPriceRevision = 0;
-const lastJewelChecks = new Map();
+const uniqueTradeKey = (league,name,base=bossJewelBases.get(name)) => JSON.stringify([league,name,base]);
+const CARD_TRADE_INTERVAL = 60 * 60 * 1000;
+let cardPriceRevision = 0;
+const cardTradeChecks = new Map();
 function knownJewel(name,base) {
   return !!base && (bossJewelBases.get(name) === base ||
     (name === "Grand Spectrum" && ["Ruby","Emerald","Sapphire"].includes(base)) ||
     (name === "Heart of the Well" && base === "Diamond"));
 }
 
-// This is a freshness check, not a scheduled job. A new request only
-// happens when the player inspects an eligible jewel again.
-function cardJewelDue(name,base) {
-  if (activeGame() !== "poe2" || !knownJewel(name,base)) return false;
-  loadBossUnids();
-  const entry = lastJewelChecks.get(jewelKey(leagueId(),name,base));
-  return !entry || Date.now()-entry.checkedAt >= CARD_JEWEL_INTERVAL;
+// Expiry alone never triggers a lookup. Cards check only on reveal or inspection.
+function cardTradeDue(item) {
+  if (activeGame() !== "poe2" || !item || item.bonus) return false;
+  const {name,base} = item;
+  if (item.type === "Jewels" ? !knownJewel(name,base) : !window.SSEUniqueCatalog?.includes(item)) return false;
+  loadUniqueQuotes();
+  const entry = cardTradeChecks.get(uniqueTradeKey(leagueId(),name,base));
+  return !entry || Date.now()-entry.checkedAt >= CARD_TRADE_INTERVAL;
 }
 
-function cardJewelQuote(item) {
-  if (activeGame() !== "poe2" || item.type !== "Jewels") return;
-  loadBossUnids();
-  const quote = lastJewelChecks.get(jewelKey(leagueId(),item.name,item.base));
+function cardTradeQuote(item) {
+  if (activeGame() !== "poe2" || item.bonus) return;
+  loadUniqueQuotes();
+  const quote = cardTradeChecks.get(uniqueTradeKey(leagueId(),item.name,item.base));
   if (quote?.amount && ["divine","exalted","chaos","mirror"].includes(quote.unit)) return quote;
 }
 
-function jewelTradeUrl(url, league) {
+function uniqueTradeUrl(url, league) {
   const prefix = "https://www.pathofexile.com/trade2/search/poe2/" + encodeURIComponent(league) + "/";
   return typeof url === "string" && url.startsWith(prefix) && /^[\w-]+$/.test(url.slice(prefix.length)) ? url : "";
 }
 
-function loadBossUnids() {
-  if (bossUnidLoaded) return;
-  bossUnidLoaded = true;
+function loadUniqueQuotes() {
+  if (uniqueQuotesLoaded) return;
+  uniqueQuotesLoaded = true;
   try {
     const rows = JSON.parse(localStorage.getItem(BOSS_UNID_CACHE) || "[]");
     if (!Array.isArray(rows)) return;
     const now = Date.now();
-    for (const row of rows.slice(0,64)) {
+    for (const row of rows.slice(0,512)) {
       if (!row || typeof row.league !== "string" || !row.league.trim()) continue;
       const { league, name, amount, unit, listings, at, checkedAt=at } = row;
       // Older entries were unique by name, before Grand Spectrum was tracked.
       const base = row.base ?? bossJewelBases.get(name);
-      if (!knownJewel(name,base)) continue;
+      // The catalogue loads after the dashboard. Match a stored non-jewel
+      // only by its exact league, name and base when the card is available.
+      if (!knownJewel(name,base) && (row.unique !== true || typeof name !== "string" || !name ||
+          typeof base !== "string" || !base || name.length > 100 || base.length > 100)) continue;
       if (!Number.isSafeInteger(checkedAt) || checkedAt <= 0 || checkedAt > now) continue;
-      const key = jewelKey(league,name,base);
-      if ((lastJewelChecks.get(key)?.checkedAt || 0) >= checkedAt) continue;
+      const key = uniqueTradeKey(league,name,base);
+      if ((cardTradeChecks.get(key)?.checkedAt || 0) >= checkedAt) continue;
       if (amount == null && at == null) {
-        if (now-checkedAt < CARD_JEWEL_INTERVAL) lastJewelChecks.set(key,{checkedAt});
+        if (now-checkedAt < CARD_TRADE_INTERVAL) cardTradeChecks.set(key,{checkedAt});
         continue;
       }
       if (!Number.isSafeInteger(at) || at <= 0 || at > checkedAt ||
           !Number.isFinite(amount) || amount <= 0 || typeof unit !== "string" || !/^[a-z0-9-]{1,60}$/.test(unit)) continue;
       const quote = {
         amount, unit, at, listings:Number.isSafeInteger(listings) && listings > 0 ? listings : 0,
-        url:jewelTradeUrl(row.url,league)
+        url:uniqueTradeUrl(row.url,league)
       };
-      lastJewelChecks.set(key,{...quote,checkedAt});
+      cardTradeChecks.set(key,{...quote,checkedAt});
       // An empty search retains the card price, never a live dashboard listing.
-      if (at === checkedAt && now-at < BOSS_UNID_KEEP) bossJewelQuotes.set(key,quote);
+      if (at === checkedAt && now-at < BOSS_UNID_KEEP) uniqueQuotes.set(key,quote);
     }
   } catch { /* A missing or unreadable cache does not block price checks. */ }
 }
 
-function saveBossUnids() {
+function saveUniqueQuotes() {
   try {
     const rows = [];
-    for (const [key,quote] of lastJewelChecks) {
+    for (const [key,quote] of cardTradeChecks) {
       const [league,name,base] = JSON.parse(key);
-      if (quote.amount || Date.now()-quote.checkedAt < CARD_JEWEL_INTERVAL)
-        rows.push({league,name,base,...quote});
+      if (quote.amount || Date.now()-quote.checkedAt < CARD_TRADE_INTERVAL)
+        rows.push({league,name,base,unique:knownJewel(name,base)?undefined:true,...quote});
     }
     rows.sort((a,b)=>b.checkedAt-a.checkedAt);
-    localStorage.setItem(BOSS_UNID_CACHE, JSON.stringify(rows.slice(0,64)));
+    localStorage.setItem(BOSS_UNID_CACHE, JSON.stringify(rows.slice(0,512)));
   } catch { /* Keep the in-memory prices if the browser store is full. */ }
 }
 
@@ -12472,18 +12477,59 @@ function bossUnidVisible() {
     window.chrome?.webview && window.navigator?.onLine !== false && !document.getElementById("unique-vault")?.open;
 }
 
+// Only cards seen in a reveal or in Inspect enter this queue. Reuse the
+// dashboard's timer so Reveal all and duplicate pulls cannot burst trade.
+const cardTradeQueue = new Map();
+function queueCardTrade(item, eligible) {
+  if (ui.view !== "cards" || !window.chrome?.webview || bossUnidBlocked ||
+      window.navigator?.onLine === false || !cardTradeDue(item)) return;
+  const league = leagueId(), key = uniqueTradeKey(league,item.name,item.base);
+  const previous = uniqueQuotes.get(key);
+  if (!league || cardTradeQueue.has(key) || previous?.pending || previous?.retryAt > Date.now()) return;
+  cardTradeQueue.set(key, {league,item,eligible});
+  scheduleBossUnids();
+}
+
+function cardTradePending(item) {
+  const key = uniqueTradeKey(leagueId(),item.name,item.base);
+  return cardTradeQueue.has(key) || !!uniqueQuotes.get(key)?.pending;
+}
+
+function checkNextCardTrade() {
+  if (!companionVisible || document.hidden || !window.chrome?.webview || window.navigator?.onLine === false ||
+      [...uniqueQuotes.values()].some(q=>q.pending)) return;
+  for (const [key,{league,item,eligible}] of cardTradeQueue) {
+    if (league !== leagueId() || !cardTradeDue(item) || !eligible(item) || uniqueQuotes.get(key)?.retryAt > Date.now()) {
+      cardTradeQueue.delete(key);
+      continue;
+    }
+    const wait = Math.max(bossSearchAfter,tradeRate.readyAt || 0) - Date.now();
+    if (wait > 0 || ui.inspect || ui.tradePreviewOpen) {
+      bossUnidTimer = setTimeout(scheduleBossUnids, Math.max(500,wait));
+      return;
+    }
+    cardTradeQueue.delete(key);
+    void checkUniqueTrade(item,true,true); // Completion schedules the next distinct pull.
+    return;
+  }
+}
+
 // Use one timer for the selected boss. Simulacrum has two jewels, so finish
 // one request before scheduling the next. Recheck the selection on wake.
 function scheduleBossUnids() {
   clearTimeout(bossUnidTimer);
+  if (cardTradeQueue.size) {
+    if (ui.view === "cards" && activeGame() === "poe2" && !bossUnidBlocked) return checkNextCardTrade();
+    cardTradeQueue.clear();
+  }
   if (!bossUnidVisible() || bossUnidBlocked) return;
-  if ([...bossJewelQuotes.values()].some(q=>q.pending)) return;
-  loadBossUnids();
+  if ([...uniqueQuotes.values()].some(q=>q.pending)) return;
+  loadUniqueQuotes();
   const league = leagueId(), boss = farmBossId();
   let name, due = Infinity;
   for (const item of getBoss(boss)?.uniques || []) {
     if (!bossJewelBases.has(item.name)) continue;
-    const quote = bossJewelQuotes.get(jewelKey(league,item.name));
+    const quote = uniqueQuotes.get(uniqueTradeKey(league,item.name));
     const next = quote?.retryAt || (quote?.at ? quote.at + BOSS_UNID_TTL : 0);
     if (next < due) { name = item.name; due = next; }
   }
@@ -12502,8 +12548,8 @@ function scheduleBossUnids() {
 
 function jewelPriceRow(name) {
   const league = leagueId();
-  loadBossUnids();
-  const quote = bossJewelQuotes.get(jewelKey(league,name));
+  loadUniqueQuotes();
+  const quote = uniqueQuotes.get(uniqueTradeKey(league,name));
   const description = "Unidentified " + name + " · " + league;
   const check = 'data-jewel-check="unid"';
   const price = quote?.amount ? formatAmount(quote.amount,quote.unit) : "";
@@ -12540,26 +12586,32 @@ function bossJewelTile(item, meta, marked) {
   </div>`;
 }
 
-async function checkBossJewel(name, automatic = false, cardBase) {
-  const typeLine = cardBase || bossJewelBases.get(name);
-  if (!typeLine || activeGame() !== "poe2") return;
-  if (cardBase) {
-    if (ui.view !== "cards" || document.hidden || !window.chrome?.webview || window.navigator?.onLine === false ||
-        !cardJewelDue(name,typeLine)) return;
-    if (automatic && (bossUnidBlocked || ui.inspect || ui.tradePreviewOpen)) return;
-  } else if (ui.view !== "dash" || !getBoss(farmBossId())?.uniques?.some(item => item.name === name)) return;
+function checkBossJewel(name, automatic = false) {
+  const base = bossJewelBases.get(name);
+  if (!base || ui.view !== "dash" || !getBoss(farmBossId())?.uniques?.some(item => item.name === name)) return;
+  return checkUniqueTrade({name,base,type:"Jewels"},automatic,false);
+}
+
+async function checkUniqueTrade(item,automatic,card) {
+  const {name,base:typeLine} = item;
   const league = leagueId();
-  loadBossUnids();
-  const key = jewelKey(league,name,typeLine);
-  const previous = bossJewelQuotes.get(key);
-  if (previous?.pending || (cardBase && automatic && previous?.retryAt > Date.now())) return;
-  if (tradeWaiting() || (cardBase && automatic && bossSearchAfter > Date.now())) {
-    if (automatic) return cardBase ? undefined : scheduleBossUnids();
+  if (!league || activeGame() !== "poe2") return;
+  if (card) {
+    if (ui.view !== "cards" || document.hidden || !window.chrome?.webview || window.navigator?.onLine === false ||
+        !cardTradeDue(item)) return;
+    if (automatic && (bossUnidBlocked || ui.inspect || ui.tradePreviewOpen)) return;
+  }
+  loadUniqueQuotes();
+  const key = uniqueTradeKey(league,name,typeLine);
+  const previous = uniqueQuotes.get(key);
+  if (previous?.pending || (card && automatic && previous?.retryAt > Date.now())) return;
+  if (tradeWaiting() || (card && automatic && bossSearchAfter > Date.now())) {
+    if (automatic) return card ? undefined : scheduleBossUnids();
     showToast("Trade is cooling down. Check again in " + Math.ceil((tradeRate.readyAt - Date.now()) / 1000) + "s.");
     return;
   }
   function paint(quote) {
-    bossJewelQuotes.set(key, quote);
+    uniqueQuotes.set(key, quote);
     if (activeGame() !== "poe2" || leagueId() !== league || ui.view !== "dash") return;
     for (const node of document.querySelectorAll(".drop-grid [data-jewel]")) {
       if (node.dataset.jewel !== name) continue;
@@ -12576,46 +12628,51 @@ async function checkBossJewel(name, automatic = false, cardBase) {
   paint({...last, pending:true, status:"Checking…"});
   try {
     const result = await tradeFetch(name, league, !automatic, false, {
-      game:"poe2", rarity:"Unique", category:"jewel", typeLine, exactBase:true, unidentified:true,
+      game:"poe2", rarity:"Unique", typeLine, exactBase:true,
+      // Corruption-only uniques such as Palm can have no unidentified listing.
+      ...(item.type === "Jewels" ? {category:"jewel",unidentified:true} : {category:tradeCategory(item.type)}),
     });
-    if (!result || (result.league && result.league !== league)) throw new Error("Unexpected trade response");
+    if (!result || (result.league && result.league !== league) || (result.name && result.name !== name))
+      throw new Error("Unexpected trade response");
     const amount = Number(result.amount);
     const unit = tradeUnit(result.currency);
-    const url = jewelTradeUrl(result.url,league);
+    const url = uniqueTradeUrl(result.url,league);
     const priced = Number.isFinite(amount) && amount > 0 && unit;
+    if (card && priced && !["divine","exalted","chaos","mirror"].includes(unit))
+      throw new Error("Unsupported card currency");
     // A failed search can come back without a query ID. Don't discard a
     // known price unless the trade site actually returned an empty search.
-    if (!priced && (result.listings > 0 || (!cardBase && last && result.url === ""))) throw new Error("No trade response");
+    if (!priced && (result.listings > 0 || (!card && last && result.url === ""))) throw new Error("No trade response");
     bossUnidBlocked = false;
     const checkedAt = Date.now();
     if (priced) {
       const quote = {amount, unit, url, listings:Number(result.listings) || 0, at:checkedAt};
-      const previousPrice = lastJewelChecks.get(key);
-      lastJewelChecks.set(key,{...quote,checkedAt});
-      if (previousPrice?.amount !== amount || previousPrice?.unit !== unit) jewelPriceRevision++;
+      const previousPrice = cardTradeChecks.get(key);
+      cardTradeChecks.set(key,{...quote,checkedAt});
+      if (previousPrice?.amount !== amount || previousPrice?.unit !== unit) cardPriceRevision++;
       paint(quote);
     } else {
-      lastJewelChecks.set(key,{...lastJewelChecks.get(key),checkedAt});
+      cardTradeChecks.set(key,{...cardTradeChecks.get(key),checkedAt});
       paint({status:"No listing", retryAt:Date.now()+BOSS_UNID_TTL});
     }
-    saveBossUnids();
+    saveUniqueQuotes();
   } catch (error) {
     const limited = tradeRateError(error), blocked = tradeBlockedError(error);
     const status = limited ? "Rate limited" : blocked ? "Blocked" :
       /no listings/i.test(error?.message || "") ? "No listing" : "Retry";
     if (limited) bossSearchAfter = Math.max(tradeRate.readyAt || 0, Date.now()+60000);
-    if (blocked) bossUnidBlocked = true; // A successful manual Unid check re-enables automatic checks.
-    if (cardBase && status === "No listing") {
-      lastJewelChecks.set(key,{...lastJewelChecks.get(key),checkedAt:Date.now()});
-      saveBossUnids();
+    if (blocked) bossUnidBlocked = true; // A successful manual check re-enables automatic checks.
+    if (card && status === "No listing") {
+      cardTradeChecks.set(key,{...cardTradeChecks.get(key),checkedAt:Date.now()});
+      saveUniqueQuotes();
     }
     paint({...last, status, retryAt:Date.now()+BOSS_UNID_TTL});
   } finally {
     scheduleBossUnids();
     if (ui.view === "cards" && leagueId() === league && activeGame() === "poe2") {
       globalThis.SSEVault?.refresh(!automatic);
-      const status = bossJewelQuotes.get(key)?.status;
-      if (!automatic && cardBase && status) showToast(status + (lastJewelChecks.get(key)?.amount ? " · Keeping the last price" : ""));
+      const status = uniqueQuotes.get(key)?.status;
+      if (!automatic && card && status) showToast(status + (cardTradeChecks.get(key)?.amount ? " · Keeping the last price" : ""));
     }
   }
 }

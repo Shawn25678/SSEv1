@@ -17,8 +17,9 @@ const escapeStart=app.indexOf("function esc(value)");
 vm.runInContext(app.slice(escapeStart,app.indexOf("\n}",escapeStart)+2),ctx);
 const start=app.indexOf("function activeGame()");
 vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),ctx);
+vm.runInContext(app.slice(app.indexOf("function ninjaUniqueType("),app.indexOf("function poe1UniqueTablesFor(")),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
- "loadCatalog();window.shop={packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,cardFoot,cartonArt,displayBox};"),ctx);
+ "loadCatalog();window.shop={packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,cardPriceLine,get market(){return market}};"),ctx);
 const t=ctx.window.shop;
 const stock=()=>t.inventory(ctx.collectionReceipts());
 const reload=()=>{ctx.state=JSON.parse(saved);};
@@ -292,7 +293,7 @@ assert.equal(t.offerFor(item,0).amount,7);
 assert.equal(t.offerFor(item,1).amount,14);
 assert.equal(t.offerFor(item,2).amount,35);
 price(2);
-assert.equal(t.offerFor(item,0).source,"2 div market");
+assert.equal(t.offerFor(item,0).source,"2 Div market");
 assert.equal(t.offerFor(item,0).amount,29);
 price(1);
 assert.equal(t.offerFor(item,0).amount,19);
@@ -466,6 +467,53 @@ for(let i=0;i<10000;i++){
 }
 assert.deepEqual(Array.from(histogram,x=>Array.from(x)),[[9000,990,10],[6000,3800,200],[0,9500,500]]);
 
+// Check the actual item variant, the market/offer split, and recovery
+// from a missing item without allowing the fallback to override a feed.
+{
+  const tusk=t.pool.get("Greentusk"),palm=t.pool.get("Palm_of_the_Dreamer");
+  const row=(card,divine)=>({name:card.name,baseType:card.base,divine,listings:20});
+  const pricesFor=rows=>{
+    ctx.prices={...market(152.4),tables:{UniqueWeapons:rows}};
+    t.syncMarket();
+  };
+  const base=row(tusk,.8165);
+  ctx.loadPoe2Script=()=>new Promise(()=>{});
+  ctx.cardTradePending=()=>false;
+  pricesFor([base,{...base,variant:"Other",divine:25,listings:500}]);
+  assert.equal(t.usesTrade(tusk),false);
+  assert.equal(t.usesTrade(palm),true);
+  assert.equal(t.offerFor(tusk,0).amount,21);
+  assert.match(t.cardPriceLine(tusk,0),/poe\.ninja.*124\.43 Ex.*0\.82 Div.*SSE offer.*21 Ex/);
+  assert.equal(t.market.items.get(tusk.id).tier,3);
+  ctx.cardTradeQuote=x=>x===palm?{unit:"divine",amount:7,at:Date.now()}:undefined;
+  ctx.cardPriceRevision=3;
+  assert(t.syncMarket());
+  assert.equal(t.market.items.get(palm.id).tier,1);
+  assert.equal(t.offerFor(palm,0).amount,116);
+
+  const book={slots:new Map([[20,"a"],[12,"b"],[4,"c"],[9,"d"],[36,"a"]]),
+    prints:new Map([["a",{item:tusk,rank:0}],["b",{item:palm,rank:2}],
+      ["c",{item:t.pool.get("Voices"),rank:2}],["d",{item:t.currencies.get("currency-divine"),rank:0}]])};
+  const before=[...book.slots];
+  const show=(price,finish="")=>Array.from(t.filteredSlots(book,price,finish),r=>r.slot);
+  assert.equal(t.filteredSlots(book,"",""),null);
+  assert.deepEqual(show("low"),[20,36,9,12,4]);
+  assert.deepEqual(show("high","foil"),[12,4]);
+  assert.deepEqual(show("under","standard"),[20,36]);
+  assert.deepEqual(show("1"),[9,12]);
+  assert.deepEqual(show("5","gold"),[12]);
+  assert.deepEqual(show("20"),[]);
+  assert.deepEqual(show("unknown"),[4]);
+  assert.deepEqual(show("","holo"),[]);
+  assert.deepEqual([...book.slots],before);
+  pricesFor([row(palm,25)]);
+  assert.equal(t.usesTrade(tusk),true);
+  assert.equal(t.usesTrade(palm),false);
+  assert.equal(t.market.items.get(palm.id).tier,0);
+  assert.equal(t.offerFor(palm,0).amount,390);
+  delete ctx.loadPoe2Script;delete ctx.cardTradePending;delete ctx.cardTradeQuote;delete ctx.cardPriceRevision;
+}
+
 // For other jewels prefer the cached trade quote, retaining all finishes.
 {
   const gem=t.pool.get("Prism_of_Belief");
@@ -473,16 +521,16 @@ assert.deepEqual(Array.from(histogram,x=>Array.from(x)),[[9000,990,10],[6000,380
     UniqueJewels:[{name:gem.name,baseType:gem.base,listings:40,divine:7}]}};
   t.syncMarket();
   assert.equal(t.offerFor(gem,0).amount,79);
-  ctx.cardJewelQuote=x=>x===gem?{unit:"divine",amount:2,at:Date.now()}:undefined;
-  ctx.jewelPriceRevision=1;
+  ctx.cardTradeQuote=x=>x===gem?{unit:"divine",amount:2,at:Date.now()}:undefined;
+  ctx.cardPriceRevision=1;
   assert(t.syncMarket());
   assert.deepEqual([0,1,2].map(rank=>t.offerFor(gem,rank).amount),[29,58,145]);
   assert.equal(t.offerFor(gem,1).source,"2 Div · Cached");
-  ctx.cardJewelQuote=x=>x===gem?{unit:"exalted",amount:900,at:Date.now()}:undefined;
-  ctx.jewelPriceRevision++;
+  ctx.cardTradeQuote=x=>x===gem?{unit:"exalted",amount:900,at:Date.now()}:undefined;
+  ctx.cardPriceRevision++;
   assert(t.syncMarket());
   assert.equal(t.offerFor(gem,0).amount,99);
-  delete ctx.cardJewelQuote;delete ctx.jewelPriceRevision;
+  delete ctx.cardTradeQuote;delete ctx.cardPriceRevision;
   t.syncMarket();
   assert.equal(t.offerFor(gem,0).amount,79);
 }
@@ -503,25 +551,25 @@ ctx.prices={league,fetchedAt:Date.now(),exaltedPerDivine:100,chaosPerDivine:20,t
 t.syncMarket();
 assert.equal(t.offerFor(voices,2).unavailable,"No price yet");
 assert(!t.quoteSale(new Map([["Voices/gold",1],["Temporalis/standard",1]]),voiceStock));
-ctx.cardJewelQuote=()=>({unit:"divine",amount:3,at:Date.now()});
+ctx.cardTradeQuote=x=>x===voices&&({unit:"divine",amount:3,at:Date.now()});
 const stale=quote("Voices/gold",3);
 assert.equal(stale.total,3*(9+30)*5);
 assert.equal(stale.lines[0].sleeve,"clear");
 assert.equal(stale.lines[0].fit,"loader");
 assert.equal(stale.lines[0].source,"3 Div · Cached");
-ctx.cardJewelQuote=()=>({unit:"chaos",amount:40,at:Date.now()});
+ctx.cardTradeQuote=x=>x===voices&&({unit:"chaos",amount:40,at:Date.now()});
 assert.equal(t.offerFor(voices,2).amount,(9+20)*5);
 assert(!t.sellCards(stale));
 delete ctx.prices;
 assert.equal(t.offerFor(voices,2).unavailable,"Refresh Economy");
-ctx.cardJewelQuote=()=>({unit:"exalted",amount:400,at:Date.now()});
+ctx.cardTradeQuote=x=>x===voices&&({unit:"exalted",amount:400,at:Date.now()});
 assert(t.sellCards(quote("Voices/gold",3)));
 reload();
 assert.equal(stock().balance,3*(9+40)*5);
 assert(!stock().counts.has("Voices"));
 assert.deepEqual(ctx.state.poe2Cards.slots,{});
 assert.deepEqual(ctx.state.poe2Cards.sleeves,{});
-delete ctx.cardJewelQuote;
+delete ctx.cardTradeQuote;
 }
 
 // Removing a kill unwinds linked trades and related credits without

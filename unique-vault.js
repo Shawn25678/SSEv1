@@ -240,58 +240,85 @@
     syncMarket();
   }
 
-  // Prefer the exact league, name and base from the trade cache. Only
-  // Voices requires a quote. Draws and shop rendering never issue requests.
-  function jewelValue(item){
-    if(item.type!=="Jewels")return;
-    const quote=typeof cardJewelQuote==="function" && cardJewelQuote(item);
+  // Match the current plain listings without merging alternate versions or
+  // changing the printed set. The original name/base wins if it reappears.
+  const listingAliases=new Map([
+    ["Horns_of_Bynden",["Horns of Brynden","Rusted Greathelm"]],
+    ["Vow_of_Noama",["Vow of Naoma","Wayfarer Jacket"]],
+    ["Irongrasp",["Irongrasp","Knight Armour"]],
+    ["Killjoy",["Killjoy","Buckled Wraps"]],
+    ["Midnight_Braid",["Midnight Braid","Linen Belt"]],
+    ["Pragmatism",["Pragmatism","Maji Platemail"]],
+    ["Umbilicus_Immortalis",["Umbilicus Immortalis","Rawhide Belt"]],
+    ["Windripper",["Windripper","Greatbow"]]
+  ]);
+  // Still allow these known gaps during startup. An unavailable feed is
+  // not evidence that 491 individual trade searches are needed.
+  const knownGaps=new Set(["Belmunds_Bane","Palm_of_the_Dreamer","The_Gnashing_Sash","Thunderstep"]);
+  const listingKey=(name,base,variant="")=>[name,base,variant].map(marketKey).join("|");
+  function tradeValue(item){
+    const quote=typeof cardTradeQuote==="function" && cardTradeQuote(item);
     if(!quote)return item.id==="Voices"?{source:"No price yet"}:undefined;
     const rates=currencyRates();
     const value=quote.amount*(rates[quote.unit]/SCALE);
-    const divine=quote.unit==="divine"?quote.amount:value*SCALE/rates.divine;
-    const label=Number.isFinite(divine) && divine>=1?amountText("divine",divine):amountText(quote.unit,quote.amount);
-    return {value,divine:Number.isFinite(divine)?divine:undefined,at:quote.at,source:label+" · Cached"};
+    const div=quote.unit==="divine"?quote.amount:value*SCALE/rates.divine;
+    const divine=Number.isFinite(div)?div:undefined;
+    const price=divine>=1?{unit:"divine",amount:divine}:{unit:quote.unit,amount:quote.amount};
+    return {value,divine,price,at:quote.at,source:amountText(price.unit,price.amount)+" · Cached"};
+  }
+  const usesTrade=item=>market.tradeIds.has(item.id);
+  const cachedTrade=item=>usesTrade(item)?tradeValue(item):undefined;
+  function checkCardPrice(item){
+    if(usesTrade(item))queueCardTrade(item,usesTrade);
   }
   function priceTable(feed) {
-    const offers = new Map();
+    const offers = new Map(), available = new Set();
     const tables=Object.entries(feed?.tables || {}).filter(([type,rows])=>type.startsWith("Unique") && Array.isArray(rows));
     // Old SSE caches only date the full table. Once dated rows arrive,
     // never renew a missing item's old price with the latest refresh time.
     const dated=tables.some(([,rows])=>rows.some(row=>row?.marketAt>0));
     const now=Date.now();
     let expires=Infinity;
-    for(const [,rows] of tables){
+    for(const [category,rows] of tables){
       for(const row of rows){
         const observed=dated ? row?.marketAt : feed.fetchedAt;
         if(!(observed>0) || observed>now || now-observed>=PRICE_LIFETIME)continue;
+        available.add(category);
         if(!row?.name || !row.baseType || row.lowConfidence || !(row.listings>=5) ||
            !Number.isFinite(row.divine) || row.divine<=0)continue;
         expires=Math.min(expires,observed+PRICE_LIFETIME);
-        const key=[row.name,row.baseType,row.variant].map(marketKey).join("|");
+        const key=listingKey(row.name,row.baseType,row.variant);
         const prev=offers.get(key);
         if(!prev || row.listings>prev.listings)offers.set(key,row);
       }
     }
-    const items=new Map();
-    let total=0, priced=0, fallback=0, jewels=0;
+    const items=new Map(), tradeIds=new Set();
+    let total=0, priced=0, fallback=0, traded=0;
     for(const item of pool.values()){
+      const jewel=item.type==="Jewels";
+      const alias=listingAliases.get(item.id);
+      const row=offers.get(listingKey(item.name,item.base)) || (alias && offers.get(listingKey(...alias)));
+      const cached=(jewel || !row) ? tradeValue(item) : undefined;
+      // Track gaps by category on each refresh. A recovered poe.ninja row
+      // supersedes a fallback quote, while jewels prefer unidentified trade.
+      if(jewel || (!row && (knownGaps.has(item.id) || cached ||
+          (available.size && available.has(ninjaUniqueType(item.type) || "UniqueWeapons")))))tradeIds.add(item.id);
       if(item.id==="Voices")continue;
-      const jewel=jewelValue(item);
-      const offer=jewel || offers.get([item.name,item.base,""].map(marketKey).join("|"));
+      const offer=cached || row;
       const tier=offer?.divine>0 ? bands.findIndex(min=>offer.divine>=min) : item.tier ?? null;
-      if(jewel?.divine>0)jewels++;
-      else if(offer?.divine>0)priced++;
+      if(cached?.divine>0)traded++;
+      else if(row)priced++;
       else if(tier!==null)fallback++;
       const weight=tierWeights[tier] ?? UNKNOWN_WEIGHT;
       total+=weight;
       items.set(item.id,{tier,weight,divine:offer?.divine});
     }
-    return {items,total,priced,jewels,fallback,expires,exaltedPerDivine:feed?.exaltedPerDivine,league:feed?.league,at:feed?.fetchedAt,tables:feed?.tables};
+    return {items,total,priced,traded,tradeIds,fallback,expires,exaltedPerDivine:feed?.exaltedPerDivine,league:feed?.league,at:feed?.fetchedAt,tables:feed?.tables};
   }
   function syncMarket() {
     // SSE refreshes hourly. Allow one missed refresh, then use the offline tiers.
     const league=typeof leagueId==="function" && activeGame()==="poe2" ? leagueId() : undefined;
-    const revision=typeof jewelPriceRevision==="number"?jewelPriceRevision:0;
+    const revision=typeof cardPriceRevision==="number"?cardPriceRevision:0;
     const feed=typeof prices!=="undefined" && league &&
       prices.league===league && prices.fetchedAt>0 && prices.fetchedAt<=Date.now() &&
       Date.now()-prices.fetchedAt<PRICE_LIFETIME ? prices : null;
@@ -304,14 +331,14 @@
     return true;
   }
   function marketLabel(divine,rate){
-    return divine>=1 || !(rate>0) ? numberText(divine)+" div" : ex(divine*rate);
+    return divine>=1 || !(rate>0) ? amountText("divine",divine) : ex(divine*rate);
   }
   function dropInfo(item) {
     if(item.bonus)return chanceText(currencyOdds()[item.art])+" per pack";
-    const jewel=jewelValue(item);
-    if(item.id==="Voices")return jewel.source+" · 1 in "+VOICES_ONE_IN.toLocaleString("en-US")+" Special draws";
+    const trade=cachedTrade(item);
+    if(item.id==="Voices")return trade.source+" · 1 in "+VOICES_ONE_IN.toLocaleString("en-US")+" Special draws";
     const now=market.items.get(item.id);
-    const price=jewel?.source || (now.divine ? marketLabel(now.divine,market.exaltedPerDivine)+" market" : "");
+    const price=trade?.source || (now.divine ? marketLabel(now.divine,market.exaltedPerDivine)+" market" : "");
     return (price?price+" · ":"")+pct(now.weight,market.total)+" per SSE draw";
   }
   function tierOdds() {
@@ -319,8 +346,8 @@
     for(const item of market.items.values())counts[item.tier??bands.length]++;
     const source=market.priced ?
       market.league+" · "+market.priced+" poe.ninja prices · "+new Date(market.at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}) :
-      market.jewels?market.league:"Offline tiers";
-    find("basis").textContent=[source,market.jewels && market.jewels+" cached jewel prices",market.fallback && market.fallback+" by PoE Ladder tier",
+      market.traded?market.league:"Offline tiers";
+    find("basis").textContent=[source,market.traded && market.traded+" cached trade prices",market.fallback && market.fallback+" by PoE Ladder tier",
       counts[bands.length] && counts[bands.length]+" unranked"].filter(Boolean).join(" · ");
     const odds=currencyOdds();
     find("currencyodds").innerHTML=units.map(u=>`<tr><td>${currency(u).name}</td><td>${money(u,1)}</td><td>${chanceText(odds[u])}</td></tr>`).join("");
@@ -370,20 +397,61 @@
   const fallbackOffers=[110,55,18,5,3,1];
   function offerFor(item,rank) {
     if(item.bonus)return {amount:1,unit:item.art,source:"Currency card",priced:false};
-    const unid=jewelValue(item);
-    const data=unid || market.items.get(item.id);
+    const trade=cachedTrade(item);
+    const data=trade || market.items.get(item.id);
     const rate=market.exaltedPerDivine;
-    const value=unid?unid.value:data.divine*rate;
+    const value=trade?trade.value:data.divine*rate;
     const priced=Number.isFinite(value) && value>0;
-    if(unid && !priced)return {amount:0,unit:"exalted",source:unid.source,priced:false,
-      unavailable:unid.at?"Refresh Economy":unid.source};
+    if(trade && !priced)return {amount:0,unit:"exalted",source:trade.source,priced:false,
+      unavailable:trade.at?"Refresh Economy":trade.source};
     // Full credit through 10 ex. The reduced share above that and a cap
     // keep one exceptional listing from funding unlimited packs.
     const base=priced ? Math.min(500,Math.max(1,Math.round(Math.min(value,9+value*.1)))) :
       fallbackOffers[data.tier] ?? 2;
-    const source=unid ? unid.source : data.divine ? marketLabel(data.divine,rate)+" market"+(priced?"":" · estimated offer") :
+    const source=trade ? trade.source : data.divine ? marketLabel(data.divine,rate)+" market"+(priced?"":" · estimated offer") :
       data.tier==null ? "Unpriced estimate" : "Tier estimate";
     return {amount:base*finishBonus[rank],unit:"exalted",source,priced};
+  }
+
+  // Keep the league quote separate from the reduced, finish-adjusted SSE
+  // payout. Refresh these labels without re-dealing the current card.
+  function cardPriceLine(item,rank,mode="pull"){
+    const compact=mode==="summary", inspect=mode==="inspect";
+    const trade=cachedTrade(item);
+    const pending=usesTrade(item) && cardTradePending(item);
+    const divine=trade?.divine ?? market.items.get(item.id)?.divine;
+    const rate=market.exaltedPerDivine;
+    let price=trade?.price;
+    if(!price && divine>0)price=divine<1 && rate>0 ?
+      {unit:"exalted",amount:divine*rate} : {unit:"divine",amount:divine};
+    const parts=[];
+    if(!item.bonus){
+      const source=trade?.at?"Trade":compact?"Market":"poe.ninja";
+      const at=trade?.at || market.at;
+      const detail=price?(trade?.at?"Trade":"poe.ninja")+" · "+new Date(at).toLocaleString():"";
+      const equivalent=!compact && price?.unit==="exalted" && divine>=.01 && divine<1 ?
+        ' <small class="uv-div-equivalent">('+esc(amountText("divine",divine))+')</small>':"";
+      const quote=price?'<span class="uv-value-label">'+source+'</span>'+money(price.unit,price.amount)+equivalent:
+        '<span class="uv-value-empty">No market price</span>';
+      parts.push('<span class="uv-market-value" title="'+esc(detail)+'">'+
+        (pending && !trade?.at?'<span class="uv-value-empty">Checking trade…</span>':quote)+'</span>');
+    }
+    if(!inspect){
+      const offer=offerFor(item,rank);
+      if(!offer.unavailable && (!pending || trade?.at)){
+        parts.push('<span class="uv-sell-value"><span class="uv-value-label">'+(compact?"SSE":"SSE offer")+
+          '</span>'+money(offer.unit,offer.amount)+'</span>');
+      }
+    }
+    return parts.join("");
+  }
+  function paintPullPrices(){
+    if(!packRun?.cards)return;
+    for(const node of find("pack").querySelectorAll("[data-pull-price]")){
+      const c=packRun.cards[Number(node.dataset.pullPrice)];
+      const html=cardPriceLine(collectible(c.item),savedFinish(c),packRun.phase);
+      if(node.innerHTML!==html)node.innerHTML=html;
+    }
   }
 
   // Quotes bind to individual receipts, prices, and the last-copy warning.
@@ -623,7 +691,7 @@
     // Each Special interval is contiguous in the uniform seed space. Pick
     // one ticket in each block rather than rescaling the pool of other IDs.
     if(rank===2 && seed%VOICES_ONE_IN===0){
-      const {divine,at}=jewelValue(pool.get("Voices"));
+      const {divine,at}=cachedTrade(pool.get("Voices"));
       return {item:"Voices",foil:true,finish:"gold",draw:{tier:null,weight:1,total:VOICES_ONE_IN,divine,at,league:market.league}};
     }
     let ticket=mixSeed(seed)/4294967296*market.total;
@@ -1142,6 +1210,8 @@
     const scene=find("pack"),slot=find("stackspace"),c=run.cards[index];
     const last=index===run.cards.length-1,rank=savedFinish(c),item=collectible(c.item);
     run.index=index;run.phase="cards";
+    syncMarket();
+    checkCardPrice(item);
     scene.dataset.step="cards";
     find("packfollow").innerHTML=`<strong>${item.bonus?"Currency bonus":"Item "+index+" / "+PACK_SIZE}</strong>
       <span class="uv-pack-pips" aria-hidden="true">${run.cards.map((_,i)=>`<i class="${i<index?"past":i===index?"current":""}"></i>`).join("")}</span>`;
@@ -1165,8 +1235,13 @@
     applyPrints(scene);
     const info=find("instructions");
     info.hidden=false;
-    info.innerHTML=`<p class="uv-pull-name" aria-live="polite">${esc(item.name)} <span>${item.bonus?"Sell for "+amountText(item.art,1):finishes[rank].name}</span></p>
+    info.innerHTML=`<div class="uv-pull-caption" aria-live="polite">
+        <p class="uv-pull-name">${esc(item.name)}${item.bonus?"":" <span>"+finishes[rank].name+"</span>"}</p>
+        <div class="uv-card-value" id="uv-pull-value" data-pull-price="${index}"></div>
+      </div>
       <button type="button" class="uv-button uv-open" data-v-nextcard>${last?"See all 11":"Next card  ›"}</button>`;
+    button.setAttribute("aria-describedby","uv-pull-value");
+    paintPullPrices();
     const advance=()=>{
       if(run!==packRun || run.phase!=="cards" || run.index!==index)return;
       if(run.ready && performance.now()<run.ready)return;
@@ -1236,12 +1311,15 @@
     scene.dataset.step="summary";
     find("skipcards").hidden=true;
     const last=run.cards.at(-1),count=run.fresh.filter(Boolean).length;
+    syncMarket();
     const pulls=run.cards.map((c,i)=>{
       const item=collectible(c.item),rank=savedFinish(c);
+      checkCardPrice(item);
       return `<button type="button" class="uv-pack-pick" data-pick="${i}" data-print="${finishes[rank].id}"
-        aria-label="${esc(item.name)} · ${finishes[rank].name} · Inspect">
+        aria-describedby="uv-pick-value-${i}" aria-label="${esc(item.name)} · ${finishes[rank].name} · Inspect">
         <span class="uv-pack-thumb">${card(item,rank)}</span>
-        <span class="uv-pack-stamp">${item.bonus?"Bonus · "+amountText(item.art,1):rank?finishes[rank].name:run.fresh[i]?"New":"Duplicate"}</span>
+        <span class="uv-pack-stamp">${item.bonus?"Currency bonus":rank?finishes[rank].name:run.fresh[i]?"New":"Duplicate"}</span>
+        <span class="uv-card-value" id="uv-pick-value-${i}" data-pull-price="${i}"></span>
       </button>`;
     }).join("");
     const body=find("packbody");
@@ -1252,6 +1330,7 @@
         <button type="button" class="uv-button" data-v-done>Collection</button>
         ${snapshot.sealed?`<button type="button" class="uv-button uv-open" data-v-more>Next pack</button>`:""}
       </div>`;
+    paintPullPrices();
     applyPrints(scene);
     find("done").onclick=endPack;
     if(find("more"))find("more").onclick=()=>{
@@ -3130,24 +3209,35 @@ void main(){
     view.context=mode==="earned" ? "Pack opened  ·  Added to collection" :
       mode==="trade" ? "Trade reward  ·  Added to collection" : "Item details";
     find("kind").textContent=view.context;
+    syncMarket();
+    checkCardPrice(item);
     setFinish(index);
     find("stage").focus({preventScroll:true});
-    if(item.type==="Jewels")void checkJewelOnView(true);
   }
-  async function checkJewelOnView(automatic){
-    const current=view,item=current?.item;
-    if(item?.type!=="Jewels" || !cardJewelDue(item.name,item.base))return;
-    const button=find("checkunid");
-    button.disabled=true;
-    button.textContent="Checking…";
-    try{await checkBossJewel(item.name,automatic,item.base);}
-    finally{
-      if(view===current){
-        button.hidden=!cardJewelDue(item.name,item.base);
-        button.textContent="Check trade";
-        button.disabled=false;
-      }
+  function paintInspectPrice(){
+    const {item,index}=view;
+    const sell=find("sellprint"),check=find("checkunid"),price=find("printvalue");
+    const pending=usesTrade(item) && cardTradePending(item);
+    const offer=offerFor(item,index);
+    const quote=cachedTrade(item);
+    check.hidden=!usesTrade(item) || pending || !cardTradeDue(item);
+    check.title="Check "+label(item)+" price";
+    sell.disabled=!!offer.unavailable || (pending && !quote?.at);
+    sell.innerHTML=pending && !quote?.at?"Checking…":offer.unavailable || "Sell · "+money(offer.unit,offer.amount);
+    sell.title=quote?.at?quote.source+" · "+new Date(quote.at).toLocaleString():"";
+    price.hidden=!!item.bonus;
+    if(!price.hidden){
+      const html=cardPriceLine(item,index,"inspect");
+      if(price.innerHTML!==html)price.innerHTML=html;
     }
+  }
+  async function checkPriceManually(){
+    const item=view?.item;
+    if(!item || !usesTrade(item) || !cardTradeDue(item))return;
+    const check=checkUniqueTrade(item,false,true);
+    paintInspectPrice();
+    await check;
+    if(view?.item===item)paintInspectPrice();
   }
   function showSide() {
     const {back,index,comparing,item}=view;
@@ -3217,17 +3307,8 @@ void main(){
     const copies=count?.byFinish[index]?.length || 0;
     find("finish").textContent=finish.name+" · "+status+(copies>1?" ×"+copies:"");
     find("all").hidden=!count || count.byFinish.filter(copies=>copies?.length).length<2;
-    const sell=find("sellprint"),check=find("checkunid");
-    sell.hidden=!owned;
-    check.hidden=view.item.type!=="Jewels" || !cardJewelDue(view.item.name,view.item.base);
-    if(owned){
-      const offer=offerFor(view.item,index);
-      sell.disabled=!!offer.unavailable;
-      sell.innerHTML=offer.unavailable || "Sell · "+money(offer.unit,offer.amount);
-    }
-    const quote=jewelValue(view.item);
-    sell.title=quote?.at?quote.source+" · "+new Date(quote.at).toLocaleString():"";
-    check.title="Check "+label(view.item)+" price";
+    find("sellprint").hidden=!owned;
+    paintInspectPrice();
     paintCardTabs(owned);
     const sleeve=owned?sleeveFor(key).id:"bare";
     const fit=sleeveFitFor(key);
@@ -3977,7 +4058,7 @@ void main(){
   function wireShop() {
     find("shopopen").onclick=()=>openShop();
     find("sellprint").onclick=()=>{if(view)openShop(printKey(view.item.id,view.index));};
-    find("checkunid").onclick=()=>checkJewelOnView(false);
+    find("checkunid").onclick=checkPriceManually;
     find("shop").oncancel=e=>{e.preventDefault();backShop();};
     find("shopclose").onclick=closeShop;
     find("buymode").onclick=()=>{clearProduct();shop.selling=shop.swapping=false;paintShop();};
@@ -4453,15 +4534,60 @@ void main(){
     drawBinder();
     animateInsert(slot,key,origin,from??undefined);
   }
+  // This is a view over physical pockets. Never write its display order
+  // to the binder, even when inspecting or selling one of several copies.
+  function filteredSlots(book,price,finish) {
+    if(!price && !finish)return null;
+    const rates=currencyRates(),values=new Map(),slots=[];
+    for(const [slot,key] of book.slots){
+      const {item,rank}=book.prints.get(key);
+      if(finish && (finish==="foil"?!rank:finishes[rank].id!==finish))continue;
+      if(price && !values.has(item.id)){
+        const value=item.bonus ? (item.art==="divine"?1:rates[item.art]/rates.divine) :
+          market.items.get(item.id)?.divine ?? cachedTrade(item)?.divine;
+        values.set(item.id,Number.isFinite(value) && value>0 ? value : null);
+      }
+      const value=values.get(item.id);
+      if(price==="unknown" && value!==null)continue;
+      if(price==="under" && !(value && value<1))continue;
+      if(Number(price)>0 && !(value>=Number(price)))continue;
+      slots.push({slot,value});
+    }
+    slots.sort((a,b)=>{
+      if(price==="high" || price==="low"){
+        if(a.value===null || b.value===null)return (a.value===null)-(b.value===null) || a.slot-b.slot;
+        if(a.value!==b.value)return price==="high"?b.value-a.value:a.value-b.value;
+      }
+      return a.slot-b.slot;
+    });
+    return slots;
+  }
+  let savedPocket=null;
+  function filterBinder(reset=false){
+    if(reset)find("bookprice").value=find("bookfinish").value="";
+    if(find("bookprice").value || find("bookfinish").value){
+      savedPocket??=pocket;
+      pocket=0;
+      tray="box";
+    }else{
+      pocket=savedPocket??pocket;
+      savedPocket=null;
+    }
+    drawBinder();
+  }
   const leaf=start=>'<div class="uv-leaf'+(start%PER_SPREAD?" uv-right":"")+'">'+Array.from({length:4},(_,i)=>{
-      const pos=start+i, key=binder.slots.get(pos), row=binder.prints.get(key);
+      const match=binder.filtered?.[start+i];
+      if(binder.filtered && !match)return '<div class="uv-pocket" aria-hidden="true"></div>';
+      const pos=match?.slot??(start+i), key=binder.slots.get(pos), row=binder.prints.get(key);
       const n=pocketNumber(pos);
       if (!row) return `<button type="button" class="uv-pocket" data-pocket="${pos}" aria-label="Slot ${n}, empty">
         <small>${n}</small><span class="uv-plus" aria-hidden="true"></span></button>`;
       const {item,rank}=row;
+      const tag=match?.value===undefined?"":'<span class="uv-pocket-price">'+
+        (match.value===null?"Unpriced":esc(marketLabel(match.value,market.exaltedPerDivine)))+'</span>';
       return `<button type="button" class="uv-pocket uv-slot ${rank?"is-foil":"is-owned"}" data-pocket="${pos}" data-uv-id="${esc(item.id)}"
         draggable="false" aria-label="Slot ${n}, ${esc(label(item))}, ${finishes[rank].name}, ${sleeveLabel(key)}">
-        ${card(item,rank)}</button>`;
+        ${card(item,rank)}${tag}</button>`;
     }).join("")+'</div>';
   // Count only real, verified placements. Two finishes of the same unique
   // occupy two pockets and contribute one entry to the binder checklist.
@@ -4572,14 +4698,20 @@ void main(){
     const list=find("list");
     binder=readBinder(snapshot.counts);
     binder.collection=binderCollection(binder);
+    const matches=binder.filtered=filteredSlots(binder,find("bookprice").value,find("bookfinish").value);
+    if(matches)pocket=Math.max(0,Math.min(pocket,matches.length-1));
+    find("bookclear").hidden=!matches;
+    if(matches)find("bookclear").textContent=matches.length?"Clear · "+matches.length:"No matches · Clear";
+    find("main").classList.toggle("uv-filtered",!!matches);
     const pageIndex=Math.floor(pocket/PER_SPREAD);
     const first=pageIndex*PER_SPREAD;
-    const spreads=Math.min(slotLimit()/PER_SPREAD,Math.max(3,Math.floor(Math.max(0,...binder.slots.keys())/PER_SPREAD)+2,pageIndex+1));
+    const spreads=matches ? Math.max(1,Math.ceil(matches.length/PER_SPREAD)) :
+      Math.min(slotLimit()/PER_SPREAD,Math.max(3,Math.floor(Math.max(0,...binder.slots.keys())/PER_SPREAD)+2,pageIndex+1));
     find("spread").innerHTML=Array.from({length:spreads},(_,i)=>
       `<option value="${i}" ${i===pageIndex?"selected":""}>Pages ${i*2+1}–${i*2+2}</option>`).join("");
     find("earlier").disabled=pageIndex===0;
     find("later").disabled=pageIndex>=spreads-1;
-    find("spread").title=binder.slots.size+" displayed in your binder";
+    find("spread").title=matches ? matches.length+" matches · Clear filters to move cards" : binder.slots.size+" displayed in your binder";
     find("dupecount").textContent=binder.spares;
     list.className="uv-list uv-binder uv-book";
     const edge=(dir,label)=>'<button type="button" class="uv-corner" data-turn="'+dir+'" aria-label="'+label+'" title="'+label+' · Drag or click"></button>';
@@ -4593,7 +4725,7 @@ void main(){
   }
   function paintTray() {
     for(const slot of find("list").querySelectorAll("[data-pocket]")) {
-      slot.setAttribute("aria-pressed",String(Number(slot.dataset.pocket)===pocket));
+      slot.setAttribute("aria-pressed",String(Number(slot.dataset.pocket)===(binder.filtered?.[pocket]?.slot??pocket)));
     }
     showSupplies();
     binderMessage();
@@ -4729,6 +4861,7 @@ void main(){
   }
   function openStash(index=false){
     if(turn || dragging || find("main").hidden)return;
+    if(!index && binder.filtered)filterBinder(true);
     if(!index && closedBook)toggleBook();
     resetStash(index && binder.slots.size?"owned":"all");
     changeTray(index?"index":"cards");
@@ -4780,6 +4913,8 @@ void main(){
     find("stashclose").onclick=closeStash;
     for(const button of find("filing").children)button.onclick=()=>arrangeStash(button.dataset.file);
     find("stashgroup").onchange=()=>{page=0;paintOwned();};
+    find("bookprice").onchange=find("bookfinish").onchange=()=>filterBinder();
+    find("bookclear").onclick=()=>{filterBinder(true);find("bookprice").focus({preventScroll:true});};
     find("spread").onchange=e=>goSpread(Number(e.target.value));
     find("earlier").onclick=()=>goSpread(Math.floor(pocket/PER_SPREAD)-1);
     find("later").onclick=()=>goSpread(Math.floor(pocket/PER_SPREAD)+1);
@@ -4893,7 +5028,7 @@ void main(){
     const qty=row?snapshot.counts.get(row.item.id).byFinish[row.rank].length-(binder.locations.get(key)?.length||0):0;
     if(key)deck.dataset.printKey=key;
     else delete deck.dataset.printKey;
-    deck.title="Open stash"+(key && !closedBook?" · Drag "+heading+" into a pocket":"");
+    deck.title="Open stash"+(key && !closedBook && !binder.filtered?" · Drag "+heading+" into a pocket":"");
     deck.innerHTML='<span class="uv-case-lid" aria-hidden="true"></span><span class="uv-case-well"></span>'+stack+
       (row?`<span class="uv-draw" draggable="false" aria-hidden="true">${card(row.item,row.rank)}</span>`:"")+
       '<span class="uv-box-wall" aria-hidden="true"><span>Card stash</span></span>';
@@ -5232,7 +5367,7 @@ void main(){
   }
   function bindPickup(main) {
     main.addEventListener("pointerdown",event=>{
-      if(closedBook || turn || dragging || !event.isPrimary || event.button!==0)return;
+      if(closedBook || binder.filtered || turn || dragging || !event.isPrimary || event.button!==0)return;
       const home=event.target.closest("[data-print-key],[data-pocket]");
       if(!home)return;
       const key=home.dataset.printKey || binder.slots.get(Number(home.dataset.pocket));
@@ -5309,6 +5444,18 @@ void main(){
             <button type="button" data-v-earlier aria-label="Previous binder pages">‹</button>
             <select data-v-spread aria-label="Binder pages"></select>
             <button type="button" data-v-later aria-label="Next binder pages">›</button>
+          </div>
+          <div class="uv-book-filters" role="group" aria-label="Binder filters">
+            <select data-v-bookprice aria-label="Filter by market price" title="Market price in Divines">
+              <option value="">All prices</option><option value="high">Highest first</option><option value="low">Lowest first</option>
+              <option value="under">Under 1 Div</option><option value="1">1+ Div</option>
+              <option value="5">5+ Div</option><option value="20">20+ Div</option><option value="unknown">Unpriced</option>
+            </select>
+            <select data-v-bookfinish aria-label="Filter by foil finish">
+              <option value="">All finishes</option><option value="foil">Any foil</option>
+              ${finishes.map(f=>'<option value="'+f.id+'">'+f.name+'</option>').join("")}
+            </select>
+            <button type="button" data-v-bookclear title="Clear filters and return to your page" hidden></button>
           </div>
         </div>
         <div class="uv-total"><b data-v-total></b><span data-v-foils></span><progress aria-label="Cards in binder" data-v-progress max="${catalogue.length}"></progress></div>
@@ -5494,6 +5641,7 @@ void main(){
               <button class="uv-stage" type="button" id="uv-stage" data-v-stage></button>
             </div>
             <div class="uv-controls" data-v-printactions>
+              <div class="uv-card-value" data-v-printvalue aria-live="polite" hidden></div>
               <button type="button" class="uv-button" data-v-stats>Show stats</button>
               <button type="button" class="uv-button" data-v-sellprint hidden>Sell</button>
               <button type="button" class="uv-button" data-v-checkunid hidden>Check trade</button>
@@ -5639,7 +5787,7 @@ void main(){
         if (turn) return;
         hideHint();
         const pos=Number(slot.dataset.pocket);
-        pocket=pos;
+        pocket=binder.filtered ? binder.filtered.findIndex(match=>match.slot===pos) : pos;
         const row=binder.prints.get(binder.slots.get(pos));
         paintTray();
         if(row)inspect(row.item,row.rank>0,"binder",finishes[row.rank].id,pos);
@@ -5797,6 +5945,8 @@ void main(){
     const current=inventory(collectionReceipts());
     const changed=syncMarket();
     if(changed && !find("rates").hidden)tierOdds();
+    paintPullPrices();
+    if(view && !view.comparing && !opening)paintInspectPrice();
     if (!force && !changed && snapshot && sameFunds(current.funds,snapshot.funds) && current.sealed===snapshot.sealed && current.next===snapshot.next &&
         current.counts.size===snapshot.counts.size && current.foils===snapshot.foils && current.spares===snapshot.spares &&
         [...current.counts].every(([id,c])=>c.copies===snapshot.counts.get(id)?.copies && c.foil===snapshot.counts.get(id)?.foil && c.versions===snapshot.counts.get(id)?.versions)) return;

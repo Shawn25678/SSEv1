@@ -162,30 +162,30 @@ async function autoChecks() {
   now+=7200000;
   v=launch();v.ui.view="cards";v.showToast=()=>{};
   assert.doesNotMatch(v.row("Voices"),/27 divine/);
-  assert.equal(v.cardJewelQuote(voice).amount,27);
+  assert.equal(v.cardTradeQuote(voice).amount,27);
   await v.checkBossJewel("Voices",true);
   await v.checkBossJewel(prism);
   assert.equal(calls.length,10);
-  await v.checkBossJewel("Voices",false,"Sapphire");
+  await v.checkUniqueTrade(voice,false,true);
   assert.equal(calls.at(-1).name,"Voices");
   assert.equal(calls.at(-1).unidentified,true);
   assert.equal(calls.at(-1).typeLine,"Sapphire");
   assert.equal(calls.at(-1).bust,true);
-  assert.equal(v.cardJewelQuote(voice).amount,27);
+  assert.equal(v.cardTradeQuote(voice).amount,27);
   v=launch();v.ui.view="cards";v.showToast=()=>{};
-  assert.equal(v.cardJewelQuote(voice).amount,27);
+  assert.equal(v.cardTradeQuote(voice).amount,27);
   v.league="Standard";
-  assert.equal(v.cardJewelQuote(voice),undefined);
-  reply=good(311,"Standard");await v.checkBossJewel("Voices",false,"Sapphire");
-  assert.equal(v.cardJewelQuote(voice).amount,311);
+  assert.equal(v.cardTradeQuote(voice),undefined);
+  reply=good(311,"Standard");await v.checkUniqueTrade(voice,false,true);
+  assert.equal(v.cardTradeQuote(voice).amount,311);
   v.league=league;
-  await v.tick(3600000);reply=good(57);await v.checkBossJewel("Voices",false,"Sapphire");
-  assert.equal(v.cardJewelQuote(voice).amount,57);
-  await v.tick(3600000);reply=new Error("429");await v.checkBossJewel("Voices",false,"Sapphire");
+  await v.tick(3600000);reply=good(57);await v.checkUniqueTrade(voice,false,true);
+  assert.equal(v.cardTradeQuote(voice).amount,57);
+  await v.tick(3600000);reply=new Error("429");await v.checkUniqueTrade(voice,false,true);
   v=launch();
-  assert.equal(v.cardJewelQuote(voice).amount,57);
+  assert.equal(v.cardTradeQuote(voice).amount,57);
   v.game="poe1";
-  assert.equal(v.cardJewelQuote(voice),undefined);
+  assert.equal(v.cardTradeQuote(voice),undefined);
   store.set(cacheKey,"bad JSON");v=launch();assert.match(v.row(),/Check/);
   store.set(cacheKey,JSON.stringify([{league,name:prism,unit:"divine",amount:20,at:now,url:"https://example.com/"}]));
   v=launch();assert.doesNotMatch(v.row(),/data-open-trade/);
@@ -193,7 +193,7 @@ async function autoChecks() {
   reply=good(2);await v.checkBossJewel(prism);assert.match(v.row(),/2 divine/);
   console.log("Unid scheduling, restart cache, expiry, rate limits, hidden views, two-jewel pacing and manual refresh passed.");
 
-  // Cards do no scheduled work. Price one viewed jewel at a time, even after
+  // No background sweeps. Price one viewed jewel at a time, even after
   // hours have passed. A valid empty search is cached for the same hour.
   const data={window:{}};
   vm.runInNewContext(fs.readFileSync("unique-vault-data.js","utf8"),data);
@@ -203,49 +203,93 @@ async function autoChecks() {
   store.clear();calls.length=0;
   v=launch();v.ui.view="cards";
   const hour=3600000;
-  const inspect=item=>v.checkBossJewel(item.name,true,item.base);
+  const inspect=item=>v.checkUniqueTrade(item,true,true);
   v.scheduleBossUnids();await v.tick(hour*2);
   assert.equal(calls.length,0);
   v.ui.inspect=true;await inspect(voice);v.ui.inspect=false;
   v.tradeRate.readyAt=now+15000;await inspect(voice);await v.tick(15000);
-  await inspect({name:"Voices",base:"Diamond"});
-  await inspect({name:"Temporalis",base:"Silk Robe"});
+  await inspect({type:"Jewels",name:"Voices",base:"Diamond"});
+  await inspect({type:"Body Armours",name:"Temporalis",base:"Silk Robe"});
   assert.equal(calls.length,0);
   reply=()=>good(calls.length);
   for(const item of jewels){
     await inspect(item);
-    assert.equal(v.cardJewelDue(item.name,item.base),false);
+    assert.equal(v.cardTradeDue(item),false);
     await inspect(item);await v.tick(8000);
   }
   assert.deepEqual(calls.map(key).sort(),expected);
   assert(calls.every(c=>c.unidentified && c.exactBase && !c.bust && c.category==="jewel"));
   const spectrum=jewels.filter(x=>x.name==="Grand Spectrum");
-  assert.equal(new Set(spectrum.map(item=>v.cardJewelQuote(item).amount)).size,3);
-  const old=v.cardJewelQuote(voice).amount;
+  assert.equal(new Set(spectrum.map(item=>v.cardTradeQuote(item).amount)).size,3);
+  const old=v.cardTradeQuote(voice).amount;
   v=launch();v.ui.view="cards";
   await v.tick(hour-8001);
   await inspect(voice);
   assert.equal(calls.length,jewels.length);
   await v.tick(1);
-  assert.equal(v.cardJewelDue(voice.name,voice.base),true);
+  assert.equal(v.cardTradeDue(voice),true);
   assert.equal(calls.length,jewels.length,"Expiry alone must never request prices");
   reply={league,url:good(1).url,listings:0};
   await inspect(voice);
   assert.equal(calls.length,jewels.length+1);
-  assert.equal(v.cardJewelQuote(voice).amount,old);
+  assert.equal(v.cardTradeQuote(voice).amount,old);
   v=launch();v.ui.view="cards";
   await v.tick(hour-1);await inspect(voice);
   assert.equal(calls.length,jewels.length+1);
   await v.tick(hour);assert.equal(calls.length,jewels.length+1);
   reply=good(.5);
   await inspect(voice);
-  assert.equal(v.cardJewelQuote(voice).amount,.5);
+  assert.equal(v.cardTradeQuote(voice).amount,.5);
   assert.equal(calls.length,jewels.length+2);
   v.game="poe1";await v.tick(hour);await inspect(voice);
   v.game="poe2";v.window.navigator.onLine=false;await inspect(voice);
   v.window.navigator.onLine=true;v.document.hidden=true;await inspect(voice);
   assert.equal(calls.length,jewels.length+2);
-  console.log("Inspect-only price checks passed for "+jewels.length+" jewels, including one-hour expiry and cached empty searches.");
+  console.log("Card price checks passed for "+jewels.length+" jewels, including one-hour expiry and cached empty searches.");
+
+  // Reveal-all must pace different gaps, coalesce repeats and stop when
+  // the player leaves Cards. Ordinary gear can be listed identified.
+  const catalog=data.window.SSEUniqueCatalog;
+  const palm=catalog.find(x=>x.id==="Palm_of_the_Dreamer");
+  const sash=catalog.find(x=>x.id==="The_Gnashing_Sash");
+  const setupCards=()=>{
+    const tab=launch();
+    tab.ui.view="cards";
+    tab.window.SSEUniqueCatalog=catalog;
+    const start=app.indexOf("function tradeCategory(");
+    vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),tab);
+    return tab;
+  };
+  store.clear();calls.length=0;v=setupCards();
+  const pull=item=>v.queueCardTrade(item,()=>true);
+  reply=good(7);
+  pull(palm);pull(palm);pull(sash);
+  await new Promise(resolve=>setImmediate(resolve));
+  await v.tick(5999);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].category,"weapon.sceptre");
+  assert.equal(calls[0].unidentified,undefined);
+  assert.equal(calls[0].exactBase,true);
+  assert.equal(v.cardTradeQuote(palm).amount,7);
+  await v.tick(1);
+  assert.deepEqual(calls.map(key),["Palm of the Dreamer/Shrine Sceptre","The Gnashing Sash/Wide Belt"]);
+  v=setupCards();
+  assert.equal(v.cardTradeQuote(palm).amount,7);
+  pull(palm);await v.tick(hour);
+  assert.equal(calls.length,2);
+  reply={league,listings:0,url:good(1).url};
+  pull(palm);pull(sash);await new Promise(resolve=>setImmediate(resolve));
+  v.ui.view="econ";v.scheduleBossUnids();
+  v.ui.view="cards";await v.tick(8000);pull(palm);
+  assert.equal(calls.length,3);
+  assert.equal(v.cardTradePending(sash),false);
+  assert.equal(v.cardTradeQuote(palm).amount,7);
+  v=setupCards();
+  assert.equal(v.cardTradeDue(palm),false);
+  assert.equal(v.cardTradeQuote(palm).amount,7);
+  v.league="Standard";
+  assert.equal(v.cardTradeQuote(palm),undefined);
+  console.log("Revealed card queue, trade categories, throttling, cache isolation and last price passed.");
 }
 
 verify().then(autoChecks).catch(error=>{console.error(error);process.exitCode=1;});

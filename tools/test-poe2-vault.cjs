@@ -10,6 +10,7 @@ vm.runInContext(data, ctx);
 vm.runInContext(app.slice(app.indexOf("function recordBossKill("), app.indexOf("async function openUniqueVault")), ctx);
 const start = app.indexOf("function activeGame()");
 vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),ctx);
+vm.runInContext(app.slice(app.indexOf("function ninjaUniqueType("),app.indexOf("function poe1UniqueTablesFor(")),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
   "loadCatalog(); dialog = {isConnected:true}; "+
   "window.test = { inventory, reward, pool, finishes, tradeCopies, priceTable, card, holoPalette, artFor, artCentre, packCards, collectPack };"), ctx);
@@ -365,17 +366,17 @@ assert.equal(lookup.items.get(ruby.id).tier,5);
 assert.equal(lookup.items.get(emerald.id).tier,0);
 // Prefer an exact jewel quote whether it raises or lowers the price tier.
 // A sibling base and non-jewel items must keep their normal valuations.
-ctx.cardJewelQuote=item=>item===ruby?{amount:23,unit:"divine",at:Date.now()}:undefined;
+ctx.cardTradeQuote=item=>item===ruby?{amount:23,unit:"divine",at:Date.now()}:undefined;
 const jewelFeed=feed(listed(ruby,.01),listed(emerald,30),listed(apron,70));
 const cached=priceTable(jewelFeed);
 assert.equal(cached.items.get(ruby.id).tier,0);
 assert.equal(cached.items.get(ruby.id).divine,23);
 assert.equal(cached.items.get(emerald.id).divine,30);
 assert.equal(cached.items.get(apron.id).divine,70);
-assert.equal(cached.jewels,1);
-ctx.cardJewelQuote=item=>item===emerald?{amount:.01,unit:"divine",at:Date.now()}:undefined;
+assert.equal(cached.traded,1);
+ctx.cardTradeQuote=item=>item===emerald?{amount:.01,unit:"divine",at:Date.now()}:undefined;
 assert.equal(priceTable(jewelFeed).items.get(emerald.id).tier,5);
-delete ctx.cardJewelQuote;
+delete ctx.cardTradeQuote;
 const sample=pool.get(reward(0).item);
 ctx.leagueId=()=>league;
 ctx.prices=feed(listed(sample,50));
