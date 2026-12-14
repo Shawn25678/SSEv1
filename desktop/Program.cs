@@ -3744,12 +3744,15 @@ sealed class TrackerWindow : Form
         return _webReady ??= StartWebAsync();
     }
 
+    static string Poe2ItemsIndex() => Path.Combine(AppDataDir(), "poe2-items", "index.json");
+
     string CompanionStartupScript()
     {
         var startup = JsonSerializer.Serialize(new
         {
             version = AppUpdate.CurrentLabel(),
             testerUnlocked = _testerAccess?.Unlocked == true,
+            hasPoe2Items = File.Exists(Poe2ItemsIndex()),
             closeWithGame = _launcher?.CloseWithGame == true,
         });
         return $"if (window === window.top) window.sseStartup = {startup};";
@@ -4042,6 +4045,50 @@ sealed class TrackerWindow : Form
                 var vars = root.TryGetProperty("vars", out var noticeVarsEl) ? noticeVarsEl.GetString() ?? "" : "";
                 var clickAway = root.TryGetProperty("clickAway", out var noticeClickEl) && noticeClickEl.ValueKind == JsonValueKind.True;
                 BeginInvoke(() => _ = ShowPriceOverlayAsync("", vars, text, false, clickAway));
+                return;
+            }
+            if (type == "poe2-pack-art")
+            {
+                // WebView2 cannot always pass file:// images to a WebGL texture.
+                // Only serve these two embedded prints to the local dashboard.
+                if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var sourcePage)
+                    || !sourcePage.IsFile || !SamePath(sourcePage.LocalPath, _indexPage)) return;
+                string WrapperImage(string name, string mime)
+                {
+                    using var input = Assembly.GetExecutingAssembly().GetManifestResourceStream("www.art." + name)
+                        ?? throw new InvalidOperationException("Missing wrapper print.");
+                    using var buffer = new MemoryStream();
+                    input.CopyTo(buffer);
+                    return "data:image/" + mime + ";base64," + Convert.ToBase64String(buffer.GetBuffer(), 0, (int)buffer.Length);
+                }
+                Reply(id ?? "", true, 200, JsonSerializer.Serialize(new {
+                    front = WrapperImage("unique-pack-front.webp", "webp"),
+                    back = WrapperImage("unique-pack-back.jpg", "jpeg")
+                }));
+                return;
+            }
+            if (type == "poe2-unique-art")
+            {
+                // WebGL cannot sample file:// images in every WebView. Return just
+                // the requested local WebP to the installed dashboard, by hash.
+                if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var pageUri)
+                    || !pageUri.IsFile || !SamePath(pageUri.LocalPath, _indexPage)) return;
+                var hash = root.TryGetProperty("hash", out var keyEl) ? keyEl.GetString() ?? "" : "";
+                if (hash.Length != 24 || !hash.All(Uri.IsHexDigit)) { Reply(id ?? "", false, 400, "{}"); return; }
+                var iconFile = new FileInfo(Path.Combine(AppDataDir(), "poe2-items", hash + ".webp"));
+                if (!iconFile.Exists || iconFile.Length is < 20 or > 4_194_304 || iconFile.LinkTarget != null)
+                { Reply(id ?? "", false, 404, "{}"); return; }
+                var webp = await File.ReadAllBytesAsync(iconFile.FullName);
+                Reply(id ?? "", true, 200, JsonSerializer.Serialize(new { image = "data:image/webp;base64," + Convert.ToBase64String(webp) }));
+                return;
+            }
+            if (type == "poe2-items")
+            {
+                // A local, optional data file. Never pass a caller-supplied path to the reader.
+                var file = new FileInfo(Poe2ItemsIndex());
+                var valid = file.Exists && file.Length is > 0 and <= 2_000_000;
+                var body = valid ? await File.ReadAllTextAsync(file.FullName) : "{}";
+                Reply(id ?? "", valid, valid ? 200 : 404, body);
                 return;
             }
             if (type == "trade-stats")
@@ -4791,20 +4838,29 @@ sealed class TrackerWindow : Form
         if (File.Exists(leftoverSigil)) File.Delete(leftoverSigil);
         var stampPath = Path.Combine(dir, ".stamp");
         var want = ExtractStamp();
-        string[] testerBanners = ["sse-tester-banner.webp", "sse-tester-banner-static.webp"];
+        string[] requiredArt = ["sse-tester-banner.webp", "sse-tester-banner-static.webp",
+            "item-header-unique-left.png", "item-header-unique-middle.png", "item-header-unique-right.png",
+            "unique-reveal.png", "unique-pack-front.webp", "unique-pack-back.jpg",
+            "unique-vault-standard.webp", "unique-vault-holo.webp", "unique-vault-gold.webp", "unique-vault-ember.webp"];
         var artDir = Path.Combine(dir, "art");
+        var asm = Assembly.GetExecutingAssembly();
+        const string coinPrefix = "www.rank-coins.";
+        var coinDir = Path.Combine(dir, "rank-coins");
+        var coins = asm.GetManifestResourceNames()
+            .Where(name => name.StartsWith(coinPrefix, StringComparison.Ordinal)).ToArray();
         var needed = new[]
         {
-            "index.html", "overlay.html", "overlay.css", "styles.css", "app.js", "rank-awaken.js", "rank-portraits.js", "affix-ladders.js",
+            "index.html", "overlay.html", "overlay.css", "styles.css", "app.js", "affix-ladders.js",
+            "unique-vault.js", "unique-vault-data.js", "unique-vault.css",
             "bosses.js", "icons.js", "still-sane-sigil.png",
         };
         if (File.Exists(stampPath)
             && needed.All(name => File.Exists(Path.Combine(dir, name)))
-            && testerBanners.All(name => File.Exists(Path.Combine(artDir, name)))
+            && coins.All(name => File.Exists(Path.Combine(coinDir, name[coinPrefix.Length..])))
+            && requiredArt.All(name => File.Exists(Path.Combine(artDir, name)))
             && File.ReadAllText(stampPath) == want)
             return index;
 
-        var asm = Assembly.GetExecutingAssembly();
         Directory.CreateDirectory(Path.Combine(dir, "fonts"));
         foreach (var fontFile in new[] { "Inter-Regular.ttf", "Inter-Bold.ttf", "LICENSE.txt" })
             WriteResource(asm, "www.fonts." + fontFile, Path.Combine(dir, "fonts", fontFile), skipUnchanged: true);
@@ -4813,8 +4869,12 @@ sealed class TrackerWindow : Form
         WriteResource(asm, "www.overlay.css", Path.Combine(dir, "overlay.css"));
         WriteResource(asm, "www.styles.css", Path.Combine(dir, "styles.css"));
         WriteResource(asm, "www.app.js", Path.Combine(dir, "app.js"));
-        WriteResource(asm, "www.rank-awaken.js", Path.Combine(dir, "rank-awaken.js"));
-        WriteResource(asm, "www.rank-portraits.js", Path.Combine(dir, "rank-portraits.js"));
+        WriteResource(asm, "www.unique-vault.js", Path.Combine(dir, "unique-vault.js"));
+        WriteResource(asm, "www.unique-vault-data.js", Path.Combine(dir, "unique-vault-data.js"));
+        WriteResource(asm, "www.unique-vault.css", Path.Combine(dir, "unique-vault.css"));
+        EnsureDirectory(coinDir);
+        foreach (var name in coins)
+            WriteResource(asm, name, Path.Combine(coinDir, name[coinPrefix.Length..]));
         WriteResource(asm, "www.affix-ladders.js", Path.Combine(dir, "affix-ladders.js"), skipUnchanged: true);
         WriteResource(asm, "www.bosses.js", Path.Combine(dir, "bosses.js"));
         WriteResource(asm, "www.icons.js", Path.Combine(dir, "icons.js"), skipUnchanged: true);
@@ -4826,9 +4886,9 @@ sealed class TrackerWindow : Form
             if (File.Exists(path)) File.Delete(path);
         }
         EnsureDirectory(artDir);
-        // Ship the tester banners even when the general art cache is already current.
-        foreach (var banner in testerBanners)
-            WriteResource(asm, "www.art." + banner, Path.Combine(artDir, banner), skipUnchanged: true);
+        // These assets are also needed with an older installed art cache.
+        foreach (var file in requiredArt)
+            WriteResource(asm, "www.art." + file, Path.Combine(artDir, file), skipUnchanged: true);
         var artStampPath = Path.Combine(dir, ".art-stamp");
         const string artStamp = "art-2026-11-13";
         var artReady = false;
@@ -4837,7 +4897,7 @@ sealed class TrackerWindow : Form
             artReady = File.Exists(artStampPath)
                 && File.ReadAllText(artStampPath) == artStamp
                 && Directory.Exists(artDir)
-                && Directory.GetFiles(artDir, "*", SearchOption.AllDirectories).Length >= 40;
+                && ArtFolderReady(artDir);
         }
         catch { /* rewrite the art set */ }
         if (!artReady)

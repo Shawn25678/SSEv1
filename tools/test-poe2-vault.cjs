@@ -1,0 +1,414 @@
+// Fast, offline checks with no desktop profile. Run from the SSE project root.
+const fs = require("node:fs");
+const vm = require("node:vm");
+const assert = require("node:assert/strict");
+const app = fs.readFileSync("app.js", "utf8");
+const vault = fs.readFileSync("unique-vault.js", "utf8");
+const data = fs.readFileSync("unique-vault-data.js", "utf8");
+const ctx = vm.createContext({ window: {}, state: {logs:[], activeGame:"poe2"} });
+vm.runInContext(data, ctx);
+vm.runInContext(app.slice(app.indexOf("const UNIQUE_BOX_CHANCE ="), app.indexOf("async function openUniqueVault")), ctx);
+const start = app.indexOf("function activeGame()");
+vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),ctx);
+vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
+  "loadCatalog(); dialog = {isConnected:true}; "+
+  "window.test = { inventory, reward, pool, finishes, tradeCopies, priceTable, card, holoPalette, artFor, packCards, collectPack };"), ctx);
+const { inventory, reward, pool, packCards, collectPack, artFor } = ctx.window.test;
+const asset=key=>"../poe2-items/"+key.repeat(24)+".webp";
+const localArt={"Titan Mitts":asset("1"),"Vow of Naoma":asset("2"),"Irradiated Tablet":asset("3")};
+ctx.poe2ItemArt=name=>localArt[name]||"";
+ctx.lookupIcon=()=>"";
+assert.equal(artFor(pool.get("Caged_Mammoth")).src,asset("1"));
+assert.equal(artFor(pool.get("Vow_of_Noama")).src,asset("2"));
+const tablet=artFor(pool.get("Mastered_Domain"));
+assert.equal(tablet.src,asset("3"));assert.equal(tablet.base,tablet.src);
+localArt["Mastered Domain"]=asset("4");
+assert.equal(artFor(pool.get("Mastered_Domain")).src,asset("4"));
+localArt["Caged Mammoth"]=asset("5");
+assert.equal(artFor(pool.get("Caged_Mammoth")).src,asset("5"));
+assert.equal(ctx.window.SSEUniqueCatalog.length,pool.size);
+assert.ok(pool.size>=490);
+// Match tools/import-poe2-data.cjs, which reads the final assignment as JSON.
+const exported = JSON.parse(data.split("window.SSEUniqueCatalog = ")[1].trim().replace(/;$/, ""));
+assert.deepEqual(exported.map(x=>x.id),[...pool.keys()]);
+const prints = ctx.window.SSECardEdition;
+assert.deepEqual(Object.keys(prints).sort(), [...pool.keys()].sort());
+assert.equal(new Set(Object.values(prints).map(x=>x.mark)).size,pool.size);
+for (const p of Object.values(prints)) {
+  assert.match(p.mark,/^\d{3}$/);
+  assert.equal(typeof p.lore,"string");
+  assert.ok(p.type && p.faction);
+}
+for (const [id,item] of pool) {
+  assert.ok(id && item.base && item.name && item.type && item.mods.length);
+  assert.ok(item.mods.every(line=>typeof line === "string" && line.trim()));
+}
+assert.equal([...pool.values()].filter(x=>x.name==="Voices").length,3);
+assert.equal([...pool.values()].filter(x=>x.name==="Grand Spectrum").length,3);
+assert.ok(pool.get("Apron_of_Emiran").mods.includes("Bleeding you inflict is Aggravated"));
+
+// Finishes subdivide the same 10% seeded range. Opening old saves can't
+// retroactively promote their foils or turn ordinary cards into rare copies.
+const bins = [["holo",990],["gold",10],["standard",9000]];
+let bucket = 0;
+for (const [name,weight] of bins) {
+  const firstSeed = Math.ceil(bucket*2**32/10000);
+  bucket += weight;
+  const lastSeed = Math.ceil(bucket*2**32/10000)-1;
+  for (const seed of [firstSeed,lastSeed]) {
+    const box = reward(seed);
+    assert.equal(box.finish,name);
+    assert.equal(box.foil,seed/2**32 < .1);
+    assert.equal(box.item,reward(seed).item);
+  }
+}
+assert.equal(bucket,10000);
+// An unopened roll in the former Shiny interval becomes an ordinary Holofoil.
+for(const ticket of [950,965,989]) {
+  const seed=Math.ceil(ticket*2**32/10000);
+  assert.equal(packCards(seed).at(-1).finish,"holo");
+  assert.equal(reward(Math.ceil(seed/2),.05).finish,"holo");
+}
+assert.deepEqual(Array.from(ctx.window.test.finishes,({id,weight})=>[id,weight]),
+  [["standard",9000],["holo",990],["gold",10]]);
+assert.deepEqual(Array.from(ctx.window.test.finishes,f=>f.name),
+  ["Standard","Holofoil","Special Holofoil"]);
+assert.doesNotMatch(vault,/uv-tier|data-print="reverse"|Reverse Holo|Hyper Rare/);
+const oldCopies = [
+  {uniqueBox:{seed:0,item:"Apron_of_Emiran",foil:true}},
+  {uniqueBox:{seed:0,item:"Apron_of_Emiran",foil:false}},
+  {uniqueBox:{seed:0,item:"Apron_of_Emiran",foil:true,finish:"unknown"}}
+];
+const legacyBefore = JSON.stringify(oldCopies);
+const apronCount = rows=>inventory(rows).counts.get("Apron_of_Emiran");
+assert.equal(apronCount(oldCopies).best,1);
+assert.equal(apronCount(oldCopies).versions,3);
+assert.equal(JSON.stringify(oldCopies),legacyBefore);
+const plusGold = [...oldCopies,{uniqueBox:{seed:1,item:"Apron_of_Emiran",foil:true,finish:"gold"}}];
+const copies = apronCount(JSON.parse(JSON.stringify(plusGold)));
+assert.equal(copies.best,2);
+assert.equal(copies.versions,7);
+for (const [finish,best] of [["full",1],["illustration",1],["special",1],["reverse",1],["shiny",1],["gold",2]]) {
+  const rows=[{uniqueBox:{seed:0,item:"Apron_of_Emiran",foil:true,finish}}];
+  const saved=JSON.stringify(rows);
+  assert.equal(apronCount(rows).best,best);
+  assert.equal(apronCount(rows).versions,1<<best);
+  assert.equal(JSON.stringify(rows),saved);
+}
+assert.equal(copies.foil,3);
+assert.equal(copies.copies,4);
+assert.equal(inventory(plusGold).foils,1);
+const css = fs.readFileSync("unique-vault.css","utf8");
+const desktop = fs.readFileSync("desktop/Program.cs","utf8");
+for (const side of ["left","middle","right"]) {
+  const header = "item-header-unique-"+side+".png";
+  assert.ok(fs.existsSync("art/"+header) && css.includes(header) && desktop.includes(header));
+}
+// The title art is the top edge, including on the non-WebGL renderer.
+assert.doesNotMatch(vault,/setNameplates|--uv-\w+-plate/);
+assert.doesNotMatch(css,/--plate:|\.uv-crown span::after/);
+const crown=css.match(/\.uv-card \.uv-crown\s*\{([^}]+)\}/)[1];
+assert.match(crown,/inset:0 0 auto/);
+assert.match(crown,/height:var\(--header-height\)/);
+const headerRule=css.match(/\.uv-crown::before\s*\{([^}]+)\}/)[1];
+assert.match(headerRule,/inset:0/);
+// All three pieces, including the bottom centre, stay visible at every tilt.
+assert.doesNotMatch(headerRule,/\bmask(?:-image)?\s*:/);
+assert.doesNotMatch(css,/\.uv-crown(?: span)?\s*\{[^}]*var\(--p[xy]\)/);
+for(const side of ["left","right","middle"])assert.ok(headerRule.includes("item-header-unique-"+side+".png"));
+for(const id of ["standard","holo","gold","ember"]){
+  const file="unique-vault-"+id+".webp";
+  assert.ok(css.includes(file)&&desktop.includes(file)&&fs.existsSync("art/"+file));
+}
+assert.match(css,/uv-stone-reflection/);
+assert.doesNotMatch(css,/data-print="shiny"/);
+// The WebGL layer and the fallback share the same opening. Keep their
+// native dimensions so clipping never stretches the inventory sprite.
+const stock=css.match(/\.uv-card\s*\{([^}]*--header-height:[^}]+)\}/)[1];
+assert.match(stock,/--header-height:\s*16%/);
+assert.match(stock,/--art-edge:\s*[1-9][\d.]*cqw/);
+const foilSheet=css.match(/\.uv-engrave,#unique-vault \.uv-card \.uv-prism\s*\{([^}]+)\}/)[1];
+assert.match(foilSheet,/inset:\s*0;/);
+assert.match(foilSheet,/clip-path:inset\(var\(--header-height\) var\(--art-edge\) var\(--art-edge\)\)/);
+// The print and the normal item share a relief mesh. The foil grain stays
+// on the sheet while the item is projected through its own UV coordinates.
+const pressSource=vault.slice(vault.indexOf("function foilPress()"),vault.indexOf("function applyPrints("));
+const ordinarySource=vault.slice(vault.indexOf("function makeSurface()"));
+for(const renderer of [ordinarySource,pressSource]){
+  assert.ok(renderer.includes("${itemMesh}"));
+  assert.match(renderer,/\bturnItem\(/);
+}
+assert.match(pressSource,/vec2 uv=gl_FragCoord\.xy\/size/);
+assert.match(pressSource,/vec2 a=artUV/);
+for(const renderer of [ordinarySource,pressSource])assert.match(renderer,/\bprojectItem\(/);
+assert.match(pressSource,/itemScale\(row\.bitmap,slot\.clientWidth,slot\.clientHeight\)/);
+assert.match(css,/\.uv-card\.uv-printed \.uv-subject\s*\{[^}]*visibility:hidden/);
+assert.doesNotMatch(css,/\.uv-film\s*\{[^}]*transform:/);
+// Card data retains the item palette, including on older saves.
+const {card,holoPalette} = ctx.window.test;
+ctx.esc=String;
+ctx.document={createElement:()=>({getContext:()=>({measureText:text=>({width:text.length*63})})})};
+assert.match(ctx.window.test.finishes[1].note,/Cosmos/);
+for(const [name,id,base] of [
+  ["Atziri's Splendour","vaal","#ff4108"],["Ezomyte Peak","ezomyte","#7bcaff"],
+  ["Kaom's Roots","karui","#94ffb5"],["Crest of Ardura","maraketh","#ffd73a"],
+  ["Keeper of the Arc","kalguuran","#477bf4"],["Apron of Emiran","neutral","#ceb681"]
+]){
+  const item=[...pool.values()].find(entry=>entry.name===name);
+  assert.ok(item,name);
+  const ink=holoPalette(item);
+  assert.equal(ink.id,id);assert.equal(ink.base,base);
+  assert.equal(ink.dyes.length,3);
+  for(const [rank,finish] of ctx.window.test.finishes.entries()){
+    const face=card(item,rank);
+    assert.ok(face.includes('data-print="'+finish.id+'"'));
+    assert.equal(face.includes('data-pattern="cosmos"'),rank>0);
+    assert.ok(face.includes('data-faction="'+ink.id+'"'));
+    assert.equal(face.includes('data-look="ember"'),rank===2);
+    assert.ok(face.includes('uv-jewels')&&face.includes('uv-imprint'));
+    assert.equal(face.includes("<canvas>"),rank>0);
+  }
+}
+for(const item of pool.values()) {
+  const face=card(item,2);
+  assert.ok(face.includes('data-collector="'+prints[item.id].mark+'"'),item.id);
+  assert.ok(!face.includes("NaNcqw") && !face.includes("undefined"),item.id);
+}
+assert.equal(holoPalette({name:"Unknown",base:"Ezomyte Peak"}).id,"neutral");
+assert.doesNotMatch(vault,/data-v-styles|data-uv-tab|data-uv-set|shineStyles/);
+assert.ok(pressSource.includes("if(kind==2)")&&pressSource.includes("fireTime"));
+assert.match(ctx.window.test.finishes[2].note,/Ember/);
+assert.doesNotMatch(pressSource,/float halo=|float fringe=|face\+=gilt/);
+assert.doesNotMatch(vault,/\bstars\s*\(|bright starbursts/);
+assert.ok(!css.includes("unique-card-scenes") && !vault.includes("uv-scene-"));
+assert.ok(fs.existsSync("art/unique-reveal.png"));
+assert.ok(css.includes("art/unique-reveal.png") && desktop.includes('"unique-reveal.png"'));
+const reveal = vault.slice(vault.indexOf("  function playOpening("),vault.indexOf("  function inspect("));
+assert.ok(reveal.includes("find(\"skip\")") && reveal.includes("reduced()"));
+assert.doesNotMatch(reveal,/\b(?:save|reward|unseal|testReward)\s*\(|\bstate\.logs\b/);
+assert.ok(css.includes('content:"???"') && css.includes(".uv-binder"));
+
+const {logs} = ctx.state;
+const push = (value, game) => {
+  ctx.state.activeGame = game;
+  vm.runInContext("Math.random = () => "+value,ctx);
+  const row = {drops:[]};
+  ctx.recordBossKill(row);
+  return row;
+};
+assert.equal(push(0, "poe1").uniqueBox,undefined);
+assert.equal(push(.2,"poe2").uniqueBox,undefined);
+const first = push(0,"poe2"), second = push(.199,"poe2");
+assert.equal(inventory(logs).sealed,2);
+// The shipped collection only accepts earned packs.
+assert.doesNotMatch(vault,/testPack|data-v-(?:force|test|replay|sample)|data-uv-watch|run\.test|view\.test/i);
+const before=JSON.stringify(logs);
+const packRolls={};
+for(let n=0;n<10000;n++){
+  const seed=Math.floor((n+.5)*2**32/10000), batch=packCards(seed);
+  assert.equal(batch.length,10);
+  assert.ok(batch.every(c=>pool.has(c.item)));
+  assert.ok(batch.slice(0,9).every(c=>!c.foil && c.finish==="standard"));
+  const last=batch.at(-1);
+  assert.equal(last.item,reward(seed).item);
+  assert.equal(last.finish,reward(seed).finish);
+  packRolls[last.finish]=(packRolls[last.finish]||0)+1;
+}
+assert.deepEqual(packRolls,{standard:9000,holo:990,gold:10});
+assert.equal(JSON.stringify(logs),before);
+assert.equal(inventory(logs).next,first.uniqueBox);
+assert.equal(inventory([{uniqueBox:{seed:-1}}, {uniqueBox:{seed:2**32}}, {}, {uniqueBox:{}}]).sealed,0);
+const revealed=reward(first.uniqueBox.seed);
+assert.equal(revealed.foil,true);
+assert.equal(reward(4294967295).foil,false);
+assert.equal(collectPack(second.uniqueBox),undefined); // Cannot skip a sealed pack.
+const originalPack=first.uniqueBox;
+ctx.save=()=>{throw Error("Storage full")};
+assert.throws(()=>collectPack(originalPack),/Storage full/);
+assert.equal(first.uniqueBox,originalPack);
+assert.equal(JSON.stringify(logs),before);
+let writes=0;
+ctx.save=()=>{writes++};
+const batch=collectPack(originalPack);
+assert.equal(batch.length,11);
+assert.equal(batch[0],first.uniqueBox.bonus);
+assert.match(batch[0].item,/^currency-/);
+assert.deepEqual(batch.slice(1),packCards(originalPack.seed));
+assert.equal(first.uniqueBox.extraCards.length,9);
+assert.equal(collectPack(originalPack),undefined);
+assert.equal(collectPack(first.uniqueBox),undefined);
+assert.equal(writes,1);
+assert.equal(inventory(logs).next,second.uniqueBox);
+assert.equal([...inventory(JSON.parse(JSON.stringify(logs))).counts.values()].reduce((n,c)=>n+c.copies,0),11);
+assert.equal(inventory(logs.filter(log=>log!==first)).counts.size,0);
+assert.equal(first.drops.length,0);
+delete first.uniqueBox.bonus; // Legacy packs stay at ten when reloaded.
+assert.equal([...inventory(logs).counts.values()].reduce((n,c)=>n+c.copies,0),10);
+first.uniqueBox=originalPack; // Continue with an older single-card receipt.
+Object.assign(first.uniqueBox,revealed);
+assert.equal(inventory(logs).next,second.uniqueBox);
+assert.equal(inventory(logs).foils,1);
+assert.equal(inventory(JSON.parse(JSON.stringify(logs))).counts.size,1);
+assert.equal(first.drops.length,0);
+logs.splice(logs.indexOf(first),1);
+assert.equal(inventory(logs).counts.size,0);
+assert.equal(inventory(logs).sealed,1);
+// Each draw is independent of the collection, including an incomplete binder.
+const {tradeCopies}=ctx.window.test;
+const id="Apron_of_Emiran";
+assert.equal(pool.get(id).tier,3);
+assert.equal(pool.get("Headhunter").tier,1);
+assert.equal(pool.get("Temporalis").tier,0);
+assert.equal(pool.get("Abyssus").tier,null);
+assert.ok([...pool.values()].every(x=>x.tier===null || Number.isInteger(x.tier) && x.tier>=0 && x.tier<=5));
+const allWeights=[1,3,7,14,24,40];
+const mass=[0,0,0,0,0,0,0], draws=mass.slice();
+for(const x of pool.values())mass[x.tier??6]+=allWeights[x.tier]??12;
+const total=mass.reduce((a,b)=>a+b);
+const seen=new Set();
+let repeated=false;
+for(let i=0;i<50000;i++){
+  const {item}=reward((i*2654435761)>>>0);
+  assert.ok(pool.has(item));
+  if(seen.size<pool.size && seen.has(item))repeated=true;
+  seen.add(item);
+  draws[pool.get(item).tier??6]++;
+}
+assert.ok(repeated);
+assert.equal(seen.size,pool.size);
+mass.forEach((m,i)=>assert.ok(Math.abs(draws[i]-50000*m/total)<6*Math.sqrt(50000*m/total)+1));
+assert.equal(reward(Math.ceil(.05*2**32)-1,.05).foil,true);
+assert.equal(reward(Math.ceil(.05*2**32),.05).foil,false);
+assert.equal(reward(4294967295,.05).finish,"standard");
+const tradeRuns={};
+for(let i=0;i<20000;i++){
+  const f=reward(Math.floor((i+.5)*2**32/20000),.05).finish;
+  tradeRuns[f]=(tradeRuns[f]||0)+1;
+}
+assert.deepEqual(tradeRuns,{standard:19000,holo:990,gold:10});
+
+// Exact market thresholds, base/variant mismatches, weak data, expiry and
+// league isolation. A seeded draw captures the price at the time of opening.
+const {priceTable}=ctx.window.test, league="Conquerors of Wraeclast";
+const listed=(item,divine,extra={})=>({name:item.name,baseType:item.base,divine,listings:18,...extra});
+const feed=(...rows)=>({league,fetchedAt:Date.now(),tables:{UniqueArmours:rows}});
+const apron=pool.get(id), row=(...rows)=>priceTable(feed(...rows)).items.get(id);
+for(const [price,tier] of [[40,0],[20,0],[19.99,1],[5,1],[4.99,2],[1,2],[.999,3],[.1,3],[.099,4],[.03,4],[.029,5]]) {
+  assert.equal(row(listed(apron,price)).tier,tier);
+}
+for(const overrides of [{baseType:"Runemastered Hermit Garb"},{lowConfidence:true},{listings:4},
+  {divine:Infinity},{divine:0},{variant:"foil"},{name:"Other"}]) {
+  assert.equal(row(listed(apron,70,overrides)).tier,apron.tier);
+}
+const ruby=pool.get("Grand_Spectrum_Ruby"),emerald=pool.get("Grand_Spectrum_Emerald");
+const lookup=priceTable(feed(listed(ruby,.01),listed(emerald,30)));
+const fresh=listed(emerald,40,{marketAt:Date.now()});
+for(const mixed of [listed(ruby,40),listed(ruby,40,{marketAt:Date.now()-7200001})]){
+  const merged=priceTable(feed(fresh,mixed));
+  assert.equal(merged.items.get(ruby.id).divine,undefined);
+  assert.equal(merged.items.get(emerald.id).divine,40);
+}
+assert.equal(lookup.items.get(ruby.id).tier,5);
+assert.equal(lookup.items.get(emerald.id).tier,0);
+const sample=pool.get(reward(0).item);
+ctx.leagueId=()=>league;
+ctx.prices=feed(listed(sample,50));
+const drawn=reward(0);
+assert.equal(drawn.draw.tier,0);
+ctx.prices=feed(listed(sample,.02));
+const repriced=reward(0);
+assert.equal(repriced.draw.tier,5);
+assert.ok(repriced.draw.weight/repriced.draw.total>drawn.draw.weight/drawn.draw.total);
+assert.equal(drawn.draw.tier,0);
+assert.equal(drawn.finish,repriced.finish);
+ctx.prices.league="Different";
+assert.equal(reward(0).draw.divine,undefined);
+ctx.prices.league=league;
+ctx.prices.fetchedAt-=7200001;
+assert.equal(reward(0).draw.divine,undefined);
+delete ctx.prices;
+
+// Mixed spare finishes can be traded, including the legacy aliases. Preserve
+// one per edition. Trades survive save/load, re-trading, or removing a kill.
+const makeCopy=(item,finish)=>({drops:[],uniqueBox:{seed:101,item,foil:finish!=="standard",finish}});
+const sealed={uniqueBox:{seed:12},drops:[]};
+// Include saved Reverse Holo cards. Both originals and spares must survive.
+const keys=["standard","holo","reverse","shiny","gold"];
+const originals=keys.map(key=>makeCopy(id,key));
+const spareRows=keys.map(key=>makeCopy(id,key));
+const selected=spareRows.map(row=>row.uniqueBox);
+const repeatSeed=123456;
+const repeatItem=reward(repeatSeed,.05);
+const baseCopy=makeCopy(repeatItem.item,repeatItem.finish);
+const extra=Array.from({length:4},()=>makeCopy(id,"standard"));
+ctx.state.logs=[...originals,...spareRows,baseCopy,...extra,sealed];
+const untouched=JSON.stringify(ctx.state.logs);
+const check=()=>inventory(ctx.state.logs);
+assert.equal(check().spares,11);
+assert.equal(check().counts.get(id).byFinish[1].length,6);
+assert.equal(check().counts.get(id).versions,7);
+assert.equal(JSON.stringify(ctx.state.logs),untouched);
+let saves=0,serial=0;
+ctx.crypto={getRandomValues:a=>{a[0]=repeatSeed;return a;},randomUUID:()=>"receipt-"+(++serial)};
+ctx.save=()=>{saves++;};
+for(const wrong of [selected.slice(1),[...selected,selected[0]],Array(5).fill(selected[0]),
+  [baseCopy.uniqueBox,...selected.slice(1)],[sealed.uniqueBox,...selected.slice(1)],
+  [originals[4].uniqueBox,...selected.slice(1)]]){
+  assert.equal(tradeCopies(wrong),undefined);
+}
+ctx.state.activeGame="poe1";
+assert.equal(tradeCopies(selected),undefined);
+ctx.state.activeGame="poe2";
+assert.equal(saves,0);
+ctx.save=()=>{throw Error("quota")};
+assert.throws(()=>tradeCopies(selected),/quota/);
+assert.equal(JSON.stringify(ctx.state.logs),untouched);
+ctx.save=()=>{saves++;};
+const output=tradeCopies(selected);
+assert.ok(output.foil);
+assert.equal(saves,1);
+assert.equal(tradeCopies(selected),undefined);
+assert.equal(check().spares,7);
+assert.equal(check().counts.get(id).versions,7);
+assert.equal(check().next,sealed.uniqueBox);
+assert.equal(check().sealed,1);
+assert.ok(ctx.state.logs.every(row=>!row.drops.length));
+ctx.state.logs=JSON.parse(JSON.stringify(ctx.state.logs));
+const secondOutput=check().counts.get(output.item).byFinish[1].at(-1);
+assert.equal(secondOutput.seed,repeatSeed);
+const again=[secondOutput,...check().counts.get(id).byFinish[0].slice(1)];
+ctx.crypto.getRandomValues=a=>{a[0]=0xffffffff;return a;};
+assert.equal(tradeCopies(again).foil,false);
+assert.equal(saves,2);
+const size=inv=>[...inv.counts.values()].reduce((sum,c)=>sum+c.copies,0);
+assert.equal(size(check()),7);
+ctx.state.logs=JSON.parse(JSON.stringify(ctx.state.logs));
+assert.equal(size(check()),7);
+ctx.state.logs.splice(7,1);
+assert.equal(size(check()),14);
+assert.equal(check().counts.get(id).versions,7);
+assert.equal(saves,2);
+assert.equal((app.match(/\brecordBossKill\(log\);/g)||[]).length,2);
+assert.equal((app.match(/state\.logs\.unshift\(log\)/g)||[]).length,1);
+// Trade across two packs, then undo one kill. Only surviving inputs return.
+const packed=seed=>({drops:[],uniqueBox:{seed,item:id,foil:false,finish:"standard",
+  extraCards:Array.from({length:9},(_,i)=>({seed:i,item:id,foil:false,finish:"standard"}))}});
+ctx.state.logs=[packed(42),packed(43)];
+assert.equal(size(check()),20);
+const [p1,p2]=ctx.state.logs.map(row=>row.uniqueBox.extraCards);
+ctx.save=()=>{writes++};
+assert.ok(tradeCopies([p1[1],p1[2],p2[1],p2[2],p2[3]]));
+assert.equal(size(check()),16);
+ctx.state.logs=JSON.parse(JSON.stringify(ctx.state.logs));
+assert.equal(size(check()),16);
+ctx.state.logs.pop();
+assert.equal(size(check()),10);
+assert.equal(check().spares,9);
+assert.ok(!fs.readFileSync("index.html","utf8").includes("unique-vault-data.js"));
+assert.ok(!app.includes("rank-coins/die.js"));
+for (const part of ["unique-vault-data.js","unique-vault.js","unique-vault.css"]) {
+  const cs = fs.readFileSync("desktop/Program.cs","utf8");
+  assert.ok(cs.includes("www."+part));
+  if (fs.existsSync("desktop/ExileLedger.csproj")) assert.ok(fs.readFileSync("desktop/ExileLedger.csproj","utf8").includes("www."+part));
+}
+console.log("PoE 2 collection passed. "+pool.size+" distinct entries, one currency and ten items per pack, last-card odds, pack rollback, cross-pack trades, stable rolls, live market tiers, weighted duplicates, 95/5 trades, edition protection, rollback, 3 finishes, faction Cosmos and Ember, legacy and retired foils, earned openings only, undo, persistence, game isolation and packaging.");

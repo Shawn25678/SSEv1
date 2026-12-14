@@ -6,13 +6,17 @@ function fn(name) {
   return source.slice(start, source.indexOf('\n}', start) + 2);
 }
 const priceContext=vm.createContext({activeGame:()=>'poe2',prices:{league:'Test',tables:{Currency:[{name:'Exalted Orb',divine:.01}]},fetchedAt:1},NINJA_EXCHANGE:['Currency'],leagueId:()=> 'Test', namesMatch:(a,b)=>a.toLowerCase()===b.toLowerCase(), esc:String,formatWhen:()=> 'now',overlayBarHtml:()=>'<header></header>',dropIconHtml:()=>'',valueHtml:x=>String(x)});
-vm.runInContext(fn('ninjaCurrencyPrice'),priceContext);
+Object.assign(priceContext, {ui:{}, lookupPrice:()=>null, poe1BeastPriceName:()=>'', itemIconHtml:()=>'', currencyNameForUnit:String});
+for (const name of ['ninjaCurrencyPrice','currencyLotWorth','currencyLotText','currencyRateCell','currencyOverlayCanConvert']) {
+  vm.runInContext(fn(name),priceContext);
+}
 vm.runInContext(fn('currencyOverlayHtml'),priceContext);
 assert.equal(priceContext.ninjaCurrencyPrice('Exalted Orb'),.01);
 assert.equal(priceContext.ninjaCurrencyPrice('Missing'),null);
 const html=priceContext.currencyOverlayHtml({name:'Exalted Orb',qty:20});
 assert.match(html,/0.2/); assert.doesNotMatch(html,/data-quote-drop|data-price-lookup|data-open-trade/);
 priceContext.prices.league='Other'; assert.equal(priceContext.ninjaCurrencyPrice('Exalted Orb'),null);
+assert.equal(priceContext.currencyLotWorth(1,null,0.0008).text,'0.0008 divine');
 const economy=vm.createContext({});
 vm.runInContext(fn('dedupeEconItems'),economy);
 const normal={name:'Test unique',baseType:'Plate',divine:1,ninjaId:1,listings:20};
@@ -38,10 +42,16 @@ assert.equal(tooltip.style.left,'8px');assert.equal(tooltip.style.top,'76px');
 console.log('Economy duplicates/variant separation and currency/artwork hover checks passed.');
 
 const hotkeyContext=vm.createContext({activeGame:()=>'poe2',state:{hotkeyLog:'F8',hotkeyNext:'F9',hotkeyPrice:'Ctrl+F7',hotkeyHideout:'F6'}});
-for (const name of ['hotkeys','hotkeyMainKey','lockedPriceHotkey','normalizeHotkey','assignHotkey']) vm.runInContext(fn(name),hotkeyContext);
-assert.equal(hotkeyContext.assignHotkey('hideout','F8'),true);
-assert.equal(hotkeyContext.state.hotkeyHideout,'F8');
-assert.equal(hotkeyContext.state.hotkeyLog,'F6');
+const notices=[];
+hotkeyContext.showToast=message=>notices.push(message);
+vm.runInContext(source.slice(source.indexOf('const GAME_HOTKEY_FIELDS'),source.indexOf('function hotkeys(')), hotkeyContext);
+for (const name of ['hotkeys','hotkeyMainKey','lockedPriceHotkey','normalizeHotkey','validGameHotkey','assignHotkey']) vm.runInContext(fn(name),hotkeyContext);
+assert.equal(hotkeyContext.assignHotkey('hideout','F8'),false);
+assert.match(notices.at(-1),/already assigned/);
+assert.equal(hotkeyContext.state.hotkeyHideout,'F6');
+assert.equal(hotkeyContext.state.hotkeyLog,'F8');
+assert.equal(hotkeyContext.assignHotkey('hideout','F10'),true);
+assert.equal(hotkeyContext.state.hotkeyHideout,'F10');
 assert.equal(hotkeyContext.state.hotkeyPrice,'Ctrl+F7');
 assert.equal(hotkeyContext.assignHotkey('hideout','Ctrl+C'),false);
-console.log('Hideout hotkey rebinding and conflict swap passed.');
+console.log('Hideout hotkey rebinding and conflict rejection passed.');

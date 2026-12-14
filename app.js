@@ -49,19 +49,63 @@ const MAGIC_ITEM_BASES = {
   "weapon.warstaff": ["Runeforged Steelpoint Quarterstaff","Runemastered Warding Quarterstaff","Runeforged Crescent Quarterstaff","Runemastered Gothic Quarterstaff","Runeforged Wrapped Quarterstaff","Runeforged Gothic Quarterstaff","Runemastered Long Quarterstaff","Runeforged Long Quarterstaff","Skullcrusher Quarterstaff","Steelpoint Quarterstaff","Barbarous Quarterstaff","Crackling Quarterstaff","Crescent Quarterstaff","Dreaming Quarterstaff","Graceful Quarterstaff","Guardian Quarterstaff","Reaching Quarterstaff","Sinister Quarterstaff","Striking Quarterstaff","Barrier Quarterstaff","Bolting Quarterstaff","Slicing Quarterstaff","Warding Quarterstaff","Wrapped Quarterstaff","Arcing Quarterstaff","Bladed Quarterstaff","Gothic Quarterstaff","Smooth Quarterstaff","Waxing Quarterstaff","Aegis Quarterstaff","Anima Quarterstaff","Hefty Quarterstaff","Lunar Quarterstaff","Razor Quarterstaff","Long Quarterstaff","Wyrm Quarterstaff"],
 };
 
+// PoE 2 1.0 additions from PoE2DB's sword and dagger catalogs. PoE 1 still
+// uses the original fallback table. Match specific names before Shortsword etc.
+const POE2_NEW_BASES = {
+  "weapon.onesword": [
+    "Sanctuary Sword", "Slaughter Blade", "Kopis", "Gothic Sword",
+    "Mortuary Sword", "Sabre", "Molten Shortsword", "Machete",
+    "Kalguuran Shortsword", "Imperial Sword", "Vampiric Sword", "Temporal Blade",
+  ],
+  "weapon.twosword": [
+    "Bastard Sword", "Vampiric Longsword", "Rippled Longsword", "Ritual Sword",
+    "Arced Blade", "Flourished Longsword", "Saw Blade", "Arming Longsword",
+    "Chieftain Sword", "Claymore", "Twilight Longsword", "Montante",
+    "Dread Longsword", "Greatsword", "Khanda", "Flamberge",
+    "Hungering Longsword", "Lithe Blade", "Balanced Longsword", "Ancestral Sword",
+    "Ornate Longsword", "Holy Longsword", "Tyrant Blade", "Covetous Blade",
+    "Cursed Blade", "Primordial Blade", "Runeforged Bastard Sword", "Runemastered Vampiric Longsword",
+    "Runeforged Arced Blade",
+  ],
+  "weapon.dagger": [
+    "Ethereal Blade", "Phantom Kris", "Charged Dirk", "Hexed Blade",
+    "Honed Dagger", "Crescent Dagger", "Ornate Knife", "Midnight Dirk",
+    "Ritual Dagger", "Plate Piercer", "Spectral Kris", "Storm Dagger",
+    "Winged Dagger",
+  ],
+};
+const POE2_MAGIC_BASES = { ...MAGIC_ITEM_BASES };
+for (const [category, names] of Object.entries(POE2_NEW_BASES)) {
+  POE2_MAGIC_BASES[category] = names.concat(MAGIC_ITEM_BASES[category]).sort((a, b) => b.length - a.length);
+}
+
 const FILTERS = [
   ["all", "All"],
   ["pinnacle", "Pinnacle"],
   ["citadel", "Citadels"],
 ];
 
-/** Cumulative tracked boss kills → rank. Elemental ranks for now. */
+/** Cumulative tracked boss kills. PoE 1 retains its elemental milestones. */
 const BOSS_RANKS = [
   { id: "crystalline", name: "Dormant", kills: 0 },
   { id: "prismatic", name: "Awakened", kills: 20 },
   { id: "refracted", name: "Ascendant", kills: 50 },
   { id: "lucent", name: "Exalted", kills: 100 },
   { id: "spirecrystal", name: "Sovereign", kills: 200 },
+];
+
+const POE2_BOSS_RANKS = [
+  { id: "transmutation", name: "Orb of Transmutation", kills: 0 },
+  { id: "augmentation", name: "Orb of Augmentation", kills: 5 },
+  { id: "alchemy", name: "Orb of Alchemy", kills: 10 },
+  { id: "regal", name: "Regal Orb", kills: 20 },
+  { id: "exalted", name: "Exalted Orb", kills: 35 },
+  { id: "vaal", name: "Vaal Orb", kills: 50 },
+  { id: "chaos", name: "Chaos Orb", kills: 75 },
+  { id: "chance", name: "Orb of Chance", kills: 100 },
+  { id: "annulment", name: "Orb of Annulment", kills: 130 },
+  { id: "divine", name: "Divine Orb", kills: 165 },
+  { id: "mirror", name: "Mirror of Kalandra", kills: 200 },
 ];
 
 const ui = {
@@ -84,7 +128,7 @@ const ui = {
   bossId: "",
   poe1SyncSettingsOpen: false,
 };
-const COMPANION_VIEWS = new Set(["dash", "econ", "wealth", "settings"]);
+const COMPANION_VIEWS = new Set(["dash", "econ", "wealth", "cards", "settings"]);
 
 let liveKill = { logId: null, bossId: null };
 const dropUndo = [];
@@ -96,25 +140,29 @@ let toastTimer = 0;
 const ninjaWait = new Map();
 const tradeRate = { readyAt: 0, waitMs: 0, hits: 0, max: 1, window: 5, limited: false };
 let rateBarTimer = 0;
-const prices = {
-  status: "idle",
-  error: "",
-  league: "",
-  fetchedAt: 0,
-  primary: "divine",
-  exaltedPerDivine: 0,
-  chaosPerDivine: 0,
-  byName: new Map(),
-  tables: {},
-  history: {},
-  nextAt: 0,
-  cached: false,
-  looking: new Set(),
-  checkedEmpty: new Set(),
-  filling: false,
-  gapDone: 0,
-  gapTotal: 0,
-};
+function emptyPoe2Prices(league = "") {
+  return {
+    status: "idle",
+    error: "",
+    league,
+    retryAt: 0,
+    fetchedAt: 0,
+    primary: "divine",
+    exaltedPerDivine: 0,
+    chaosPerDivine: 0,
+    byName: new Map(),
+    tables: {},
+    history: {},
+    nextAt: 0,
+    cached: false,
+    looking: new Set(),
+    checkedEmpty: new Set(),
+    filling: false,
+    gapDone: 0,
+    gapTotal: 0,
+  };
+}
+let prices = emptyPoe2Prices();
 const poe1EconRowsCache = new Map();
 const poe2EconRowsCache = new Map();
 const poe1Prices = {
@@ -302,6 +350,33 @@ const POE1_LABELS = {
 let poe2LeagueList = [];
 let poe1LeagueList = [];
 const UNIQUE_BY_BASE = {
+  "sanctuary sword": ["Greentusk"],
+  "sickle sword": ["Elysium"],
+  "commander sword": ["Benevolence"],
+  "bastard sword": ["Shiversting"],
+  "vampiric longsword": ["Agnar"],
+  "arced blade": ["Edge of Confluence", "Hiltless"],
+  "twilight longsword": ["Oro's Sacrifice"],
+  "crone knife": ["Seske's Spoon"],
+  "bloodletting dagger": ["Viper's Pledge"],
+  "winged dagger": ["Belmund's Bane"],
+  "hardwood targe": ["Arvil's Wheel"],
+  "crescent targe": ["Feathered Fortress"],
+  "venerable defender": ["Eyes of the Runefather"],
+  "blazon crest shield": ["Alkem Eira"],
+  "sigil crest shield": ["Oaksworn"],
+  "emblem crest shield": ["Saffell's Frame"],
+  "jingling crest shield": ["Crest of Ardura"],
+  "intricate crest shield": ["Prism Guardian"],
+  "leather buckler": ["Dunkelhalt"],
+  "wooden buckler": ["Nocturne"],
+  "plated buckler": ["Rondel de Ezo"],
+  "iron buckler": ["Bloodbarrier"],
+  "ridged buckler": ["Kaltenhalt"],
+  "spiked buckler": ["Silverthorne"],
+  "laminate buckler": ["Stalwart Ode"],
+  "ornate buckler": ["Calgyra's Arc"],
+  "array buckler": ["Sunsplinter"],
   "amber amulet": ["Carnage Heart", "Revered Resin", "Xoph's Blood"],
   "amethyst ring": ["Blackflame", "Ming's Heart", "Original Sin", "Veilpiercer"],
   "azure amulet": ["The Everlasting Gaze", "Ungil's Harmony"],
@@ -718,6 +793,26 @@ function ensureAffixLadders() {
   return affixLoading;
 }
 
+// Optional offline index created by tools/import-poe2-data.cjs. Only visible
+// item icons are decoded. The desktop app never scans the game or export.
+let poe2Items = null, poe2ItemsWait = null;
+function ensurePoe2Items() {
+  if (activeGame() !== "poe2" || !window.sseStartup?.hasPoe2Items || !window.chrome?.webview) return;
+  if (!poe2ItemsWait) {
+    poe2ItemsWait = webviewJson({ type: "poe2-items" }, 5000, "Local item index unavailable").then(data => {
+      if (data?.version !== 1 || !data.icons || !Array.isArray(data.fixed) || !Array.isArray(data.aliases)) return;
+      poe2Items = { icons: data.icons, fixed: new Set(data.fixed), aliases: data.aliases, classes: data.classes, lore: data.lore || {} };
+    }).catch(() => { /* The bundled catalogue still works without the optional index. */ });
+  }
+  return poe2ItemsWait;
+}
+
+function poe2ItemArt(name, variant = "") {
+  if (!poe2Items || activeGame() !== "poe2") return "";
+  const key = (variant && poe2Items.icons["@" + variant]) || poe2Items.icons[priceKey(name)];
+  return typeof key === "string" && /^[a-f0-9]{24}$/.test(key) ? "../poe2-items/" + key + ".webp" : "";
+}
+
 function ensureIcons() {
   if (typeof ITEM_ICONS !== "undefined") return Promise.resolve();
   if (iconsLoading) return iconsLoading;
@@ -813,13 +908,14 @@ function totalBossKills() {
 }
 
 function bossRankProgress(kills = totalBossKills()) {
+  const ranks = activeGame() === "poe2" ? POE2_BOSS_RANKS : BOSS_RANKS;
   let idx = 0;
-  for (let i = 0; i < BOSS_RANKS.length; i++) {
-    if (kills >= BOSS_RANKS[i].kills) idx = i;
+  for (let i = 0; i < ranks.length; i++) {
+    if (kills >= ranks[i].kills) idx = i;
     else break;
   }
-  const current = BOSS_RANKS[idx];
-  const next = BOSS_RANKS[idx + 1] || null;
+  const current = ranks[idx];
+  const next = ranks[idx + 1] || null;
   const floor = current.kills;
   const ceil = next ? next.kills : floor;
   const span = Math.max(1, ceil - floor);
@@ -855,9 +951,8 @@ function rankIconHtml(rankId, className = "rank-icon", alt = "", tier = null) {
 
 let rankLiveRaf = 0;
 let rankLiveAlive = false;
-let rankFrameTimer = 0;
-let stopPoe2Portrait = null;
 let companionVisible = !window.chrome?.webview;
+let stopPoe2Coin = null;
 
 /** Auto FX budget for lower-end PCs (rank canvas is the heavy path). */
 function fxQuality() {
@@ -871,26 +966,14 @@ function fxQuality() {
   return "high";
 }
 
-function destroyRankLive() {
-  stopPoe2Portrait?.();
-  stopPoe2Portrait = null;
+function destroyRankFx() {
+  stopPoe2Coin?.();
+  stopPoe2Coin = null;
   rankLiveAlive = false;
   if (rankLiveRaf) {
     cancelAnimationFrame(rankLiveRaf);
     rankLiveRaf = 0;
   }
-}
-
-function destroyRankFrameAnim() {
-  if (rankFrameTimer) {
-    clearInterval(rankFrameTimer);
-    rankFrameTimer = 0;
-  }
-}
-
-function destroyRankFx() {
-  destroyRankLive();
-  destroyRankFrameAnim();
 }
 
 function mountRankLiveIce(stage, canvas, baseImg, power = 1, rankId = "") {
@@ -1765,43 +1848,47 @@ function mountRankLiveIce(stage, canvas, baseImg, power = 1, rankId = "") {
   rankLiveRaf = requestAnimationFrame(tick);
 }
 
-// The PoE 2 portrait is independent of PoE 1's ice artwork, even during loading.
-const portraitScripts = new Map();
-function loadPortraitScript(src) {
-  if (!portraitScripts.has(src)) {
+// Share in-flight loads of local PoE 2 scripts, including on file://.
+const poe2Scripts = new Map();
+function loadPoe2Script(src) {
+  if (!poe2Scripts.has(src)) {
     const ready = new Promise((resolve, reject) => {
       const script = document.createElement("script");
       script.onload = resolve;
-      script.onerror = reject;
+      script.onerror = () => { script.remove(); reject(new Error(src)); };
       script.src = src;
       document.head.appendChild(script);
     });
-    portraitScripts.set(src, ready);
-    ready.catch(() => portraitScripts.delete(src));
+    poe2Scripts.set(src, ready);
+    ready.catch(() => poe2Scripts.delete(src));
   }
-  return portraitScripts.get(src);
+  return poe2Scripts.get(src);
 }
 
-function mountPoe2Portrait(stage, canvas) {
+function mountPoe2Coin(stage, canvas) {
   let disposed = false, stop;
-  stopPoe2Portrait = () => { disposed = true; stop?.(); };
-  const still = stage.querySelector(".rank-still");
-  const tier = Number(stage.dataset.tier);
-  const portraits = loadPortraitScript("rank-portraits.js").then(() => {
+  stopPoe2Coin = () => { disposed = true; stop?.(); };
+  const id = stage.dataset.rank;
+  const art = loadPoe2Script(`rank-coins/${id}.js`).then(() => {
     if (disposed || !stage.isConnected) return;
-    still.src = window.SSERankPortraits.flesh[tier];
+    const coin = window.SSERankArt[id];
+    const still = stage.querySelector(".rank-still");
+    still.src = coin.still;
     still.hidden = false;
+    stage.closest(".rank-coin").style.setProperty("--coin-light", "#" + coin.gleam);
+    return coin;
   });
-  Promise.all([portraits, loadPortraitScript("rank-awaken.js")]).then(() => {
-    if (!disposed && stage.isConnected) stop = window.SSERankAwaken.mount(stage, canvas, fxQuality());
-  }).catch(error => {
-    if (disposed || !stage.isConnected) return;
-    console.warn("Rank animation unavailable", error);
-    stage.removeAttribute("role");
-    stage.removeAttribute("tabindex");
-    stage.removeAttribute("title");
-    stage.removeAttribute("aria-label");
-  });
+  Promise.all([art, loadPoe2Script("rank-coins/renderer.js")])
+    .then(([coin]) => {
+      if (!disposed && stage.isConnected && coin) {
+        stop = window.SSERankCoins.mount(stage, canvas, coin, fxQuality(), async () => {
+          await loadPoe2Script(`rank-coins/${id}-relief.js`);
+          return coin.maps;
+        });
+      }
+    }).catch(error => {
+      if (!disposed && stage.isConnected) console.warn("Rank animation unavailable", error);
+    });
 }
 
 function mountRankFx() {
@@ -1810,8 +1897,8 @@ function mountRankFx() {
   const canvas = stage?.querySelector("canvas.rank-live");
   const img = stage?.querySelector("img.rank-icon");
   if (!stage || !canvas) return;
-  if (stage.dataset.awaken) {
-    mountPoe2Portrait(stage, canvas);
+  if (stage.dataset.element === "coin") {
+    mountPoe2Coin(stage, canvas);
     return;
   }
   if (!img) return;
@@ -1846,27 +1933,27 @@ function rankBadgeHtml() {
   const nextLabel = p.next
     ? `${p.kills} / ${p.next.kills} kills`
     : `${p.kills} kills`;
-  const portrait = activeGame() === "poe2";
-  const elemental = portrait ? null : RANK_ELEMENTAL[p.current.id];
-  const art = portrait ? "" : elemental ? elemental.art : "art/rank-" + encodeURIComponent(p.current.id) + ".png";
+  const coin = activeGame() === "poe2";
+  const elemental = coin ? null : RANK_ELEMENTAL[p.current.id];
+  const art = coin ? "" : elemental ? elemental.art : "art/rank-" + encodeURIComponent(p.current.id) + ".png";
   const elAttr = elemental ? ` data-element="${esc(elemental.element)}"` : "";
-  const attrs = portrait
-    ? ' data-awaken="flesh" data-element="flesh" role="button" tabindex="0" title="Replay The Flesh Below effect" aria-label="Replay The Flesh Below effect"'
+  const attrs = coin
+    ? ` data-element="coin" role="button" tabindex="0" aria-label="Flip ${esc(p.current.name)}" title="Hover to shine · Drag to inspect · Click to flip"`
     : `${elAttr} style="--rank-art:url('${esc(art)}')"`;
-  const artHtml = portrait
-    ? '<img class="rank-still" alt="" width="188" height="188" hidden />'
+  const artHtml = coin
+    ? '<img class="rank-still" alt="" width="160" height="160" draggable="false" hidden />'
     : `<span class="rank-haze" aria-hidden="true"></span>
         <span class="rank-rays" aria-hidden="true"></span>
         <span class="rank-sparks" aria-hidden="true"></span>
         ${rankIconHtml(p.current.id, "rank-icon", p.current.name, p.idx)}`;
-  return `<article class="stat rank-stat${portrait ? " rank-flesh" : ""}">
+  return `<article class="stat rank-stat${coin ? " rank-coin" : ""}">
       <div class="rank-icon-stage" data-rank="${esc(p.current.id)}" data-tier="${p.idx}"${attrs}>
         ${artHtml}
         <div class="rank-fx" aria-hidden="true">
           <canvas class="rank-live" width="200" height="168"></canvas>
         </div>
       </div>
-      <div class="rank-title" data-rank="${esc(p.current.id)}" data-element="${esc(portrait ? "flesh" : elemental ? elemental.element : "")}">
+      <div class="rank-title" data-rank="${esc(p.current.id)}" data-element="${esc(coin ? "coin" : elemental ? elemental.element : "")}">
         <span>${esc(p.current.name)}</span>
       </div>
       <div class="rank-copy">
@@ -2053,6 +2140,122 @@ function rarityLabel(rarity) {
   return (rarity || "common").replace("-", " ");
 }
 
+// Only a newly recorded kill can earn a boss pack. Its saved seed is separate
+// from game drops, so editing loot or reloading a backup never rolls again.
+const UNIQUE_BOX_CHANCE = 0.2;
+function recordBossKill(log) {
+  if (activeGame() === "poe2" && Math.random() < UNIQUE_BOX_CHANCE) {
+    log.uniqueBox = { seed: Math.floor(Math.random() * 4294967296) };
+  }
+  state.logs.unshift(log);
+}
+
+// Track elapsed runtime, never a wall-clock timestamp from a previous session.
+// The desktop WebView starts with SSE and stays loaded when parked in the tray.
+const CARD_INTERVAL = 10 * 60 * 1000;
+const CARD_PACK_CHANCE = .10;
+const CARD_SLEEVES = [
+  { id:"clear", name:"Clear", minutes:0 },
+  { id:"verdigris", name:"Verdigris", minutes:30 },
+  { id:"amethyst", name:"Amethyst", minutes:120 },
+  { id:"cinder", name:"Cinder", minutes:360 },
+  { id:"glacier", name:"Glacier", minutes:720 },
+  { id:"sun", name:"Sunforged", minutes:1440 },
+  { id:"prism", name:"Prismatic", minutes:3000 }
+];
+function cardRuntime() {
+  const ms = state.poe2Cards?.elapsed;
+  return Number.isSafeInteger(ms) && ms > 0 ? ms : 0;
+}
+function timedCardPacks() {
+  return Array.isArray(state.poe2Cards?.packs) ? state.poe2Cards.packs : [];
+}
+function collectionReceipts() {
+  const packs = timedCardPacks();
+  return packs.length ? state.logs.concat(packs) : state.logs;
+}
+function paintPackCount() {
+  const badge = document.querySelector("[data-pack-count]");
+  if (!badge || activeGame() !== "poe2") return;
+  let n = 0;
+  for (const row of collectionReceipts()) {
+    const b = row?.uniqueBox;
+    if (Number.isInteger(b?.seed) && b.seed >= 0 && b.seed < 4294967296 && !b.item) n++;
+  }
+  badge.hidden = !n;
+  badge.textContent = n;
+  badge.setAttribute("aria-label", n + (n === 1 ? " sealed pack" : " sealed packs"));
+}
+function advanceCardTime(delta) {
+  if (activeGame() !== "poe2" || !Number.isSafeInteger(delta) || delta <= 0) return;
+  const before = cardRuntime(), elapsed = before + delta;
+  if (!Number.isSafeInteger(elapsed)) return;
+  const first = Math.floor(before / CARD_INTERVAL), last = Math.floor(elapsed / CARD_INTERVAL);
+  const packs = timedCardPacks();
+  const wins = [];
+  for (let i = first + 1; i <= last; i++) {
+    if (Math.random() < CARD_PACK_CHANCE) {
+      wins.unshift({at:Date.now() - (elapsed - i * CARD_INTERVAL), uniqueBox:{seed:crypto.getRandomValues(new Uint32Array(1))[0]}});
+    }
+  }
+  const unlocks = CARD_SLEEVES.filter(s => s.minutes * 60000 > before && s.minutes * 60000 <= elapsed);
+  // Save the earned packs and time in the same record. A pack is never a kill.
+  state.poe2Cards = {...state.poe2Cards, elapsed, packs:wins.length ? wins.concat(packs) : packs};
+  return {rolls:last-first, won:wins.length, unlocks};
+}
+
+let cardOwner, cardMark, cardDirty = 0, cardSaveWarning = false;
+function syncCardClock(flush = false) {
+  const now = Math.floor(performance.now());
+  if (cardOwner !== state || activeGame() !== "poe2") {
+    // Starting up, switching games or restoring a backup resets the timer origin.
+    cardOwner = state;
+    cardMark = now;
+    cardDirty = 0;
+    cardSaveWarning = false;
+    return;
+  }
+  const delta = now - cardMark;
+  cardMark = now;
+  const result = advanceCardTime(delta);
+  if (result) cardDirty += delta;
+  if (cardDirty && (flush || result?.rolls || cardDirty >= 30000)) {
+    // A failed write leaves the original roll in memory for the next save.
+    try {
+      save();
+      cardSaveWarning = false;
+    } catch {
+      if (!cardSaveWarning) showToast("Couldn’t save card progress. SSE will retry.");
+      cardSaveWarning = true;
+    }
+    cardDirty = 0;
+  }
+  if (result?.won) paintPackCount();
+  if (result?.won || result?.unlocks.length) {
+    const notices = result.unlocks.map(s => s.name + " sleeve unlocked");
+    if (result.won) notices.unshift(result.won === 1 ? "Card pack earned" : result.won + " packs earned");
+    if (!cardSaveWarning) showToast(notices.join(" · ") + " · Cards");
+  }
+  if (ui.view === "cards") {
+    if (result?.won) globalThis.SSEVault?.refresh();
+    globalThis.SSEVault?.updateTime(result);
+  }
+}
+
+async function openUniqueVault(main) {
+  if (activeGame() !== "poe2" || ui.view !== "cards" || main.querySelector("#unique-vault, [data-cards-loading]")) return;
+  main.innerHTML = '<p class="muted" role="status" data-cards-loading>Opening collection…</p>';
+  try {
+    await Promise.all([ensurePoe2Items(), loadPoe2Script("unique-vault.js"), loadPoe2Script("unique-vault-data.js")]);
+    if (activeGame() === "poe2" && ui.view === "cards") await window.SSEVault.open();
+  } catch (error) {
+    console.warn("Unique collection unavailable", error);
+    if (ui.view !== "cards" || activeGame() !== "poe2") return;
+    main.innerHTML = '<p role="alert">Couldn’t open the collection. Your cards are safe.</p><button type="button" class="btn">Try again</button>';
+    main.querySelector("button").onclick = () => openUniqueVault(main);
+  }
+}
+
 function addKill(bossId, extras = {}) {
   const log = {
     id: uid(),
@@ -2060,18 +2263,30 @@ function addKill(bossId, extras = {}) {
     at: Date.now(),
     drops: extras.drops || [],
   };
-  state.logs.unshift(log);
+  recordBossKill(log);
   state.farmBossId = bossId;
   save();
   render();
+  if (log.uniqueBox) showToast("Card pack earned · Open it in Cards.");
   return log;
+}
+
+function collectionTradeWarning(box) {
+  const cards=[box,box?.bonus,...(Array.isArray(box?.extraCards) ? box.extraCards : [])];
+  const linked=cards.some(card=>card?.trade);
+  const sold=cards.some(card=>card?.sale);
+  let warning=linked ? " Linked card trades will unwind. SSE will return the remaining inputs." : "";
+  if (linked || sold) warning+=" Related sales will be reversed. Cover any currency shortfall before buying packs.";
+  return warning;
 }
 
 function removeLastKill(bossId) {
   const index = state.logs.findIndex((log) => log.bossId === bossId);
   if (index === -1) return;
   const log = state.logs[index];
-  if (log.drops?.length && !confirm("Remove the latest kill? It has loot attached.")) return;
+  if (activeGame() === "poe2" && log.uniqueBox) {
+    if (!confirm("Remove this kill, its loot and its collection reward?" + collectionTradeWarning(log.uniqueBox))) return;
+  } else if (log.drops?.length && !confirm("Remove the latest kill? It has loot attached.")) return;
   if (liveKill.logId === log.id) clearLiveKill();
   state.logs.splice(index, 1);
   save();
@@ -2169,6 +2384,7 @@ function stripItemQualityPrefix(text) {
 
 function tradeCategory(className) {
   const t = String(className || "").trim();
+  if (/^targes?$/i.test(t) && activeGame() === "poe2") return "armour.shield";
   if (!t || /^(currency|stackable currency|socketable|omen|divination cards?)$/i.test(t)) return "";
   const rows = [
     [/body\s*armours?/i, "armour.chest"],
@@ -2343,7 +2559,8 @@ function magicItemBase(name, className) {
     const hit = bases.find((base) => title.includes(" " + base.toLowerCase() + " "));
     if (hit) return hit;
   }
-  const bases = MAGIC_ITEM_BASES[tradeCategory(className)] || [];
+  const catalog = activeGame() === "poe2" ? POE2_MAGIC_BASES : MAGIC_ITEM_BASES;
+  const bases = catalog[tradeCategory(className)] || [];
   return bases.find((base) => title.includes(" " + base.toLowerCase() + " ")) || "";
 }
 
@@ -2695,8 +2912,32 @@ function findTradeStat(index, text, kind, extra) {
   const poe1 = activeGame() === "poe1";
   const preferLocal = extra?.preferLocal === true;
   const statOnly = extra?.statOnly || (extra?.implicitOnly === true ? "implicit" : "");
+  // Multiple skill IDs can have the very same name. Never guess a skill
+  // from a partial match or from the order of the catalogue.
+  if (!poe1 && kind === "skill") {
+    const rows = index.get(foldTradeMatcher(text)) || [];
+    const skills = rows.filter(row => row.type === "skill");
+    if (skills.length) return skills.every(row => row.id === skills[0].id) ? skills[0] : null;
+    return pickTradeStat(rows, kind, statOnly);
+  }
+  // For example, more Spell Damage on a wand, staff and focus has
+  // the same displayed line but three different trade IDs.
+  if (!poe1 && !statOnly && poe2Items?.classes && ["explicit","crafted","fractured","desecrated"].includes(kind)) {
+    const rows = index.get(foldTradeMatcher(text))?.filter(row => row.type === kind);
+    if (rows?.length > 1 && rows.some(row => row.id !== rows[0].id)) {
+      const categories = row => poe2Items.classes[row.id.split(".stat_")[1]];
+      if (rows.some(row => Array.isArray(categories(row)))) {
+        const category = tradeCategory(extra?.className);
+        const hits = rows.filter(row => Array.isArray(categories(row)) && categories(row).some(name =>
+          name === extra?.className || (category && tradeCategory(name) === category)));
+        return hits.length && hits.every(row => row.id === hits[0].id) ? hits[0] : null;
+      }
+    }
+  }
+  const tagged = !poe1 && (kind === "desecrated" || kind === "crafted");
   const numbers = poe1 ? tradeNumberTokens(text).map(Number) : [];
   const pick = (list) => {
+    if (tagged) return list?.find(row => row.type === kind) || null;
     if (!poe1 || !list?.length) return pickTradeStat(list, kind, statOnly);
     const scored = [];
     for (const row of list) {
@@ -2720,6 +2961,7 @@ function findTradeStat(index, text, kind, extra) {
     const hit = pick(index.get(key));
     if (hit) return hit;
   }
+  if (tagged) return null;
   const needle = distinctiveTradePhrase(keys[0]);
   let best = null;
   let bestLen = 0;
@@ -2843,7 +3085,7 @@ function buildTradeStatIndex(data, game = activeGame()) {
   const map = new Map();
   for (const group of data?.result || []) {
     const kind = group?.id || "";
-    if (kind === "pseudo" || kind === "skill") continue;
+    if (kind === "pseudo" || (kind === "skill" && game !== "poe2")) continue;
     for (const entry of group.entries || []) {
       const id = entry?.id || "";
       const text = entry?.text || "";
@@ -2852,6 +3094,22 @@ function buildTradeStatIndex(data, game = activeGame()) {
       if (!id || !key) continue;
       const list = map.get(key) || [];
       list.push({ id, type: entry.type || kind, text });
+      map.set(key, list);
+    }
+  }
+  if (game === "poe2" && poe2Items) {
+    // Accept exported wording only while the current catalogue still has
+    // the same ID and text. Never override a direct match of that type.
+    for (const alias of poe2Items.aliases) {
+      if (!Array.isArray(alias)) continue;
+      const [text, id, original, amount] = alias;
+      if (typeof text !== "string" || typeof original !== "string") continue;
+      const row = map.get(foldTradeMatcher(original, game))?.find(e => e.id === id && e.text === original);
+      if (!row) continue;
+      const key = foldTradeMatcher(text, game);
+      const list = map.get(key) || [];
+      if (!key || list.some(e => e.type === row.type)) continue;
+      list.push({ ...row, aliasAmount: amount === 1 ? 1 : null });
       map.set(key, list);
     }
   }
@@ -2865,15 +3123,14 @@ async function ensureTradeStats() {
     tradeStatWait[game] = (async () => {
       try {
         const data = await webviewJson({ type: "trade-stats", game }, 25000, "trade stats timed out");
+        if (game === "poe2") await ensurePoe2Items();
         const index = buildTradeStatIndex(data, game);
-        if (game !== "poe1" || index.size) tradeStatIndexes[game] = index;
+        if (index.size) tradeStatIndexes[game] = index;
         return index;
       } catch {
-        const index = new Map();
-        if (game !== "poe1") tradeStatIndexes[game] = index;
-        return index;
+        return new Map();
       }
-    })().finally(() => { if (game === "poe1") delete tradeStatWait[game]; });
+    })().finally(() => { delete tradeStatWait[game]; });
   }
   return tradeStatWait[game];
 }
@@ -3010,6 +3267,10 @@ function itemPoolTags(drop) {
   if (/bucklers?/.test(cls)) {
     add("buckler");
     add("shield");
+  } else if (/^targes?$/.test(cls) && activeGame() === "poe2") {
+    add("shield");
+    add("str_dex_armour");
+    add("str_dex_shield");
   } else if (/shields?/.test(cls)) add("shield");
   if (/\bfoci\b|\bfocus\b/.test(cls)) add("focus");
   if (/quivers?/.test(cls)) add("quiver");
@@ -3592,17 +3853,16 @@ function mapRollsToTradeFilters(rolls, index, exact = false, extra = {}) {
     const mapRule = isPoe1MapRuleLine(text, extra.className);
     const context = poe1 || mapRule || viscera ? { ...roll, className: extra.className, viscera } : roll;
     if (!isTradeableRoll(text, kind, context)) continue;
-    const tradeKind = viscera
-      ? "implicit"
-      : activeGame() === "poe1" && roll?.crafted
-        ? "crafted"
-        : roll?.fractured && extra.fractured !== false
-          ? "fractured"
-          : kind;
+    let tradeKind = kind;
+    if (viscera) tradeKind = "implicit";
+    else if (poe1 && roll?.crafted) tradeKind = "crafted";
+    else if (roll?.fractured && extra.fractured !== false) tradeKind = "fractured";
+    else if (!poe1 && roll?.desecrated) tradeKind = "desecrated";
+    else if (!poe1 && roll?.crafted) tradeKind = "crafted";
     const preferLocal = localModApplies(foldTradeMatcher(text), extra);
     const jewelImplicit = activeGame() === "poe1" && kind === "corrupt" && /\bjewels?\b/i.test(extra.className || "");
     const eldritchImplicit = poe1 && kind === "implicit" && !!roll?.eldritch;
-    let hit = findTradeStat(index, text, tradeKind, { preferLocal, statOnly: viscera || jewelImplicit || eldritchImplicit ? "implicit" : "" });
+    let hit = findTradeStat(index, text, tradeKind, { preferLocal, className: extra.className, statOnly: viscera || jewelImplicit || eldritchImplicit ? "implicit" : "" });
     if (viscera && !String(hit?.id || "").startsWith("implicit.")) {
       hit = findTradeStat(index, text, "explicit", { preferLocal, statOnly: "explicit" });
     }
@@ -3626,7 +3886,7 @@ function mapRollsToTradeFilters(rolls, index, exact = false, extra = {}) {
       grouped.set(hit.id, row);
       continue;
     }
-    const variable = tradeStatVariable(raw, hit.text);
+    const variable = hit.aliasAmount ?? tradeStatVariable(raw, hit.text);
     let amount = variable != null
       ? (inverted && variable > 0 ? -variable : variable)
       : Number.isFinite(roll?.wantMin)
@@ -3783,6 +4043,7 @@ if (window.chrome?.webview) {
     }
     if (msg?.type === "companion-visibility") {
       companionVisible = !!msg.visible;
+      scheduleBossUnids();
       if (activeGame() === "poe2") renderStats(companionVisible && (ui.view === "dash" || ui.view === "log"));
       return;
     }
@@ -3799,7 +4060,10 @@ if (window.chrome?.webview) {
     }
     if (msg?.type === "active-game" && (msg.game === "poe1" || msg.game === "poe2") && state.activeGame !== msg.game) {
       rememberEconPlace();
+      syncCardClock(true);
       state.activeGame = msg.game;
+      syncCardClock();
+      paintRateBar();
       restoreEconPlace();
       ui.view = lastCompanionView();
       syncHotkeys();
@@ -4322,6 +4586,8 @@ function listedNinjaIcon(name) {
 function lookupIcon(name) {
   if (!name) return "";
   const poe1 = activeGame() === "poe1";
+  const localArt = !poe1 && poe2ItemArt(name);
+  if (localArt) return localArt;
   if (poe1 && priceKey(name) === "divine orb") {
     return "https://web.poecdn.com/gen/image/WzI1LDE0LHsiZiI6IjJESXRlbXMvQ3VycmVuY3kvQ3VycmVuY3lNb2RWYWx1ZXMiLCJzY2FsZSI6MX1d/ec48896769/CurrencyModValues.png";
   }
@@ -4605,6 +4871,16 @@ function changeHtml(change) {
   return `<span class="chg ${cls}">${change > 0 ? "+" : ""}${n}%</span>`;
 }
 
+// Explicit fallback values are denominated in their own currency.
+function poe2LinePrice(line, primary) {
+  for (const [value, unit] of [[line?.primaryValue, primary], [line?.divineValue, "divine"],
+    [line?.exaltedValue, "exalted"], [line?.chaosValue, "chaos"]]) {
+    const amount = Number(value);
+    if (Number.isFinite(amount) && amount > 0) return { amount, unit, divine: toDivine(amount, unit) };
+  }
+  return { amount: NaN, unit: primary, divine: NaN };
+}
+
 function ingestExchange(data, type) {
   if (!data) return;
   const rates = data.core?.rates || {};
@@ -4621,13 +4897,12 @@ function ingestExchange(data, type) {
     if (item.detailsId && item.name) names.set(String(item.detailsId), meta);
     if (item?.name) rememberIcon(item.name, item.image || item.icon);
   }
-  const unit = data.core?.primary || "divine";
   const rows = [];
   for (const line of data.lines || []) {
+    if (!line) continue;
     const meta = names.get(String(line.id)) || names.get(String(line.detailsId || ""));
     const name = meta?.name || line.name || line.currencyTypeName || "";
-    const amount = Number(line.primaryValue ?? line.divineValue ?? line.exaltedValue ?? line.chaosValue);
-    const divine = toDivine(amount, unit);
+    const { amount, unit, divine } = poe2LinePrice(line, data.core?.primary || "divine");
     const icon = ninjaIcon(line.icon || line.image) || meta?.icon || "";
     rememberPrice(name, divine, line.listingCount, icon, amount, unit);
     if (name) {
@@ -4637,6 +4912,7 @@ function ingestExchange(data, type) {
         amount,
         unit,
         listings: line.listingCount || 0,
+        marketAt: Date.now(),
         icon,
         baseType: "",
         spark: sparkFromLine(line),
@@ -4705,14 +4981,15 @@ function shouldSkipRuneforgedPriceRow(row, siblingRows) {
 }
 
 function ingestItems(data, type) {
-  const unit = data?.core?.primary || "exalted";
   const rows = [];
+  // Merged league tables can retain an old listing after other items refresh.
+  const marketAt = Date.now();
   const lines = data?.lines || [];
   const skipRuneforged = runeforgedPriceSkipSet(lines);
   const replacedNames = new Set();
   for (const line of lines) {
-    const amount = Number(line.primaryValue ?? line.divineValue ?? line.exaltedValue ?? line.chaosValue);
-    const divine = toDivine(amount, unit);
+    if (!line?.name) continue;
+    const { amount, unit, divine } = poe2LinePrice(line, data?.core?.primary || "exalted");
     if (!skipRuneforged.has(line)) {
       // First plain line for a name replaces so old Runemastered blends (maxDivine) are cleared.
       const replace = !replacedNames.has(line.name);
@@ -4727,9 +5004,11 @@ function ingestItems(data, type) {
         amount,
         unit,
         listings: line.listingCount || 0,
+        marketAt,
         lowConfidence: Number.isFinite(Number(line.listingCount)) && Number(line.listingCount) < 5,
         icon: ninjaIcon(line.icon || line.image),
         baseType: line.baseType || "",
+        variant: line.variant || "",
         corrupted: !!line.corrupted,
         spark: sparkFromLine(line),
         ninjaId: line.id,
@@ -5135,14 +5414,14 @@ function leagueId() {
     const fromSelect = select.value?.trim();
     if (fromSelect) return fromSelect;
   }
-  return "Forbidden Rites";
+  return "Conquerors of Wraeclast";
 }
 
 function leagueName() {
   const select = document.getElementById("league-input");
   const text = String(select?.selectedOptions?.[0]?.textContent || "").trim();
   if (text) return text;
-  return leagueId() || "Forbidden Rites";
+  return leagueId();
 }
 
 function econPrices() {
@@ -5216,7 +5495,8 @@ function syncLeagueChooser() {
         .map((league) => `<option value="${esc(league.id)}">${esc(league.name || league.id)}</option>`)
         .join("");
     }
-  } else if (String(select.dataset.leagueSig || "").startsWith("1:")) {
+  } else if (String(select.dataset.leagueSig || "").startsWith("1:") ||
+      ![...select.options].some((opt) => opt.value === current)) {
     const id = leagueId();
     select.dataset.leagueSig = "2:" + id;
     select.innerHTML = `<option value="${esc(id)}">${esc(id)}</option>`;
@@ -5310,13 +5590,6 @@ const PRICE_CACHE_KEY = "poe2-exile-ledger-prices-v1";
 const BOSS_PRICE_CACHE_KEY = "poe2-exile-ledger-boss-prices-v1";
 let catalogDiskStore = { version: 3, leagues: {} };
 
-function clonePriceMap(map) {
-  const next = new Map();
-  if (!map) return next;
-  for (const [key, hit] of map.entries()) next.set(key, { ...hit });
-  return next;
-}
-
 function uniquePricedHits(map = prices.byName) {
   const rows = [];
   const seen = new Set();
@@ -5357,7 +5630,8 @@ function mergeSpark(a, b) {
 
 function mergeTableRows(oldRows, newRows) {
   const map = new Map();
-  const keyOf = (row) => `${row?.type || ""}::${row?.ninjaId ?? ""}::${priceKey(row?.name || "")}`;
+  const keyOf = row => JSON.stringify([row.type || "", row.ninjaId ?? "", priceKey(row.name),
+    row.baseType || "", !!row.corrupted, row.variant || ""]);
   for (const row of oldRows || []) {
     if (!row?.name) continue;
     map.set(keyOf(row), row);
@@ -5408,6 +5682,10 @@ function compactPriceTables(tables = prices.tables, sparkMode = "short") {
         unit: row.unit,
         listings: row.listings || 0,
         baseType: row.baseType || "",
+        variant: row.variant,
+        marketAt: row.marketAt,
+        lowConfidence: row.lowConfidence,
+        detailsId: row.detailsId,
         ninjaId: row.ninjaId,
         kind: row.kind,
         type: row.type || type,
@@ -5435,7 +5713,9 @@ function prunePriceLeagues(leagues, keep = 6) {
     const tables = Object.values(entry[1]?.tables || {}).reduce((n, rows) => n + (rows?.length || 0), 0);
     return items + tables;
   };
-  entries.sort((a, b) => weight(b) - weight(a) || (b[1]?.fetchedAt || 0) - (a[1]?.fetchedAt || 0));
+  const current = leagueId();
+  entries.sort((a, b) => Number(b[0] === current) - Number(a[0] === current) ||
+    (b[1]?.fetchedAt || 0) - (a[1]?.fetchedAt || 0) || weight(b) - weight(a));
   return Object.fromEntries(entries.slice(0, keep));
 }
 
@@ -5501,6 +5781,7 @@ function mergePriceRows(oldRows, newRows) {
 }
 
 function mergeLeagueEntry(prev, next) {
+  if (prev?.league && next?.league && prev.league !== next.league) return next;
   if (!prev || !priceStoreHasData(prev)) return next;
   if (!next || !priceStoreHasData(next)) return prev;
   return {
@@ -5530,10 +5811,29 @@ function catalogCacheEntry() {
   };
 }
 
-function bestLeagueDump(leagues) {
-  return Object.values(leagues || {})
-    .filter(priceStoreHasData)
-    .sort((a, b) => (b.fetchedAt || 0) - (a.fetchedAt || 0))[0];
+function selectedLeagueDump(leagues) {
+  const league = leagueId();
+  const entry = leagues?.[league];
+  return entry && (!entry.league || entry.league === league) ? entry : null;
+}
+
+// Replace the bag on a switch. Its identity also rejects late A → B → A responses.
+function selectPoe2Prices() {
+  const league = leagueId();
+  if (prices.league === league) return;
+  const previous = prices.league;
+  clearTimeout(persistPricesSoon.timer);
+  prices = emptyPoe2Prices(league);
+  poe2EconRowsCache.clear();
+  bustPriceLookup();
+  if (previous && activeGame() === "poe2") {
+    const drop = inspectTarget()?.drop;
+    if (drop) {
+      delete drop.quote;
+      delete drop.quoting;
+      drop.quoteTried = false;
+    }
+  }
 }
 
 function applyCatalogRows(rows, extra = {}) {
@@ -5580,6 +5880,25 @@ function readBossPriceStore() {
   return { version: 3, leagues: {} };
 }
 
+// Match the desktop price-cache-set limit. Trim only serialized copies.
+function priceDiskJson(store) {
+  const limit = 2_000_000;
+  const json = JSON.stringify(store);
+  if (json.length <= limit) return json;
+  const current = leagueId();
+  const entry = selectedLeagueDump(store.leagues);
+  if (!entry) return null;
+  const pack = data => JSON.stringify({ version: store.version, leagues: { [current]: data } });
+  const single = pack(entry);
+  if (single.length <= limit) return single;
+  const items = (entry.items || []).map(({ icon, ...row }) => row);
+  const bare = pack({ ...entry, items, tables: compactPriceTables(entry.tables || {}, "bare") });
+  if (bare.length <= limit) return bare;
+  // A partial catalog may be displayed offline but must not suppress a refresh.
+  const minimal = pack({ ...entry, fetchedAt: 0, nextAt: 0, items, tables: {}, empty: [] });
+  return minimal.length <= limit ? minimal : null;
+}
+
 function writePriceDisk(store) {
   catalogDiskStore = store;
   try {
@@ -5589,7 +5908,8 @@ function writePriceDisk(store) {
   }
   if (window.chrome?.webview) {
     try {
-      chrome.webview.postMessage({ type: "price-cache-set", id: uid(), json: JSON.stringify(store) });
+      const json = priceDiskJson(store);
+      if (json) chrome.webview.postMessage({ type: "price-cache-set", id: uid(), json });
     } catch {
       /* native host not ready */
     }
@@ -5622,7 +5942,8 @@ function persistEconomyDisk(entry) {
 }
 
 function hydrateFromDump(dump, cached = true) {
-  if (!dump) return false;
+  if (!dump || (dump.league && dump.league !== leagueId())) return false;
+  if (prices.fetchedAt && !(Number(dump.fetchedAt) >= prices.fetchedAt)) return false;
   const items = Array.isArray(dump.items) ? dump.items : [];
   const tables = dump.tables && typeof dump.tables === "object" ? dump.tables : {};
   const tableRows = Object.values(tables).flatMap((rows) => (Array.isArray(rows) ? rows : []));
@@ -5636,7 +5957,7 @@ function hydrateFromDump(dump, cached = true) {
   if (Number(dump.fetchedAt) > (prices.fetchedAt || 0)) prices.fetchedAt = Number(dump.fetchedAt);
   prices.nextAt = ninjaNextAt(prices.fetchedAt);
   prices.cached = true;
-  prices.status = "ready";
+  if (prices.status !== "loading") prices.status = "ready";
   prices.error = "";
   if (Array.isArray(dump.empty)) dump.empty.forEach((name) => prices.checkedEmpty.add(name));
   applyCatalogRows(items.length ? items : tableRows, { cached });
@@ -5674,7 +5995,8 @@ function readPriceStore() {
     const dump = JSON.parse(localStorage.getItem(PRICE_CACHE_KEY) || "null");
     if (!dump) return { version: 2, leagues: {} };
     if (Array.isArray(dump.items)) {
-      const league = dump.league || leagueId();
+      const league = dump.league;
+      if (!league) return { version: 2, leagues: {} };
       return { version: 2, leagues: { [league]: dump } };
     }
     return { version: 2, leagues: dump.leagues && typeof dump.leagues === "object" ? dump.leagues : {} };
@@ -5717,18 +6039,19 @@ function persistPrices() {
       tables: attempt.sparkMode === "none" ? {} : compactPriceTables(prices.tables, attempt.sparkMode),
     };
     if (attempt.sparkMode === "short") sparkEntry = entry;
-    const leagues = prunePriceLeagues({ ...store.leagues, [league]: mergeLeagueEntry(store.leagues[league], entry) });
+    // Merging a compact retry with the original would reintroduce oversized charts.
+    const leagues = attempt.sparkMode === "short"
+      ? prunePriceLeagues({ ...store.leagues, [league]: mergeLeagueEntry(store.leagues[league], entry) })
+      : { [league]: attempt.sparkMode === "none" ? { ...entry, fetchedAt: 0, nextAt: 0 } : entry };
     try {
       localStorage.setItem(PRICE_CACHE_KEY, JSON.stringify({ version: 2, leagues }));
-      if (sparkEntry) persistEconomyDisk(sparkEntry);
-      persistCatalogCache();
-      return;
+      break;
     } catch {
       /* quota — try a smaller payload */
     }
   }
-  if (sparkEntry) persistEconomyDisk(sparkEntry);
-  persistCatalogCache();
+  if (sparkEntry && liveHasTables) persistEconomyDisk(sparkEntry);
+  else persistCatalogCache();
 }
 
 function persistPricesSoon() {
@@ -5738,14 +6061,15 @@ function persistPricesSoon() {
 
 function hydrateBossPriceCache() {
   const store = readBossPriceStore();
-  const dump = store.leagues[leagueId()] || bestLeagueDump(store.leagues);
+  const dump = selectedLeagueDump(store.leagues);
   return hydrateFromDump(dump, true);
 }
 
 function hydratePriceCache() {
+  selectPoe2Prices();
   try {
     const store = readPriceStore();
-    const dump = store.leagues[leagueId()] || bestLeagueDump(store.leagues);
+    const dump = selectedLeagueDump(store.leagues);
     if (priceStoreHasData(dump)) {
       const items = Array.isArray(dump.items) ? dump.items : [];
       const tables = dump.tables && typeof dump.tables === "object" ? dump.tables : {};
@@ -5760,7 +6084,7 @@ function hydratePriceCache() {
         prices.fetchedAt = Number(dump.fetchedAt) || 0;
         prices.nextAt = ninjaNextAt(prices.fetchedAt);
         prices.cached = true;
-        prices.status = "ready";
+        if (prices.status !== "loading") prices.status = "ready";
         prices.error = "";
         prices.checkedEmpty = new Set(Array.isArray(dump.empty) ? dump.empty : []);
         const sourceRows = items.length ? items : tableRows;
@@ -5780,10 +6104,13 @@ function hydratePriceCache() {
 
 async function hydratePriceDisk() {
   if (!window.chrome?.webview) return prices.byName.size > 0;
+  const target = prices;
+  const priorStore = catalogDiskStore;
   try {
     const dump = await webviewJson({ type: "price-cache-get" }, 8000, "price cache timed out");
+    if (prices !== target || priorStore !== catalogDiskStore) return prices.byName.size > 0;
     if (dump?.leagues && typeof dump.leagues === "object") catalogDiskStore = { version: 3, leagues: dump.leagues };
-    const entry = dump?.leagues?.[leagueId()] || bestLeagueDump(dump?.leagues);
+    const entry = selectedLeagueDump(dump?.leagues);
     if (hydrateFromDump(entry, true)) {
       linkCatalogPrices();
       paintLivePrices();
@@ -5868,26 +6195,22 @@ function startPriceClock() {
 }
 
 async function refreshPrices(force = false) {
+  selectPoe2Prices();
+  const target = prices;
   if (prices.status === "loading" || prices.filling) {
     if (force) showToast("Already checking poe.ninja prices.");
     return;
   }
   const league = leagueId();
-  const snapshotMap = clonePriceMap(prices.byName);
-  const snapshotTables = prices.tables;
-  const snapshotMeta = {
-    primary: prices.primary,
-    exaltedPerDivine: prices.exaltedPerDivine,
-    chaosPerDivine: prices.chaosPerDivine,
-    league: prices.league,
-    fetchedAt: prices.fetchedAt,
-  };
+  let snapshot;
   prices.status = "loading";
   prices.error = "";
   paintPriceClock();
   try {
     const q = encodeURIComponent(league);
     const currency = await ninjaFetch(`/poe2/api/economy/exchange/current/overview?league=${q}&type=Currency`, true);
+    if (target !== prices || league !== leagueId()) return;
+    if (!Array.isArray(currency?.lines) || !currency.lines.length) throw new Error("No currency prices returned");
     const exchangeTypes = NINJA_EXCHANGE.filter((type) => type !== "Currency");
     const rest = await Promise.all([
       ...exchangeTypes.map((type) =>
@@ -5901,23 +6224,29 @@ async function refreshPrices(force = false) {
           .catch(() => null)
       ),
     ]);
+    if (target !== prices || league !== leagueId()) return;
+    // Take the snapshot after I/O so a concurrent disk load survives a bad response.
+    // Ingestion below is synchronous and writes to fresh maps.
+    snapshot = { ...prices };
     prices.byName = new Map();
     prices.tables = {};
     prices.history = {};
+    poe2EconRowsCache.clear();
     bustPriceLookup();
     prices.primary = "divine";
     prices.exaltedPerDivine = 0;
     prices.chaosPerDivine = 0;
     ingestExchange(currency, "Currency");
+    if (!prices.tables.Currency.some(row => row.divine > 0)) throw new Error("No usable currency prices returned");
     rest.filter(Boolean).forEach((pack) => {
-      if (!pack.data) return;
+      if (!Array.isArray(pack.data?.lines)) return;
       if (pack.items) ingestItems(pack.data, pack.type);
       else ingestExchange(pack.data, pack.type);
     });
     if (!prices.byName.size) throw new Error("No poe.ninja prices returned");
-    restoreCachedMisses(snapshotMap);
-    restoreCachedTables(snapshotTables);
-    restoreCatalogPrices(snapshotMap);
+    restoreCachedMisses(snapshot.byName);
+    restoreCachedTables(snapshot.tables);
+    restoreCatalogPrices(snapshot.byName);
     linkCatalogPrices();
     prices.league = league;
     prices.retryAt = 0;
@@ -5926,33 +6255,20 @@ async function refreshPrices(force = false) {
     prices.cached = false;
     prices.status = "ready";
     prices.checkedEmpty = new Set();
+    snapshot = null;
     persistPrices();
-    render();
     prefetchMissingIcons();
   } catch (err) {
+    if (target !== prices || league !== leagueId()) return;
+    if (snapshot) {
+      Object.assign(prices, snapshot);
+      bustPriceLookup();
+    }
     prices.error = err.message || "Could not reach poe.ninja";
     prices.retryAt = Date.now() + PRICE_RETRY_MS;
     prices.nextAt = prices.retryAt;
-    if (snapshotMap.size && snapshotMeta.league === league) {
-      prices.byName = snapshotMap;
-      prices.tables = snapshotTables;
-      bustPriceLookup();
-      prices.primary = snapshotMeta.primary || prices.primary;
-      prices.exaltedPerDivine = snapshotMeta.exaltedPerDivine || prices.exaltedPerDivine;
-      prices.chaosPerDivine = snapshotMeta.chaosPerDivine || prices.chaosPerDivine;
-      prices.league = snapshotMeta.league;
-      if (snapshotMeta.fetchedAt) prices.fetchedAt = snapshotMeta.fetchedAt;
-      prices.cached = true;
-      prices.status = "ready";
-      render();
-    } else if (prices.byName.size) {
-      prices.cached = true;
-      prices.status = "ready";
-      persistPricesSoon();
-      render();
-    } else {
-      prices.status = "error";
-    }
+    prices.cached = prices.byName.size > 0;
+    prices.status = prices.cached ? "ready" : "error";
   }
   paintPriceClock();
   render();
@@ -6449,6 +6765,7 @@ async function applyTradeRow(name, row) {
 }
 
 async function probeTradePrice(name, force = false) {
+  const target = prices;
   linkCatalogPrices();
   if (!force && pricedHit(lookupPrice(name))) {
     prices.checkedEmpty.delete(name);
@@ -6467,7 +6784,9 @@ async function probeTradePrice(name, force = false) {
   const aliases = force ? [name, canonicalName(name)].filter((alias, i, all) => alias && all.indexOf(alias) === i) : tradeAliases(name);
   for (const alias of aliases) {
     try {
+      if (target !== prices) return false;
       const row = await tradeFetch(alias, leagueId(), true, !force);
+      if (target !== prices) return false;
       if (await applyTradeRow(name, row)) {
         persistPrices();
         return true;
@@ -6477,7 +6796,7 @@ async function probeTradePrice(name, force = false) {
       await sleep(350);
     }
   }
-  prices.checkedEmpty.add(name);
+  if (target === prices) prices.checkedEmpty.add(name);
   return false;
 }
 
@@ -6514,6 +6833,7 @@ function hitFromTables(name) {
 }
 
 async function lookupOnePrice(name) {
+  const target = prices;
   if (!name || prices.looking.has(name)) return;
   prices.looking.add(name);
   paintLivePrices();
@@ -6523,14 +6843,16 @@ async function lookupOnePrice(name) {
       return;
     }
     const found = await probeTradePrice(name);
-    if (!found) showToast("No listing for " + name);
+    if (!found && target === prices) showToast("No listing for " + name);
   } catch (err) {
     if (tradeRateError(err)) showToast("PoE 2 trade hit a rate limit. Wait a minute and try this item again.");
     else if (tradeBlockedError(err)) showToast("PoE 2 trade blocked this request. Wait a bit and try again.");
   } finally {
-    prices.looking.delete(name);
-    persistPricesSoon();
-    paintLivePrices();
+    target.looking.delete(name);
+    if (target === prices) {
+      persistPricesSoon();
+      paintLivePrices();
+    }
   }
 }
 
@@ -6538,12 +6860,18 @@ async function loadLeagues() {
   try {
     const leagues = await ninjaFetch("/poe2/api/economy/leagues");
     if (!Array.isArray(leagues) || !leagues.length) return;
-    poe2LeagueList = leagues.map((league) => ({ id: league.id, name: league.name || league.id }));
+    const choices = leagues.filter(row => typeof row?.id === "string" && row.id.trim())
+      .map(row => ({ id: row.id.trim(), name: row.name || row.id }));
+    if (!choices.length) return;
+    poe2LeagueList = choices;
     const ids = poe2LeagueList.map((league) => league.id);
     if (!state.league || !ids.includes(state.league)) {
       state.league = ids[0];
+      hydratePriceCache();
       save();
       syncWealthAuto();
+      if (activeGame() === "poe2") publishWealthLive();
+      if (!prices.byName.size) await hydratePriceDisk();
     }
     syncLeagueChooser();
   } catch {
@@ -6656,12 +6984,20 @@ function undoLastDrop(bossId) {
   }
   const drop = [...(log.drops || [])].reverse().find((item) => (item.uniqueId || item.name) === step.key);
   if (!drop) {
-    if (!(log.drops || []).length) deleteLog(log.id);
+    if (!(log.drops || []).length) {
+      if (activeGame() === "poe2" && log.uniqueBox && !confirm("Remove this kill and its collection reward?" + collectionTradeWarning(log.uniqueBox))) return;
+      deleteLog(log.id);
+    }
     else {
       save();
       render();
     }
     showToast("Nothing to undo.");
+    return;
+  }
+  if (activeGame() === "poe2" && log.uniqueBox?.item && log.drops.length === 1 &&
+      (drop.qty || 1) <= (step.qty || 1) && !confirm("Undoing the last drop removes this kill and its collection cards. Continue?" + collectionTradeWarning(log.uniqueBox))) {
+    dropUndo.push(step);
     return;
   }
   const name = drop.name || "last drop";
@@ -6678,9 +7014,9 @@ function undoLastDrop(bossId) {
   showToast("Removed " + name + ".");
 }
 
-function toastKill(boss, log) {
+function toastKill(boss, log, earnedBox = false) {
   const names = (log.drops || []).map((drop) => drop.name + (drop.qty > 1 ? " ×" + drop.qty : "")).join(", ") || "nothing dropped";
-  showToast(boss.name + " · " + names + " · " + hotkeys().next + " for Next kill", [
+  showToast((earnedBox ? "Card pack earned · " : "") + boss.name + " · " + names + " · " + hotkeys().next + " for Next kill", [
     { id: "undo", label: "Undo", logId: log.id },
   ]);
 }
@@ -6705,13 +7041,13 @@ function farmLogDrop(bossId, drop) {
       drops: [drop],
     };
     logged = drop;
-    state.logs.unshift(log);
+    recordBossKill(log);
     liveKill = { logId: log.id, bossId };
     pushDropUndo(log, drop);
   }
   save();
   render();
-  toastKill(boss, log);
+  toastKill(boss, log, !!log.uniqueBox && log !== open);
   return log;
 }
 
@@ -7045,9 +7381,16 @@ function isPoe1MapRuleLine(text, className) {
   return isPoe1Map(className) && /^(?:area (?:contains|has|is)|monsters|players)\b/i.test(text);
 }
 
+function poe2FixedRoll(text) {
+  if (activeGame() !== "poe2" || /[\d%+]/.test(text)) return false;
+  const key = text.toLowerCase().replace(/\s*\((?:implicit|enchant|crafted|fractured|desecrated|rune)\)\s*$/, "");
+  return key === "bleeding you inflict is aggravated" || !!poe2Items?.fixed.has(key) || !!tradeStatIndexes.poe2?.has(key);
+}
+
 function isFlavourLine(raw, extra) {
   const t = stripAdvancedRanges(parseAffixStrings(String(raw || ""))).trim();
   if (!t) return false;
+  if (poe2FixedRoll(t)) return false;
   if (poe1LogbookFactionName(t)) return false;
   if (/logbooks?/i.test(extra?.className || "") && /^area contains\b/i.test(t)) return false;
   if (isOriginatorMemoryLine(t)) return false;
@@ -7148,6 +7491,7 @@ function uniqueBaseKey(name) {
 
 function ninjaUniqueType(className) {
   const t = String(className || "");
+  if (/^targes?$/i.test(t) && activeGame() === "poe2") return "UniqueArmours";
   if (/jewels?/i.test(t)) return "UniqueJewels";
   if (/flasks?/i.test(t)) return "UniqueFlasks";
   if (/charms?/i.test(t)) return "UniqueCharms";
@@ -7280,6 +7624,10 @@ function unidentifiedUniqueNeedsPick(drop) {
 
 function applyUniquePick(log, drop, name) {
   if (!drop || !name) return;
+  if (activeGame() === "poe2") {
+    if (drop.uniquePicked && name === drop.name) return;
+    delete drop.quoting;
+  }
   drop.name = name;
   drop.uniqueId = slug(name);
   drop.uniquePicked = true;
@@ -7318,10 +7666,11 @@ async function ensureUniqueVariants(log, drop) {
   }
   const type = ninjaUniqueType(drop.className);
   if (!type || (prices.tables[type] || []).length) return;
+  const target = prices;
   try {
     const q = encodeURIComponent(leagueId());
     const data = await ninjaFetch(`/poe2/api/economy/stash/current/item/overview?league=${q}&type=${type}`);
-    ingestItems(data, type);
+    if (prices === target && !(prices.tables[type] || []).length) ingestItems(data, type);
   } catch {
     /* keep the local unique list */
   }
@@ -7768,7 +8117,7 @@ function parseClipboardMods(blocks, rarity, corrupted, itemName = "", itemBase =
       if (poe1VisceraCategory(rawLine)) continue;
       const tagged = kindFromLineTag(rawLine);
       if (!(activeGame() === "poe1" && (sawHeader || /^Added Small Passive Skills (?:also )?Grant:/i.test(rawLine))) &&
-          !tagged && /:\s/.test(rawLine) && !/^[+\-\d({]/.test(rawLine) && !isGrantedSkillRoll(rawLine)) continue;
+          !tagged && /:\s/.test(rawLine) && !/^[+\-\d({]/.test(rawLine) && !isGrantedSkillRoll(rawLine) && !poe2FixedRoll(parseAffixStrings(rawLine))) continue;
       if (rawLine.length > 160) continue;
       const lineKind = tagged || sectionKind;
       const kind = corruptedJewel && lineKind === "implicit" ? "corrupt" : lineKind;
@@ -7795,6 +8144,7 @@ function parseClipboardMods(blocks, rarity, corrupted, itemName = "", itemBase =
         !seenSlot &&
         !mod.unique &&
         !mod.crafted &&
+        !(activeGame() === "poe2" && (mod.desecrated || mod.fractured)) &&
         !uniqueItem &&
         canonicalRollKind(mod.kind) === "explicit" &&
         !rollSlot(mod) &&
@@ -7916,6 +8266,7 @@ function isUsefulRoll(text, kind, extra) {
   if (/[\d%+]/.test(t) || /^allocates /i.test(t) || /^grants skill/i.test(t)) return true;
   if (/^has\b.*\b(charm slot|socketable)/i.test(t)) return true;
   if (isBaseModKind(kind) && t.length >= 8 && !/[.!?]$/.test(t)) return true;
+  if (poe2FixedRoll(t)) return true;
   if (extra?.unique && t.length >= 8 && !/[.!?]$/.test(t)) return true;
   if (activeGame() === "poe1" && extra?.affix > 0 && t.length >= 8 && !/[.!?]$/.test(t)) return true;
   if (/\bflasks?\b/i.test(t) && t.length >= 12 && !/[.!?]$/.test(t)) return true;
@@ -9275,6 +9626,7 @@ function applyDropRarity(log, drop, rarity) {
   if (!canPickRarity(drop) || !["nonunique", "normal", "magic", "rare"].includes(rarity)) return;
   if (searchRarityFilter(drop) === rarity) return;
   drop.pickRarity = rarity;
+  if (activeGame() === "poe2") delete drop.quoting;
   drop.quoteTried = false;
   delete drop.quote;
   if (log?.id) save();
@@ -10644,6 +10996,29 @@ async function poe1SelectedStatFilters(drop, rolls = pickedRolls(drop)) {
   return filters;
 }
 
+// Check trade and Trade ↗ must describe the same selection. A failed
+// catalogue lookup should never silently widen a search to an entire base.
+function poe2SelectedStatFilters(drop, index, rolls) {
+  const picked = rolls.filter(roll => !isTabletUsesRoll(roll.text));
+  if (!index?.size && (drop.pickUses || picked.some(roll => !roll.totalResistance && !isOriginatorMemoryLine(roll.text)))) {
+    throw new Error("Trade filters could not load. Try Check trade again.");
+  }
+  const matched = new Set();
+  const mapped = mapRollsToTradeFilters(picked, index, true, {
+    props: drop.props, className: drop.className, fractured: searchFractured(drop), matched,
+  });
+  const missing = picked.find(roll => !matched.has(roll));
+  const stats = mergeTabletUseFilter(drop, index, mapped);
+  if (stats.length > 12 || (missing && mapped.length === 12)) {
+    throw new Error("Trade filters are limited to 12 selected stats. Untick some modifiers.");
+  }
+  if (missing) {
+    const label = missing.text.length > 55 ? missing.text.slice(0,54) + "…" : missing.text;
+    throw new Error("Trade filter unavailable for " + label + ". Untick it to search the rest.");
+  }
+  return stats.concat(pickedPropFilters(drop));
+}
+
 async function tradeSiteUrl(drop) {
   const poe1 = activeGame() === "poe1";
   const league = poe1 ? econLeagueName() : leagueId();
@@ -10759,14 +11134,9 @@ async function tradeSiteUrl(drop) {
     });
     return "https://www.pathofexile.com/trade2/exchange/poe2/" + encodeURIComponent(league) + "?q=" + encodeURIComponent(q);
   }
-  let filters = [];
-  try {
-    const index = await ensureTradeStats();
-    const picked = pickedRolls(drop).filter((roll) => !isTabletUsesRoll(roll.text));
-    filters = mergeTabletUseFilter(drop, index, mapRollsToTradeFilters(picked, index, true, { props: drop.props, className: drop.className, fractured: searchFractured(drop) })).concat(pickedPropFilters(drop));
-  } catch {
-    filters = [];
-  }
+  const index = await ensureTradeStats();
+  if (activeGame() !== "poe2" || leagueId() !== league) return "";
+  const filters = poe2SelectedStatFilters(drop, index, pickedRolls(drop));
   const q = JSON.stringify(tradeSiteQuery(drop, filters));
   return "https://www.pathofexile.com/trade2/search/poe2/" + encodeURIComponent(league) + "?q=" + encodeURIComponent(q);
 }
@@ -11685,15 +12055,8 @@ async function quoteRolledDrop(log, drop, force = true, auto = false) {
     } else {
       const index = await ensureTradeStats();
       if (!current()) return;
-      const pickedMods = picked.filter((roll) => !isTabletUsesRoll(roll.text));
-      const mappedMods = mapRollsToTradeFilters(pickedMods, index, true, { props: drop.props, className: drop.className, fractured: searchFractured(drop) });
-      const filters = mergeTabletUseFilter(drop, index, mappedMods);
-      if (pickedMods.length && mappedMods.length < pickedMods.length) {
-        const skipped = pickedMods.length - mappedMods.length;
-        showToast(filters.length ? skipped + " mod" + (skipped === 1 ? "" : "s") + " aren't on trade — checking the rest." : "Trade has no filter for those mods. Searching the item instead.");
-      }
+      extra.filters = poe2SelectedStatFilters(drop, index, picked);
       extra.rolls = picked.map((roll) => roll.text);
-      extra.filters = filters.concat(pickedPropFilters(drop));
       extra.exactBase = searchExactBase(drop);
       const ilvl = ilvlFilterState(drop);
       if (ilvl?.on) extra.ilvlMin = ilvl.min;
@@ -11710,6 +12073,10 @@ async function quoteRolledDrop(log, drop, force = true, auto = false) {
     }
     const row = await tradeFetch(beastName || (poe1 && /^unique$/i.test(drop?.rarity || "") ? identity?.name || poe1TradeName(drop) : drop.name), league, !!force, false, extra);
     const replaced = drop.quoting && drop.quoting !== request;
+    if (!poe1 && (!current() || (row?.league && row.league !== league))) {
+      if (drop.quoting === request) drop.quoteTried = false;
+      return;
+    }
     if (replaced || activeGame() !== game || (poe1 ? econLeagueName() : leagueId()) !== league || (auto && inspectTarget()?.drop !== drop)) return;
     const unit = tradeUnit(row?.currency);
     const amount = Number(row?.amount);
@@ -11732,7 +12099,7 @@ async function quoteRolledDrop(log, drop, force = true, auto = false) {
     const raw = String(err?.message || err || "");
     const error = /element of type|target element has type|json/i.test(raw) ? "trade search failed" : raw;
     drop.quote = drop.quote || { listings: 0, league, at: Date.now(), error };
-    if (/rate limited/i.test(raw) || (poe1 && /^Trade filter/i.test(raw))) drop.quoteTried = false;
+    if (/rate limited/i.test(raw) || /^Trade filter/i.test(raw)) drop.quoteTried = false;
   } finally {
     if (giveUp) clearTimeout(giveUp);
     const mine = drop.quoting === request;
@@ -11917,7 +12284,7 @@ function signalUiPainted() {
 function lastCompanionView() {
   const game = activeGame();
   const view = state.lastCompanionViews?.[game];
-  if (COMPANION_VIEWS.has(view) && !(game === "poe1" && view === "dash")) return view;
+  if (COMPANION_VIEWS.has(view) && !(game === "poe1" && (view === "dash" || view === "cards"))) return view;
   return game === "poe1" ? "econ" : "dash";
 }
 
@@ -12007,6 +12374,197 @@ function sessionLogs() {
   return state.logs.filter((log) => log.at >= sessionStarted);
 }
 
+// Only PoE 2 boss jewels. A shared Diamond base alone cannot identify a jewel.
+// Keep Unid trade quotes out of the general market and loot totals.
+const bossJewelBases = new Map([
+  ["Prism of Belief", "Diamond"], ["From Nothing", "Diamond"],
+  ["Controlled Metamorphosis", "Diamond"], ["Megalomaniac", "Diamond"],
+  ["Flesh Crucible", "Diamond"], ["The Adorned", "Diamond"],
+  ["Heroic Tragedy", "Timeless Jewel"], ["Undying Hate", "Timeless Jewel"],
+  ["Against the Darkness", "Time-Lost Diamond"], ["Split Personality", "Ruby"],
+  ["Voices", "Sapphire"],
+]);
+// Dashboard-only trade estimates. Keep them separate from general market
+// prices, logged loot and the user's backup.
+const BOSS_UNID_CACHE = "poe2-exile-ledger-boss-unid-v1";
+const BOSS_UNID_TTL = 10 * 60 * 1000;
+const BOSS_UNID_KEEP = 60 * 60 * 1000;
+let bossUnidLoaded = false, bossUnidTimer, bossSearchAfter = 0, bossUnidBlocked = false;
+const bossJewelQuotes = new Map();
+const jewelKey = (league, name) => JSON.stringify([league, name]);
+
+function jewelTradeUrl(url, league) {
+  const prefix = "https://www.pathofexile.com/trade2/search/poe2/" + encodeURIComponent(league) + "/";
+  return typeof url === "string" && url.startsWith(prefix) && /^[\w-]+$/.test(url.slice(prefix.length)) ? url : "";
+}
+
+function loadBossUnids() {
+  if (bossUnidLoaded) return;
+  bossUnidLoaded = true;
+  try {
+    const rows = JSON.parse(localStorage.getItem(BOSS_UNID_CACHE) || "[]");
+    if (!Array.isArray(rows)) return;
+    const now = Date.now();
+    for (const row of rows.slice(0,48)) {
+      if (!row || !bossJewelBases.has(row.name) || typeof row.league !== "string" || !row.league.trim()) continue;
+      const { league, name, amount, unit, listings, at } = row;
+      if (!Number.isSafeInteger(at) || at > now || now-at >= BOSS_UNID_KEEP ||
+          !Number.isFinite(amount) || amount <= 0 || typeof unit !== "string" || !/^[a-z0-9-]{1,60}$/.test(unit)) continue;
+      bossJewelQuotes.set(jewelKey(league,name), {
+        amount, unit, at, listings:Number.isSafeInteger(listings) && listings > 0 ? listings : 0,
+        url:jewelTradeUrl(row.url,league)
+      });
+    }
+  } catch { /* A missing or unreadable cache does not block price checks. */ }
+}
+
+function saveBossUnids() {
+  try {
+    const rows = [];
+    for (const [key,quote] of bossJewelQuotes) {
+      const [league,name] = JSON.parse(key);
+      const { amount, unit, at, listings, url } = quote;
+      if (amount > 0 && Date.now()-at < BOSS_UNID_KEEP) rows.push({league,name,amount,unit,at,listings,url});
+    }
+    rows.sort((a,b)=>b.at-a.at);
+    localStorage.setItem(BOSS_UNID_CACHE, JSON.stringify(rows.slice(0,48)));
+  } catch { /* Keep the in-memory prices if the browser store is full. */ }
+}
+
+function bossUnidVisible() {
+  return activeGame() === "poe2" && ui.view === "dash" && companionVisible && !document.hidden &&
+    window.chrome?.webview && window.navigator?.onLine !== false && !document.getElementById("unique-vault")?.open;
+}
+
+// Use one timer for the selected boss. Simulacrum has two jewels, so finish
+// one request before scheduling the next. Recheck the selection on wake.
+function scheduleBossUnids() {
+  clearTimeout(bossUnidTimer);
+  if (!bossUnidVisible() || bossUnidBlocked) return;
+  if ([...bossJewelQuotes.values()].some(q=>q.pending)) return;
+  loadBossUnids();
+  const league = leagueId(), boss = farmBossId();
+  let name, due = Infinity;
+  for (const item of getBoss(boss)?.uniques || []) {
+    if (!bossJewelBases.has(item.name)) continue;
+    const quote = bossJewelQuotes.get(jewelKey(league,item.name));
+    const next = quote?.retryAt || (quote?.at ? quote.at + BOSS_UNID_TTL : 0);
+    if (next < due) { name = item.name; due = next; }
+  }
+  if (!name || !league) return;
+  const when = Math.max(due, bossSearchAfter, tradeRate.readyAt || 0);
+  bossUnidTimer = setTimeout(() => {
+    if (!bossUnidVisible() || league !== leagueId() || boss !== farmBossId() ||
+        tradeWaiting() || Date.now() < when) return scheduleBossUnids();
+    if (ui.inspect || ui.tradePreviewOpen) {
+      bossSearchAfter = Date.now() + 5000;
+      return scheduleBossUnids();
+    }
+    void checkBossJewel(name, true);
+  }, Math.max(900, when - Date.now()));
+}
+
+function jewelPriceRow(name) {
+  const league = leagueId();
+  loadBossUnids();
+  const quote = bossJewelQuotes.get(jewelKey(league,name));
+  const description = "Unidentified " + name + " · " + league;
+  const check = 'data-jewel-check="unid"';
+  const price = quote?.amount ? formatAmount(quote.amount,quote.unit) : "";
+  const cached = price && (quote.retryAt || Date.now() - quote.at >= BOSS_UNID_TTL);
+  const details = (quote?.at ? " · " + quote.listings + " listings · Checked " + new Date(quote.at).toLocaleString() : "") +
+    (price && quote.status ? " · " + quote.status : "");
+  const label = price || quote?.status || "Check";
+  const refresh = `<button type="button" ${check} title="${esc("Refresh " + description)}" aria-label="${esc("Refresh " + description)}">↻</button>`;
+  const link = quote?.url && price;
+  const title = esc(description + " · Official trade" + (cached ? " · Last known price" : "") + details);
+  const icon = price ? itemIconHtml(tradeCurrency(quote.unit).name,"sm") : "";
+  const amount = icon ? icon + esc(formatNum(quote.amount)) : esc(label);
+  return `<span class="jewel-quote" data-jewel-side="Unid" aria-live="polite" title="${title}">
+    <span>Unid</span>
+    <button type="button" class="price-chip" ${link ? `data-open-trade="${esc(quote.url)}"` : check}
+      ${quote?.pending ? "disabled" : ""} title="${title}"
+      aria-label="${esc(description + " · " + label + details)}">${amount}</button>
+    ${link && !quote.pending ? refresh : ""}
+    ${cached ? "<small>Cached</small>" : ""}
+  </span>`;
+}
+
+function bossJewelTile(item, meta, marked) {
+  if (activeGame() !== "poe2" || !bossJewelBases.has(item.name)) return "";
+  // Separate hit targets keep the price and its refresh out of the drop button.
+  return `<div class="boss-jewel drop-tile${marked ? " is-on-kill" : ""}" data-jewel="${esc(item.name)}">
+    <button class="jewel-drop" data-farm-drop="${esc(item.id)}" type="button" aria-label="${esc("Log " + item.name)}">
+      <span class="drop-art" ${itemHoverAttr(item.name)}>${itemIconHtml(item.name, "lg")}</span>
+    </button>
+    <span class="drop-copy">
+      <span class="unique-name">${esc(item.name)}</span>
+      <span class="drop-meta">${meta} ${jewelPriceRow(item.name)}</span>
+    </span>
+  </div>`;
+}
+
+async function checkBossJewel(name, automatic = false) {
+  const typeLine = bossJewelBases.get(name);
+  if (!typeLine || activeGame() !== "poe2" || ui.view !== "dash" ||
+      !getBoss(farmBossId())?.uniques?.some(item => item.name === name)) return;
+  const league = leagueId();
+  loadBossUnids();
+  const key = jewelKey(league,name);
+  const previous = bossJewelQuotes.get(key);
+  if (previous?.pending) return;
+  if (tradeWaiting()) {
+    if (automatic) return scheduleBossUnids();
+    showToast("Trade is cooling down. Check again in " + Math.ceil((tradeRate.readyAt - Date.now()) / 1000) + "s.");
+    return;
+  }
+  function paint(quote) {
+    bossJewelQuotes.set(key, quote);
+    if (activeGame() !== "poe2" || leagueId() !== league || ui.view !== "dash") return;
+    for (const node of document.querySelectorAll(".drop-grid [data-jewel]")) {
+      if (node.dataset.jewel !== name) continue;
+      const row = node.querySelector('[data-jewel-side="Unid"]');
+      const focused = row?.contains(document.activeElement);
+      if (row) row.outerHTML = jewelPriceRow(name);
+      if (focused) node.querySelector('[data-jewel-side="Unid"] button')?.focus({preventScroll:true});
+    }
+  }
+  clearTimeout(bossUnidTimer);
+  bossSearchAfter = Date.now() + 6000;
+  // Don't blank a good Unid quote while refreshing it or on a transient failure.
+  const last = previous?.amount && Date.now()-previous.at < BOSS_UNID_KEEP ? previous : null;
+  paint({...last, pending:true, status:"Checking…"});
+  try {
+    const result = await tradeFetch(name, league, !automatic, false, {
+      game:"poe2", rarity:"Unique", category:"jewel", typeLine, exactBase:true, unidentified:true,
+    });
+    if (!result || (result.league && result.league !== league)) throw new Error("Unexpected trade response");
+    const amount = Number(result.amount);
+    const unit = tradeUnit(result.currency);
+    const url = jewelTradeUrl(result.url,league);
+    const priced = Number.isFinite(amount) && amount > 0 && unit;
+    // A failed search can come back without a query ID. Don't discard a
+    // known price unless the trade site actually returned an empty search.
+    if (!priced && (result.listings > 0 || (last && result.url === ""))) throw new Error("No trade response");
+    bossUnidBlocked = false;
+    if (priced) {
+      paint({amount, unit, url, listings:Number(result.listings) || 0, at:Date.now()});
+    } else {
+      paint({status:"No listing", retryAt:Date.now()+BOSS_UNID_TTL});
+    }
+    saveBossUnids();
+  } catch (error) {
+    const limited = tradeRateError(error), blocked = tradeBlockedError(error);
+    const status = limited ? "Rate limited" : blocked ? "Blocked" :
+      /no listings/i.test(error?.message || "") ? "No listing" : "Retry";
+    if (limited) bossSearchAfter = Math.max(tradeRate.readyAt || 0, Date.now()+60000);
+    if (blocked) bossUnidBlocked = true; // A successful manual Unid check re-enables automatic checks.
+    paint({...last, status, retryAt:Date.now()+BOSS_UNID_TTL});
+  } finally {
+    scheduleBossUnids();
+  }
+}
+
 function renderDash() {
   const farmId = farmBossId();
   const farm = getBoss(farmId);
@@ -12039,13 +12597,17 @@ function renderDash() {
   const dropTiles = (farm?.uniques || [])
     .map((item) => {
       const qty = counts[item.id] || 0;
-      return `<button class="drop-tile${onKill.has(item.id) ? " is-on-kill" : ""}" data-farm-drop="${esc(item.id)}" type="button">
+      const meta = `${qty} · ${esc(formatPct(hits[item.id] || 0, kills))}`;
+      const jewel = bossJewelTile(item, meta, onKill.has(item.id));
+      if (jewel) return jewel;
+      const tile = `<button class="drop-tile${onKill.has(item.id) ? " is-on-kill" : ""}" data-farm-drop="${esc(item.id)}" type="button">
         <span class="drop-art" ${itemHoverAttr(item.name)}>${itemIconHtml(item.name, "lg")}</span>
         <span class="drop-copy">
           <span class="unique-name">${esc(item.name)}</span>
-          <span class="drop-meta">${qty} · ${esc(formatPct(hits[item.id] || 0, kills))} ${priceChip(item.name)}</span>
+          <span class="drop-meta">${meta} ${priceChip(item.name)}</span>
         </span>
       </button>`;
+      return tile;
     })
     .join("");
   const canClear = !!(kills || (liveForFarm?.drops || []).length);
@@ -12611,7 +13173,7 @@ function applyImportedState(next) {
   for (const key of ["hunted", "customBosses"]) {
     if (next[key] != null && !Array.isArray(next[key])) throw new Error("Invalid " + key);
   }
-  for (const key of ["notes", "claimed", "theme"]) {
+  for (const key of ["notes", "claimed", "theme", "poe2Cards"]) {
     if (next[key] != null && (typeof next[key] !== "object" || Array.isArray(next[key]))) throw new Error("Invalid " + key);
   }
   for (const log of next.logs) {
@@ -12622,6 +13184,12 @@ function applyImportedState(next) {
   }
   if ((next.customBosses || []).some(boss => !boss || typeof boss !== "object" || Array.isArray(boss) || (boss.uniques != null && (!Array.isArray(boss.uniques) || boss.uniques.some(item => !item || typeof item !== "object"))))) {
     throw new Error("Invalid custom boss");
+  }
+  const collection = next.poe2Cards;
+  if (collection && ((!Number.isSafeInteger(collection.elapsed ?? 0) || collection.elapsed < 0) ||
+      (collection.packs != null && (!Array.isArray(collection.packs) || collection.packs.some(row =>
+        !Number.isInteger(row?.uniqueBox?.seed) || row.uniqueBox.seed < 0 || row.uniqueBox.seed >= 4294967296))))) {
+    throw new Error("Invalid card progress");
   }
   const imported = {
     ...defaultState(),
@@ -12636,6 +13204,7 @@ function applyImportedState(next) {
   restorePoe1WealthState(imported);
   localStorage.setItem(STORAGE_KEY, JSON.stringify(imported));
   state = imported;
+  if (state.activeGame === "poe2" && prices.league !== leagueId()) hydratePriceCache();
   applyTheme();
   render();
 }
@@ -12845,6 +13414,15 @@ function renderStats(show = true) {
   const html = rankBadgeHtml();
   if (renderStats.html === html && stats.querySelector(".rank-stat")) return;
   renderStats.html = html;
+  const isCoin = html.includes("rank-coin");
+  const currentCoin = isCoin && stats.querySelector(".rank-coin .rank-icon-stage");
+  if (currentCoin && currentCoin.dataset.rank === bossRankProgress().current.id) {
+    // Keep the WebGL context, pointer tracking and keyboard focus between unlocks.
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    stats.querySelector(".rank-copy").replaceWith(template.content.querySelector(".rank-copy"));
+    return;
+  }
   const generation = (renderStats.generation || 0) + 1;
   renderStats.generation = generation;
   destroyRankFx();
@@ -12855,7 +13433,7 @@ function renderStats(show = true) {
   const later = typeof requestIdleCallback === "function"
     ? (fn) => requestIdleCallback(fn, { timeout: 1500 })
     : (fn) => setTimeout(fn, 600);
-  if (html.includes("rank-flesh")) mount();
+  if (isCoin) mount();
   else later(mount);
 }
 
@@ -16048,13 +16626,18 @@ function wireFarmPad() {
 }
 
 function render() {
+  ensurePoe2Items();
+  globalThis.SSEVault?.refresh();
   if (ui.view !== "settings" && ui.hotkeyCapture) {
     ui.hotkeyCapture = "";
     syncHotkeys();
   }
   const shown = document.getElementById("item-tip")?.dataset.for || "";
   if (ui.view === "hunt" || ui.view === "bosses" || ui.view === "title" || ui.view === "decks" || ui.view === "guides") ui.view = "dash";
-  if (activeGame() === "poe1" && ui.view === "dash") ui.view = "econ";
+  if (activeGame() === "poe1" && (ui.view === "dash" || ui.view === "cards")) ui.view = "econ";
+  document.querySelector('[data-view="cards"]')?.toggleAttribute("hidden", activeGame() !== "poe2");
+  document.body.classList.toggle("view-cards", ui.view === "cards");
+  paintPackCount();
   rememberCompanionView();
   document.querySelector('[data-view="dash"]')?.toggleAttribute("hidden", activeGame() === "poe1");
   document.body.classList.toggle("view-bosses", ui.view === "bosses");
@@ -16086,6 +16669,8 @@ function render() {
     main.innerHTML = renderDash();
     wireFarmPad();
   }
+  scheduleBossUnids();
+  if (ui.view === "cards") openUniqueVault(main);
   if (ui.view === "bosses") main.innerHTML = renderBosses();
   if (ui.view === "log") main.innerHTML = renderLogView();
   if (ui.view === "econ") {
@@ -16290,6 +16875,13 @@ function onClick(event) {
         url: "https://github.com/Shawn25678/SSEv1/releases/latest/download/StillSaneExile-Setup.exe",
       });
     }
+    return;
+  }
+  const jewelCheck = event.target.closest("[data-jewel-check]");
+  if (jewelCheck) {
+    event.preventDefault();
+    event.stopPropagation();
+    checkBossJewel(jewelCheck.closest("[data-jewel]")?.dataset.jewel);
     return;
   }
   const priceLookup = event.target.closest("[data-price-lookup]");
@@ -16608,7 +17200,10 @@ function onClick(event) {
   const clearBoss = event.target.closest("[data-clear-boss]");
   if (clearBoss) {
     event.stopPropagation();
-    if (confirm("Clear all kills for this boss?")) clearBossLogs(clearBoss.dataset.clearBoss);
+    const id = clearBoss.dataset.clearBoss;
+    const rewards = activeGame() === "poe2" ? logsFor(id).filter(log => log.uniqueBox) : [];
+    const warning = collectionTradeWarning(rewards.find(log => collectionTradeWarning(log.uniqueBox))?.uniqueBox);
+    if (confirm(rewards.length ? "Clear all kills for this boss, including their packs and collected uniques?" + warning : "Clear all kills for this boss?")) clearBossLogs(id);
     return;
   }
   const loot = event.target.closest("[data-loot]");
@@ -16698,6 +17293,8 @@ function onClick(event) {
   }
   const del = event.target.closest("[data-delete-log]");
   if (del) {
+    const box = activeGame() === "poe2" && state.logs.find(row => row.id === del.dataset.deleteLog)?.uniqueBox;
+    if (box && !confirm("Remove this kill and its collection reward?" + collectionTradeWarning(box))) return;
     deleteLog(del.dataset.deleteLog);
     return;
   }
@@ -16890,20 +17487,17 @@ function onChange(event) {
   }
   if (event.target.id === "league-input") {
     const next = event.target.value;
+    if (!next || next === state.league) return;
     persistPrices();
-    clearTimeout(persistPricesSoon.timer);
     state.league = next;
+    hydratePriceCache();
+    const targetPrices = prices;
     save();
     syncWealthAuto();
     publishWealthLive();
-    hydratePriceCache();
-    prices.league = next;
-    if (prices.byName.size) {
-      prices.cached = true;
-      prices.status = "ready";
-    }
     render();
     hydratePriceDisk().then(() => {
+      if (targetPrices !== prices) return;
       paintLivePrices();
       render();
       kickFirstPriceCheck();
@@ -16939,6 +17533,10 @@ function onChange(event) {
   }
 }
 
+document.addEventListener("visibilitychange", scheduleBossUnids);
+document.addEventListener("sse-vault-visibility", scheduleBossUnids);
+window.addEventListener("online", scheduleBossUnids);
+window.addEventListener("offline", scheduleBossUnids);
 document.addEventListener("click", onClick);
 document.addEventListener("mousedown", (event) => {
   if (!event.target.closest("[data-win-drag]")) return;
@@ -17134,7 +17732,7 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (event.key === "Escape") hideItemTip();
-  if (event.target.closest("input, textarea, select, dialog")) return;
+  if (ui.view === "cards" || event.target.closest("input, textarea, select, dialog")) return;
   if (document.querySelector("dialog[open]")) return;
   if (ui.view === "bosses" && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
     event.preventDefault();
@@ -17467,6 +18065,10 @@ try {
 } catch (_) {}
 restoreEconPlace();
 ui.view = lastCompanionView();
+syncCardClock();
+setInterval(() => syncCardClock(), 1000);
+window.addEventListener("pagehide", () => syncCardClock(true));
+document.addEventListener("visibilitychange", () => syncCardClock(document.hidden));
 render();
 syncHotkeys();
 syncAppScale();
@@ -17522,6 +18124,7 @@ function ninjaCurrencyPrice(name) {
     }
     return null;
   }
+  if (prices.league && prices.league !== leagueId()) return null;
   for (const type of NINJA_EXCHANGE) {
     const row = (prices.tables[type] || []).find(row => namesMatch(row.name, name));
     if (row && Number.isFinite(row.divine) && row.divine > 0) return row.divine;
@@ -17587,8 +18190,8 @@ function currencyLotWorth(count, quote, divine, preferredUnit) {
     if (preferredUnit === "exalted" && prices.exaltedPerDivine > 0) {
       return { text: currencyLotText(worth * prices.exaltedPerDivine, "exalted", true), unit: "exalted" };
     }
-    if (worth >= 1 || !(prices.exaltedPerDivine > 0)) return { text: currencyLotText(worth, "divine"), unit: "divine" };
-    return { text: currencyLotText(worth * prices.exaltedPerDivine, "exalted"), unit: "exalted" };
+    if (worth >= 1 || !(prices.exaltedPerDivine > 0)) return { text: currencyLotText(worth, "divine", true), unit: "divine" };
+    return { text: currencyLotText(worth * prices.exaltedPerDivine, "exalted", true), unit: "exalted" };
   }
   const rates = poe1Prices;
   let amount = 0;

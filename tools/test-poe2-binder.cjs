@@ -1,0 +1,164 @@
+// Offline PoE 2 binder and timed-pack checks. No desktop profile or trade requests.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const app = fs.readFileSync("app.js","utf8");
+const vault = fs.readFileSync("unique-vault.js","utf8");
+const data = fs.readFileSync("unique-vault-data.js","utf8");
+let now = 0, storage, failed=false, draws=[], randomCalls=0;
+const clockMath=Object.create(Math);
+clockMath.random=()=>{ randomCalls++; return draws.shift() ?? .8; };
+const ctx = vm.createContext({
+  Math:clockMath, performance:{now:()=>now},
+  crypto:{ getRandomValues(array){ array[0]=0xcabb0000+randomCalls;return array; },randomUUID:()=>"test-trade" },
+  window:{}, document:{hidden:true,querySelector:()=>null}, ui:{view:"dash"},
+  state:{logs:[],activeGame:"poe2"}, showToast(){},
+  save(){if(failed)throw Error("full"); storage=JSON.stringify(ctx.state);}
+});
+vm.runInContext(data,ctx);
+vm.runInContext(app.slice(app.indexOf("const UNIQUE_BOX_CHANCE ="),app.indexOf("async function openUniqueVault")),ctx);
+const active=app.indexOf("function activeGame()");
+vm.runInContext(app.slice(active,app.indexOf("\n}",active)+2),ctx);
+vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
+  "loadCatalog(); window.test={inventory, readBinder, changeBinder, collectPack, tradeCopies, sleeveFor, setSleeve, CARD_SLEEVES};"),ctx);
+const test=ctx.window.test;
+const inventory=()=>test.inventory(ctx.collectionReceipts());
+const book=()=>test.readBinder(inventory().counts);
+const tick=(ms,flush=false)=>{now+=ms;ctx.syncCardClock(flush);};
+const reload=()=>{ctx.state=JSON.parse(storage);now=0;tick(0);};
+tick(0);
+// Partial session carries, time outside the app does not. Include tray/hidden time.
+tick(350000,true);
+assert.equal(randomCalls,0);
+reload();
+draws=[.099999,.10,.9,.0];
+tick(249999);
+assert.equal(randomCalls,0);
+tick(1);
+assert.equal(randomCalls,1);
+assert.equal(inventory().sealed,1);
+const won=JSON.parse(storage).poe2Cards.packs[0].uniqueBox.seed;
+reload();
+assert.equal(inventory().next.seed,won);
+tick(600000);
+assert.equal(inventory().sealed,1);
+tick(1200000);
+assert.equal(randomCalls,4);
+assert.equal(inventory().sealed,2);
+assert.equal(inventory().next.seed,won);
+assert.equal(ctx.state.logs.length,0);
+assert.equal(ctx.cardRuntime(),2400000);
+ctx.state.activeGame="poe1";tick(0);
+tick(20*600000);
+assert.equal(randomCalls,4);
+assert.equal(ctx.cardRuntime(),2400000);
+assert.equal(test.collectPack(inventory().next),undefined);
+ctx.state.activeGame="poe2";tick(0);
+tick(1000,true);
+assert.equal(ctx.cardRuntime(),2401000);
+// Failed persistence retries the same outcome, including the seed.
+failed=true;draws=[0];tick(599000);
+assert.equal(inventory().sealed,3);
+const pending=ctx.state.poe2Cards.packs[0].uniqueBox.seed;
+failed=false;tick(30000);reload();
+assert.equal(randomCalls,5);
+assert.equal(ctx.state.poe2Cards.packs[0].uniqueBox.seed,pending);
+const sealed=inventory().next;
+failed=true;
+assert.throws(()=>test.collectPack(sealed),/full/);
+assert.equal(inventory().next,sealed);
+failed=false;
+assert.equal(test.collectPack(sealed).length,11);
+assert.equal(test.collectPack(sealed),undefined);
+assert.equal(ctx.state.logs.length,0);
+reload();
+assert.equal(inventory().sealed,2);
+assert.equal([...inventory().counts.values()].reduce((n,x)=>n+x.copies,0),11);
+// Legacy boss pack and timed pack use a single oldest-first queue.
+ctx.state.logs=[{at:1,drops:[],uniqueBox:{seed:71}}];
+assert.equal(inventory().next.seed,71);
+assert.equal(test.collectPack(inventory().next).length,11);
+assert.equal(ctx.state.logs[0].drops.length,0);
+assert.equal(ctx.state.logs[0].uniqueBox.extraCards.length,9);
+
+const bonus=ctx.state.logs[0].uniqueBox.bonus;
+const key=bonus.item+"/standard";
+assert(test.setSleeve(key,"clear"));
+assert(test.changeBinder(3,key));
+reload();
+assert.equal(book().positions.get(key),3);
+assert.equal(test.sleeveFor(key).id,"clear");
+const receipt=(finish,seed)=>({uniqueBox:{seed,item:"Temporalis",finish,foil:finish!=="standard"}});
+ctx.state={activeGame:"poe2",logs:[receipt("standard",10)],poe2Cards:{elapsed:0,packs:[receipt("holo",11)]}};
+const std="Temporalis/standard",holo="Temporalis/holo";
+const place=test.changeBinder, sleeveCard=test.setSleeve;
+const receipts=JSON.stringify(ctx.state.poe2Cards.packs);
+assert.equal(sleeveCard(null,"clear"),false);
+assert.equal(sleeveCard("Temporalis/gold","clear"),false);
+assert.equal(sleeveCard(std,"fake"),false);
+assert.equal(sleeveCard(std,"prism"),false);
+assert.equal(test.sleeveFor(std).id,"bare");
+assert.equal(sleeveCard(std,"clear"),true);
+reload();
+assert.equal(test.sleeveFor(std).id,"clear");
+assert.equal(book().slots.size,0);
+assert.equal(test.sleeveFor(holo).id,"bare");
+assert.equal(JSON.stringify(ctx.state.poe2Cards.packs),receipts);
+assert.equal(place(0,"Temporalis/gold"),false);
+assert.equal(place(-1,std),false);
+assert.equal(place(0,std),true);
+assert.equal(place(1,holo),true);
+assert.equal(place(0,holo),true);
+assert.equal(book().slots.get(1),std);
+assert.equal(place(17,holo),true);
+assert.equal(book().slots.has(0),false);
+assert.equal(book().slots.size,2);
+assert.equal(sleeveCard(holo,"fake"),false);
+for (const sleeve of test.CARD_SLEEVES.slice(1)) {
+  ctx.state.poe2Cards.elapsed=sleeve.minutes*60000-1;
+  assert.equal(sleeveCard(holo,sleeve.id),false);
+  const r=ctx.advanceCardTime(1);
+  assert.equal(r.unlocks[0].id,sleeve.id);
+  assert.equal(sleeveCard(holo,sleeve.id),true);
+  assert.equal(test.sleeveFor(holo).id,sleeve.id);
+  assert.equal(test.sleeveFor(std).id,"clear");
+}
+reload();
+assert.equal(book().slots.get(17),holo);
+assert.equal(test.sleeveFor(holo).id,"prism");
+failed=true;
+assert.throws(()=>place(17,null),/full/);
+assert.throws(()=>sleeveCard(holo,"clear"),/full/);
+assert.equal(book().slots.get(17),holo);
+assert.equal(test.sleeveFor(holo).id,"prism");
+failed=false;
+assert.equal(sleeveCard(holo,"clear"),true);
+assert.equal(place(17,null),true);
+reload();
+assert.equal(test.sleeveFor(holo).id,"clear");
+assert.equal(sleeveCard(holo,"bare"),true);
+reload();
+assert.equal(test.sleeveFor(holo).id,"bare");
+assert.equal(test.sleeveFor(std).id,"clear");
+assert.equal(book().slots.get(1),std);
+assert.equal(JSON.stringify(ctx.state.poe2Cards.packs),receipts);
+assert.equal(inventory().counts.get("Temporalis").copies,2);
+ctx.state.logs=[];
+assert.equal(book().slots.size,0);
+assert.equal(place(1,std),false);
+assert.equal(sleeveCard(std,"clear"),false);
+// Five spares from both sources can be traded. One copy per finish remains.
+const spares=Array.from({length:6},(_,i)=>receipt("holo",50+i));
+ctx.state.logs=spares.slice(0,3);
+ctx.state.poe2Cards.packs.push(...spares.slice(3));
+assert.equal(place(0,holo),true);
+const spend=spares.slice(1).map(row=>row.uniqueBox);
+assert.ok(test.tradeCopies(spend));
+reload();
+assert.equal(book().slots.get(0),holo);
+assert.equal(inventory().spares,1);
+ctx.state.activeGame="poe1";
+assert.equal(place(0,null),false);
+assert.equal(sleeveCard(holo,"clear"),false);
+assert.equal(book().slots.get(0),holo);
+console.log("PASS PoE 2 runtime, exact 10% boundaries, partial intervals, missed ticks, pack queue, trades, loose and bound sleeves, removal, unlocks, slots, persistence, rollback and isolation.");

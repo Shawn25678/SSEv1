@@ -40,7 +40,9 @@ console.log('Popup size: default, 5% steps, persistence, bounds, invalid values 
 
 let appSaves=0,appSynced=0,settingsSynced=0;const appSize=vm.createContext({state:{},save:()=>appSaves++,syncAppScale:()=>appSynced++,syncSizeSettings:()=>settingsSynced++});
 vm.runInContext(fn('appScaleValue')+fn('setAppScale'),appSize);
-assert.equal(appSize.appScaleValue(),1);appSize.setAppScale(1.1);assert.equal(appSize.state.appScale,1.1);assert.equal(appSaves,1);assert.equal(appSynced,1);assert.equal(settingsSynced,1);appSize.setAppScale(1.1);assert.equal(appSaves,1);appSize.setAppScale(5);assert.equal(appSize.appScaleValue(),1.25);appSize.setAppScale(0);assert.equal(appSize.appScaleValue(),0.75);
+assert.equal(appSize.appScaleValue(),1);appSize.setAppScale(1.1);assert.equal(appSize.state.appScale,1.1);assert.equal(appSaves,1);assert.equal(appSynced,1);assert.equal(settingsSynced,1);appSize.setAppScale(1.1);assert.equal(appSaves,1);
+appSize.setAppScale(5);assert.equal(appSize.appScaleValue(),1.65);
+appSize.setAppScale(0);assert.equal(appSize.appScaleValue(),0.70);
 console.log('Independent main-app sizing, bounds, saving, and immediate updates passed.');
 
 async function testPendingRequests() {
@@ -61,6 +63,7 @@ async function testPendingRequests() {
     isClipboardCurrency: () => false,
     unidentifiedUniqueNeedsPick: () => false,
     normalizeRolls: () => [],
+    slug: name => name.toLowerCase(),
     pickedRolls: () => [],
     poe1TradeIdentity: async () => null,
     poe1TradeName: item => item.name,
@@ -76,7 +79,8 @@ async function testPendingRequests() {
     tradeWaiting: () => waiting.enabled === true,
     tradeRate: { readyAt: Date.now() + 60000 },
     setTimeout: callback => waiting.push(callback),
-    tradeFetch: (name, league, force, thorough, extra) => new Promise(resolve => searches.push({ extra, resolve })),
+    clearTimeout() {},
+    tradeFetch: (name, league, force, thorough, extra) => new Promise((resolve, reject) => searches.push({ extra, resolve, reject })),
     tradeUnit: () => 'divine',
     toDivine: amount => amount,
     poe1Prices: {},
@@ -85,7 +89,7 @@ async function testPendingRequests() {
     paintPriceOverlay() {},
     paintLivePrices() {},
   });
-  for (const name of ['quoteRolledDrop', 'applyDropRarity', 'applyDropBaseMode', 'overlayLogDrop']) {
+  for (const name of ['quoteRolledDrop', 'applyDropRarity', 'applyDropBaseMode', 'applyUniquePick', 'overlayLogDrop']) {
     vm.runInContext(fn(name), trade);
   }
   const check = () => {
@@ -137,19 +141,49 @@ async function testPendingRequests() {
   assert.equal(drop.quoting, undefined);
   drop.rarity = 'Unique';
   game = 'poe2';
+  const poe2Unique = trade.quoteRolledDrop(null, drop, false, true);
   await trade.quoteRolledDrop(null, drop, false, true);
-  assert.equal(searches.length, 3, 'PoE 2 uniques still require a manual check');
+  assert.equal(searches.length, 4, 'Opening a PoE 2 unique starts exactly one check');
+  searches[3].resolve({ amount: 7 });
+  await poe2Unique;
+  assert.equal(drop.quote.amount, 7);
+  delete drop.quote;
+  drop.quoteTried = false;
   game = 'poe1';
-  waiting.enabled = true;
-  await trade.quoteRolledDrop(null, drop, false, true);
-  assert.equal(searches.length, 3, 'A unique automatic search skips an active rate limit');
-  waiting.enabled = false;
+  // PoE 1 delegates the rate limit to the desktop bridge (WaitForSlot).
+  const limited = trade.quoteRolledDrop(null, drop, false, true);
+  await new Promise(resolve => setImmediate(resolve));
+  searches[4].reject(new Error('rate limited'));
+  await limited;
+  assert.match(drop.quote.error, /rate limited/);
+  assert.equal(drop.quoteTried, false, 'A native rate limit leaves the item retryable');
   const unique = trade.quoteRolledDrop(null, drop, false, true);
   await trade.quoteRolledDrop(null, drop, false, true);
-  assert.equal(searches.length, 4, 'Opening a PoE 1 unique starts one search');
-  searches[3].resolve({ amount: 3 });
+  assert.equal(searches.length, 6, 'Opening a PoE 1 unique starts one search');
+  searches[5].resolve({ amount: 3 });
   await unique;
   assert.equal(drop.quote.amount, 3);
+
+  game = 'poe2';
+  drop.unidentified = true;
+  trade.applyUniquePick(null, drop, 'Hiltless');
+  trade.applyUniquePick(null, drop, 'Hiltless');
+  assert.equal(searches.length, 7, 'One automatic check for one unique pick');
+  trade.applyUniquePick(null, drop, 'Edge of Confluence');
+  assert.equal(searches.length, 8, 'Changing the identity starts a fresh check');
+  searches[6].resolve({amount: 51});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(drop.quote, undefined, 'Earlier unique cannot overwrite a new identity');
+  searches[7].resolve({amount: 6});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(drop.quote.amount, 6);
+  drop.rarity = 'Rare';
+  const pending = check();
+  trade.applyDropRarity(null, drop, 'magic');
+  searches[8].resolve({amount: 10});
+  await pending;
+  assert.equal(drop.quote, undefined, 'A filter change invalidates the pending quote');
+  assert.equal(searches.length, 9, 'A filter change never starts a new check');
 
   const toasts = [];
   const updates = [];
@@ -177,7 +211,8 @@ async function testPendingRequests() {
   console.log('Trade quote ownership, stale controls, league changes, and update feedback passed.');
 }
 
-testPendingRequests().catch(error => {
+const deadline = setTimeout(() => { throw Error('Pending request tests did not finish'); }, 4000);
+testPendingRequests().finally(() => clearTimeout(deadline)).catch(error => {
   console.error(error);
   process.exitCode = 1;
 });
