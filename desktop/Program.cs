@@ -5414,12 +5414,10 @@ sealed class TrackerWindow : Form
                 /* rewrite */
             }
         }
-        using var ms = new MemoryStream();
-        stream.CopyTo(ms);
-        var bytes = ms.ToArray();
         var parent = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(parent)) EnsureDirectory(parent);
-        File.WriteAllBytes(path, bytes);
+        using var output = File.Create(path);
+        stream.CopyTo(output);
     }
 }
 

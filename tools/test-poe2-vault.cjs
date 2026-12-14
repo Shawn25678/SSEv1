@@ -12,11 +12,30 @@ const start = app.indexOf("function activeGame()");
 vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
   "loadCatalog(); dialog = {isConnected:true}; "+
-  "window.test = { inventory, reward, pool, finishes, tradeCopies, priceTable, card, holoPalette, artFor, packCards, collectPack };"), ctx);
+  "window.test = { inventory, reward, pool, finishes, tradeCopies, priceTable, card, holoPalette, artFor, artCentre, packCards, collectPack };"), ctx);
 const { inventory, reward, pool, packCards, collectPack, artFor } = ctx.window.test;
+// Transparent margins and faint shadows should not pull the print off centre.
+{
+  const img={naturalWidth:8,naturalHeight:4}, pixels=new Uint8ClampedArray(8*4*4);
+  const canvas={drawImage(){},getImageData(){return {data:pixels}}};
+  ctx.document={createElement:()=>({getContext:()=>canvas})};
+  const shift=src=>Array.from(ctx.window.test.artCentre(src,img));
+  assert.deepEqual(shift("transparent"),[0,0]);
+  pixels[3]=31;
+  for(const [x,y] of [[1,1],[2,3]])pixels[(8*y+x)*4+3]=255;
+  assert.deepEqual(shift("offset"),[.25,-.125]);
+  pixels.fill(255);
+  assert.deepEqual(shift("offset"),[.25,-.125]);
+  assert.deepEqual(shift("full"),[0,0]);
+  delete ctx.document;
+}
+const boots=pool.get("Briarpatch");
 const asset=key=>"../poe2-items/"+key.repeat(24)+".webp";
 const localArt={"Titan Mitts":asset("1"),"Vow of Naoma":asset("2"),"Irradiated Tablet":asset("3")};
 ctx.poe2ItemArt=name=>localArt[name]||"";
+ctx.lookupIcon=()=>asset("9");
+localArt[boots.base]=asset("6");
+assert.equal(artFor(boots).src,asset("6"));
 ctx.lookupIcon=()=>"";
 assert.equal(artFor(pool.get("Caged_Mammoth")).src,asset("1"));
 assert.equal(artFor(pool.get("Vow_of_Noama")).src,asset("2"));
@@ -141,7 +160,7 @@ for(const renderer of [ordinarySource,pressSource]){
 assert.match(pressSource,/vec2 uv=gl_FragCoord\.xy\/size/);
 assert.match(pressSource,/vec2 a=artUV/);
 for(const renderer of [ordinarySource,pressSource])assert.match(renderer,/\bprojectItem\(/);
-assert.match(pressSource,/itemScale\(row\.bitmap,slot\.clientWidth,slot\.clientHeight\)/);
+assert.match(pressSource,/itemScale\(row\.bitmap,slot\.clientWidth,slot\.clientHeight,density\)/);
 assert.match(css,/\.uv-card\.uv-printed \.uv-subject\s*\{[^}]*visibility:hidden/);
 assert.doesNotMatch(css,/\.uv-film\s*\{[^}]*transform:/);
 // Card data retains the item palette, including on older saves.

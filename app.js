@@ -809,7 +809,8 @@ function ensurePoe2Items() {
 
 function poe2ItemArt(name, variant = "") {
   if (!poe2Items || activeGame() !== "poe2") return "";
-  const key = (variant && poe2Items.icons["@" + variant]) || poe2Items.icons[priceKey(name)];
+  // Older indexes only know the skill gem under the shared name.
+  const key = (variant && poe2Items.icons["@" + variant]) || (variant !== "Briarpatch" && poe2Items.icons[priceKey(name)]);
   return typeof key === "string" && /^[a-f0-9]{24}$/.test(key) ? "../poe2-items/" + key + ".webp" : "";
 }
 
@@ -1110,9 +1111,9 @@ function mountRankLiveIce(stage, canvas, baseImg, power = 1, rankId = "") {
     rankLiveRaf = requestAnimationFrame(tick);
     if (document.hidden) return;
     if (!stage.isConnected) return;
+    if (now - lastDraw < FRAME_MS - 0.5) return;
     if (!fit()) return;
     if (!(baseImg && baseImg.complete && baseImg.naturalWidth)) return;
-    if (now - lastDraw < FRAME_MS - 0.5) return;
     const prev = lastDraw || now;
     lastDraw = now;
     tAccum += Math.min(0.05, (now - prev) / 1000);
@@ -2232,7 +2233,7 @@ function syncCardClock(flush = false) {
   }
   if (result?.won) paintPackCount();
   if (result?.won || result?.unlocks.length) {
-    const notices = result.unlocks.map(s => s.name + " sleeve unlocked");
+    const notices = result.unlocks.map(s => s.name + " sleeve ready in Rewards");
     if (result.won) notices.unshift(result.won === 1 ? "Card pack earned" : result.won + " packs earned");
     if (!cardSaveWarning) showToast(notices.join(" · ") + " · Cards");
   }
@@ -7128,6 +7129,8 @@ function setOverlayScale(value) {
 }
 
 function appScaleValue() {
+  // PoE 2 uses a larger window. Keep the previous custom size for PoE 1.
+  if (activeGame() === "poe2") return 1.1;
   const value = Number(state.appScale);
   return Number.isFinite(value) ? Math.max(0.7, Math.min(1.65, Math.round(value * 100) / 100)) : 1;
 }
@@ -7139,6 +7142,7 @@ function syncAppScale() {
 }
 
 function setAppScale(value) {
+  if (activeGame() !== "poe1") return;
   const n = Number(value);
   if (!Number.isFinite(n)) return;
   const next = Math.max(0.7, Math.min(1.65, Math.round(n * 100) / 100));
@@ -13204,6 +13208,7 @@ function applyImportedState(next) {
   restorePoe1WealthState(imported);
   localStorage.setItem(STORAGE_KEY, JSON.stringify(imported));
   state = imported;
+  syncAppScale();
   if (state.activeGame === "poe2" && prices.league !== leagueId()) hydratePriceCache();
   applyTheme();
   render();
@@ -16162,7 +16167,7 @@ function renderSettings() {
               <option value="dark-matter"${state.mainWindowTheme === "dark-matter" ? " selected" : ""}>SSE Dark Matter</option>
             </select>
           </label>
-          ${uiSizeSettingHtml("app", "Main window", appScaleValue())}
+          ${activeGame() === "poe1" ? uiSizeSettingHtml("app", "Main window", appScaleValue()) : ""}
           ${uiSizeSettingHtml("overlay", "Trade popup", overlayScaleValue())}
         </div>
         ${tradePreviewButtonHtml()}

@@ -39,7 +39,13 @@ size.state.overlayScale=NaN;assert.equal(size.overlayScaleValue(),1);
 console.log('Popup size: default, 5% steps, persistence, bounds, invalid values and repeated requests passed.');
 
 let appSaves=0,appSynced=0,settingsSynced=0;const appSize=vm.createContext({state:{},save:()=>appSaves++,syncAppScale:()=>appSynced++,syncSizeSettings:()=>settingsSynced++});
-vm.runInContext(fn('appScaleValue')+fn('setAppScale'),appSize);
+vm.runInContext(fn('activeGame')+fn('appScaleValue')+fn('setAppScale'),appSize);
+assert.equal(appSize.appScaleValue(),1.1,'PoE 2 starts at 110%');
+appSize.state.appScale=.85;appSize.setAppScale(1.35);
+assert.equal(appSize.appScaleValue(),1.1,'Old settings do not shrink the PoE 2 window');
+assert.equal(appSize.state.appScale,.85);assert.equal(appSaves,0);
+appSize.state.activeGame='poe1';assert.equal(appSize.appScaleValue(),.85);
+delete appSize.state.appScale;
 assert.equal(appSize.appScaleValue(),1);appSize.setAppScale(1.1);assert.equal(appSize.state.appScale,1.1);assert.equal(appSaves,1);assert.equal(appSynced,1);assert.equal(settingsSynced,1);appSize.setAppScale(1.1);assert.equal(appSaves,1);
 appSize.setAppScale(5);assert.equal(appSize.appScaleValue(),1.65);
 appSize.setAppScale(0);assert.equal(appSize.appScaleValue(),0.70);

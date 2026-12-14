@@ -5,10 +5,10 @@ const source = fs.readFileSync('app.js', 'utf8');
 const fn = source.slice(source.indexOf('function applyImportedState(next) {'), source.indexOf('function samePath(a, b) {'));
 const original = { logs: [{ id: 'keep-me' }] };
 let stored = 'original';
-let failSave = false;
+let failSave = false, sizeSyncs = 0;
 const context = vm.createContext({
   state: original, STORAGE_KEY: 'test', defaultState: () => ({ logs: [], hunted: [], customBosses: [] }),
-  migrateTheme: t => t || {}, applyTheme() {}, render() {},
+  migrateTheme: t => t || {}, applyTheme() {}, render() {}, syncAppScale() { sizeSyncs++; },
   localStorage: { setItem(key, value) { if (failSave) throw Error('quota'); stored = value; } }
 });
 vm.runInContext(fn, context);
@@ -23,6 +23,7 @@ assert.throws(() => context.applyImportedState({ logs: [] }));
 assert.equal(context.state, original);
 failSave = false;
 context.applyImportedState({ logs: [{ id: 'imported', drops: [{ name: 'Divine Orb', qty: 1 }] }], customBosses: null });
+assert.equal(sizeSyncs, 1, "Apply window size only after a successful restore");
 assert.equal(context.state.logs[0].id, 'imported');
 assert.equal(context.state.customBosses.length, 0);
 assert.equal(JSON.parse(stored).logs[0].id, 'imported');
