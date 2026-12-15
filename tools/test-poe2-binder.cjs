@@ -9,6 +9,7 @@ let now = 0, storage, failed=false, draws=[], randomCalls=0;
 const clockMath=Object.create(Math);
 clockMath.random=()=>{ randomCalls++; return draws.shift() ?? .8; };
 const ctx = vm.createContext({
+  cardCacheReady:()=>true,
   Math:clockMath, performance:{now:()=>now},
   crypto:{ getRandomValues(array){ array[0]=0xcabb0000+randomCalls;return array; },randomUUID:()=>"test-trade" },
   window:{}, document:{hidden:true,querySelector:()=>null}, ui:{view:"dash"},
@@ -20,7 +21,7 @@ vm.runInContext(app.slice(app.indexOf("function recordBossKill("),app.indexOf("a
 const active=app.indexOf("function activeGame()");
 vm.runInContext(app.slice(active,app.indexOf("\n}",active)+2),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
-  "loadCatalog(); window.test={specialOnly, inventory, recentStash, readBinder, binderCollection, stashRows, fileStash, changeBinder, collectPack, tradeCopies, sleeveFor, sleeveFitFor, setSleeve, claimSleeve, CARD_SLEEVES, redeemReward};"),ctx);
+  "loadCatalog(); window.test={specialOnly, inventory, recentStash, readBinder, binderSpreads, stashBinder, binderCollection, stashRows, fileStash, changeBinder, collectPack, tradeCopies, sleeveFor, sleeveFitFor, setSleeve, loaderFor, planSleeve, claimSleeve, CARD_SLEEVES, redeemReward};"),ctx);
 const test=ctx.window.test;
 const inventory=()=>test.inventory(ctx.collectionReceipts());
 const book=()=>test.readBinder(inventory().counts);
@@ -184,10 +185,76 @@ for (const sleeve of test.CARD_SLEEVES.filter(s=>s.minutes)) {
 }
 reload();
 assert.equal(book().slots.get(17),holo);
+// A gap in the two-page view must not change physical pockets used by trades and sales.
+const pages=(slots,matches=null)=>Array.from(test.binderSpreads(slots,matches));
+assert.deepEqual(pages(book().slots),[0,16]);
+assert.deepEqual(pages(new Map()),[0]);
+assert.deepEqual(pages(new Map([[7,std],[14,holo],[19,std],[31,holo]])),[0,8,16,24]);
+assert.deepEqual(pages(book().slots,[]),[0]);
+assert.deepEqual(pages(book().slots,Array(9)),[0,8]);
+{
+  const original=storage;
+  const filed=book().slots;
+  const oldPlacement=new Map([[1,holo],[17,std]]);
+  assert(!test.stashBinder(oldPlacement));
+  assert(!test.stashBinder(new Map([[1,std]])));
+  assert(!test.stashBinder(new Map()));
+  assert.equal(storage,original);
+  failed=true;
+  assert.throws(()=>test.stashBinder(filed),/full/);
+  failed=false;
+  assert.deepEqual([...book().slots],[...filed]);
+  assert(test.stashBinder(filed));
+  reload();
+  assert.equal(book().slots.size,0);
+  const emptied=JSON.parse(original);
+  emptied.poe2Cards.slots={};
+  assert.deepEqual(JSON.parse(storage),emptied);
+  storage=original;
+  reload();
+}
+console.log("PASS hidden empty spreads, filtered counts, stash all, stale layouts, rollback and sleeves.");
 assert.equal(test.sleeveFor(holo).id,"prism");
 // A legacy colour-only save has the same unlocks and can change fit independently.
 delete ctx.state.poe2Cards.sleeveFits;
 assert.equal(test.sleeveFitFor(holo),"penny");
+for(const fit of ["perfect-loader","penny-loader"]){
+  assert(sleeveCard(holo,"prism",fit));
+  reload();
+  assert.equal(test.sleeveFitFor(holo),fit);
+  assert.equal(test.sleeveFor(holo).id,"prism");
+  assert.equal(test.loaderFor(holo),"clear");
+  assert.equal(book().slots.get(17),holo);
+}
+// The three rack tabs operate one layer at a time. A loader can change
+// colour or come off without rewriting the underlying sleeve.
+for(const inner of ["penny","perfect"]){
+  const apply=(design,shape)=>{
+    const next=test.planSleeve(holo,design,shape);
+    return sleeveCard(holo,next.id,next.fit,next.loader);
+  };
+  assert(sleeveCard(holo,"prism",inner));
+  assert(!apply("resin","loader"));
+  assert.equal(test.sleeveFitFor(holo),inner);
+  assert(apply("glacier","loader"));
+  reload();
+  assert.equal(test.loaderFor(holo),"glacier");
+  assert.equal(test.sleeveFitFor(holo),inner+"-loader");
+  assert.equal(test.sleeveFor(holo).id,"prism");
+  failed=true;
+  assert.throws(()=>apply("clear","loader"),/full/);
+  failed=false;
+  assert.equal(test.loaderFor(holo),"glacier");
+  assert(apply("cinder","loader"));
+  assert.equal(test.loaderFor(holo),"cinder");
+  assert(apply("bare"));
+  reload();
+  assert.equal(test.sleeveFitFor(holo),inner);
+  assert.equal(test.sleeveFor(holo).id,"prism");
+  assert.equal(ctx.state.poe2Cards.sleeveLoaders[holo],undefined);
+  assert(apply("bare"));
+  assert.equal(test.sleeveFor(holo).id,"bare");
+}
 assert.equal(sleeveCard(holo,"prism","__proto__"),false);
 assert.equal(sleeveCard(holo,"prism","loader"),true);
 assert.equal(sleeveCard(std,"clear","perfect"),true);

@@ -49,9 +49,9 @@ console.log('Backup import: invalid inputs preserve data; storage failure preser
 
 const progress={
   elapsed:3150000, packMisses:5, welcomeClaimed:true, tybtClaimed:true, claimedSleeves:['clear','cinder'],
-  sleeves:{'Voices/gold':'cinder'}, sleeveFits:{'Voices/gold':'perfect'}, slots:{4:'Voices/gold'},
+  sleeves:{'Voices/gold':'clear'}, sleeveFits:{'Voices/gold':'perfect-loader'}, sleeveLoaders:{'Voices/gold':'cinder'}, slots:{4:'Voices/gold'},
   exchanges:[{from:'chaos',to:'divine',debit:300,credit:10}],
-  packs:[{at:100,uniqueBox:{seed:4,purchase:{type:'divine'}}},
+  packs:[{at:100,uniqueBox:{seed:4,locked:true,purchase:{type:'eclipse'}}},
     {at:120,uniqueBox:{seed:9,item:'Voices',finish:'gold',extraCards:[{seed:8,item:'Bramblejack'}]}}]
 };
 const legacy={at:14,uniqueBox:{seed:9,item:'currency-divine',sale:{divines:1}}};

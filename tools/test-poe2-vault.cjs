@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const app = fs.readFileSync("app.js", "utf8");
 const vault = fs.readFileSync("unique-vault.js", "utf8");
 const data = fs.readFileSync("unique-vault-data.js", "utf8");
-const ctx = vm.createContext({ window: {}, state: {logs:[], activeGame:"poe2"} });
+const ctx = vm.createContext({ window: {}, state: {logs:[], activeGame:"poe2"}, cardCacheReady:()=>true });
 vm.runInContext(data, ctx);
 vm.runInContext(app.slice(app.indexOf("function recordBossKill("), app.indexOf("async function openUniqueVault")), ctx);
 const start = app.indexOf("function activeGame()");
@@ -112,7 +112,7 @@ assert.equal([...pool.values()].filter(x=>x.name==="Grand Spectrum").length,3);
 assert.ok(pool.get("Apron_of_Emiran").mods.includes("Bleeding you inflict is Aggravated"));
 
 // Only reserved tickets in the original Special interval can award gold.
-const bins = [["holo",990],["holo",10],["standard",9000]];
+const bins = [["holo",991],["holo",9],["standard",9000]];
 let bucket = 0;
 for (const [name,weight] of bins) {
   const firstSeed = Math.ceil(bucket*2**32/10000);
@@ -133,7 +133,7 @@ for(const ticket of [950,965,989]) {
   assert.equal(reward(Math.ceil(seed/2),.05).finish,"holo");
 }
 assert.deepEqual(Array.from(ctx.window.test.finishes,({id,weight})=>[id,weight]),
-  [["standard",9000],["holo",990],["gold",10]]);
+  [["standard",9000],["holo",991],["gold",9]]);
 assert.deepEqual(Array.from(ctx.window.test.finishes,f=>f.name),
   ["Standard","Holofoil","Special Holofoil"]);
 assert.doesNotMatch(vault,/uv-tier|data-print="reverse"|Reverse Holo|Hyper Rare/);
@@ -344,6 +344,10 @@ assert.equal(revealed.foil,true);
 assert.equal(reward(4294967295).foil,false);
 assert.equal(collectPack(second.uniqueBox),undefined); // Cannot skip a sealed pack.
 const originalPack=first.uniqueBox;
+ctx.cardCacheReady=()=>false;
+assert.equal(collectPack(originalPack),undefined);
+assert.equal(JSON.stringify(logs),before);
+ctx.cardCacheReady=()=>true;
 ctx.save=()=>{throw Error("Storage full")};
 assert.throws(()=>collectPack(originalPack),/Storage full/);
 assert.equal(first.uniqueBox,originalPack);
@@ -396,7 +400,8 @@ const mass=[0,0,0,0,0,0,0], draws=mass.slice();
 const exclusive=[
     "Voices","Headhunter","Mageblood","Temporalis","The_Last_Flame",
     "Kalandras_Touch","Runeseekers_Call","Rite_of_Passage",
-    "Grand_Spectrum_Emerald","Grand_Spectrum_Ruby","Grand_Spectrum_Sapphire","The_Adorned"
+    "Grand_Spectrum_Emerald","Grand_Spectrum_Ruby","Grand_Spectrum_Sapphire","The_Adorned",
+    "The_Gnashing_Sash"
   ];
 for(const x of pool.values())if(!exclusive.includes(x.id))mass[x.tier??6]+=allWeights[x.tier]??12;
 const total=mass.reduce((a,b)=>a+b);
@@ -412,12 +417,13 @@ for(let i=0;i<50000;i++){
   draws[pool.get(item).tier??6]++;
 }
 assert.ok(repeated);
-assert.equal(seen.size,pool.size-exclusive.length);
+assert(!seen.has("Thunderstep"));
+assert.equal(seen.size,pool.size-exclusive.length-1);
 assert(exclusiveDraws<2);
 mass.forEach((m,i)=>assert.ok(Math.abs(draws[i]-(50000-exclusiveDraws)*m/total)<6*Math.sqrt(50000*m/total)+1));
 // A guaranteed Voices ticket only wins within a Special finish range,
 // including a duplicate trade. No socket-specific text or ordinary draws.
-for(const [seed,chance] of [[425205000,.1],[212605000,.05]]){
+for(const [seed,chance] of [[425635000,.1],[212820000,.05]]){
   const pull=reward(seed,chance);
   assert.equal(pull.item,"Voices");
   assert.equal(pull.finish,"gold");
@@ -445,7 +451,8 @@ for(let i=0;i<20000;i++){
   tradeRuns[f]=(tradeRuns[f]||0)+1;
 }
 assert.deepEqual(tradeRuns,{standard:19000,holo:1000});
-assert.equal(reward(212605012,.05).finish,"holo");
+assert.equal(reward(212820012,.05).item,"The_Gnashing_Sash");
+assert.equal(reward(212820000+exclusive.length,.05).finish,"holo");
 
 // Exact market thresholds, base/variant mismatches, weak data, expiry and
 // league isolation. A seeded draw captures the price at the time of opening.
@@ -455,12 +462,15 @@ const feed=(...rows)=>({league,fetchedAt:Date.now(),tables:{UniqueArmours:rows}}
 const apron=pool.get(id), row=(...rows)=>priceTable(feed(...rows)).items.get(id);
 const voicePrice=pool.get("Voices");
 const voiceTable=priceTable(feed(listed(voicePrice,1),listed(voicePrice,200,{variant:"4 sockets"}),listed(apron,500)));
+for(const rank of [0,1]){
+  assert(card(pool.get("The_Gnashing_Sash"),rank).includes("<b>402</b><i>/</i>493</span>"));
+}
 for(const id of exclusive){
   const sticker="S"+String(exclusive.indexOf(id)+1).padStart(2,"0");
-  assert(card(pool.get(id),2).includes("<b>"+sticker+"</b><i>/</i>12</span>"),id);
+  assert(card(pool.get(id),2).includes("<b>"+sticker+"</b><i>/</i>"+exclusive.length+"</span>"),id);
   assert(!voiceTable.items.has(id));
   assert(voiceTable.specials.has(id));
-  for(const [base,chance] of [[425205000,.1],[212605000,.05]]){
+  for(const [base,chance] of [[425635000,.1],[212820000,.05]]){
     const ticket=base+exclusive.indexOf(id);
     const rare=reward(ticket,chance);
     assert.equal(rare.item,id);
@@ -488,13 +498,13 @@ for(const mixed of [listed(ruby,40),listed(ruby,40,{marketAt:Date.now()-7200001}
 }
 assert.equal(lookup.specials.get(ruby.id).tier,5);
 assert.equal(lookup.specials.get(emerald.id).tier,0);
-// Prefer an exact jewel quote whether it raises or lowers the price tier.
-// A sibling base and non-jewel items must keep their normal valuations.
+// The plain listing wins over an old unidentified quote. A jewel
+// without a comparable listing still gets its exact-base trade value.
 ctx.cardTradeQuote=item=>item===ruby?{amount:23,unit:"divine",at:Date.now()}:undefined;
 const jewelFeed=feed(listed(ruby,.01),listed(emerald,30),listed(apron,70));
 const cached=priceTable(jewelFeed);
-assert.equal(cached.specials.get(ruby.id).tier,0);
-assert.equal(cached.specials.get(ruby.id).divine,23);
+assert.equal(cached.specials.get(ruby.id).tier,5);
+assert.equal(cached.specials.get(ruby.id).divine,.01);
 assert.equal(cached.specials.get(emerald.id).divine,30);
 assert.equal(cached.items.get(apron.id).divine,70);
 // Only regular cards contribute to the market weight and bracket counts.
@@ -504,9 +514,9 @@ ctx.cardTradeQuote=item=>item===regularJewel?{amount:27,unit:"divine",at:Date.no
 const corrected=priceTable(jewelFeed);
 assert.equal(corrected.traded,1);
 assert.equal(corrected.items.get(regularJewel.id).divine,27);
-assert.equal(corrected.items.get(regularJewel.id).weight,14);
+assert.equal(corrected.items.get(regularJewel.id).weight,13.86);
 ctx.cardTradeQuote=item=>item===emerald?{amount:.01,unit:"divine",at:Date.now()}:undefined;
-assert.equal(priceTable(jewelFeed).specials.get(emerald.id).tier,5);
+assert.equal(priceTable(jewelFeed).specials.get(emerald.id).tier,0);
 delete ctx.cardTradeQuote;
 const sample=pool.get(reward(0).item);
 ctx.leagueId=()=>league;
@@ -557,6 +567,10 @@ for(const wrong of [selected.slice(1),[...selected,selected[0]],Array(5).fill(se
 ctx.state.activeGame="poe1";
 assert.equal(tradeCopies(selected),undefined);
 ctx.state.activeGame="poe2";
+ctx.cardCacheReady=()=>false;
+assert.equal(tradeCopies(selected),undefined);
+assert.equal(JSON.stringify(ctx.state.logs),untouched);
+ctx.cardCacheReady=()=>true;
 assert.equal(saves,0);
 ctx.save=()=>{throw Error("quota")};
 assert.throws(()=>tradeCopies(selected),/quota/);

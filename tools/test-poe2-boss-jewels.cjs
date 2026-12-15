@@ -70,6 +70,7 @@ async function verify(){
 async function autoChecks() {
   const prism="Prism of Belief", league="Conquerors of Wraeclast";
   const cacheKey="poe2-exile-ledger-boss-unid-v1";
+  const readyKey="sse-poe2-card-prices-v2:"+league;
   const store=new Map(), calls=[];
   let now=1800000000000, reply;
   const good=(amount,which=league)=>({league:which, currency:"divine", amount, listings:8,
@@ -80,7 +81,7 @@ async function autoChecks() {
       state:{poe2CardsEnabled:true},game:"poe2", selectedBoss:"arbiter-of-ash", league, companionVisible:true, ui:{view:"dash"},
       window:{chrome:{webview:{}},navigator:{onLine:true}},
       document:{hidden:false,querySelectorAll:()=>[],getElementById:()=>null},
-      localStorage:{getItem:k=>store.get(k),setItem:(k,v)=>{assert([cacheKey,"sse-poe2-card-trade-pace-v1","sse-poe2-card-prices-ready-v1:"+league].includes(k));store.set(k,v)}},
+      localStorage:{getItem:k=>store.get(k),setItem:(k,v)=>{assert([cacheKey,"sse-poe2-card-trade-pace-v1",readyKey].includes(k));store.set(k,v)}},
       Date:class extends Date {static now(){return now}},
       setTimeout:(fn,ms)=>{assert.ok(!timer);timer={fn,at:now+ms};return timer},
       clearTimeout:id=>{if(timer===id)timer=null},
@@ -295,7 +296,7 @@ async function autoChecks() {
   // Use the real Cards gate against a synthetic full catalogue, with six
   // omitted prices, one empty response and a later poe.ninja recovery.
   store.clear();calls.length=0;
-  const missing=["Belmunds_Bane",palm.id,"Split_Personality",sash.id,"Thunderstep","Voices"];
+  const missing=["Belmunds_Bane",palm.id,"Split_Personality",sash.id,"Trampletoe","Voices"];
   const packView=()=>{
     const tab=setupCards();
     tab.window.SSECardEdition=data.window.SSECardEdition;
@@ -307,12 +308,24 @@ async function autoChecks() {
       (tables[category]??=[]).push({name:item.name,baseType:item.base,divine:1,listings:15});
     }
     tab.prices={tables,league,fetchedAt:now,exaltedPerDivine:150};
+    vm.runInContext(app.slice(app.indexOf("function hourStamp("),app.indexOf("function rarityLabel(")),tab);
     vm.runInContext(fs.readFileSync("unique-vault.js","utf8").replace("window.SSEVault = { open, refresh, updateTime };",
-      'const nodes={};dialog={isConnected:true,querySelector:key=>nodes[key]??={removeAttribute(){}}};snapshot={sealed:2,queue:new Map([["standard",{}]]),next:{seed:1}};'+
-      'loadCatalog();packRun={phase:"sealed"};window.gate={ready:updatePackLock,find,view:checkCardPrice,background(){dialog=null;refresh()},get market(){return market}};'),tab);
+      'const nodes={};dialog={isConnected:true,querySelector:key=>nodes[key]??={matches(){return true}}};snapshot={sealed:2,queue:new Map([["standard",{}]]),next:{seed:1}};'+
+      'loadCatalog();packRun={phase:"sealed"};window.gate={ready:updatePackLock,offerFor,find,view:checkCardPrice,background(){dialog=null;refresh()},get market(){return market}};'),tab);
     return tab;
   };
+  // A previous installation's ready flag and fresh-looking prices must
+  // not bypass the one-time update or skip a missing trade price.
+  store.set("sse-poe2-card-prices-ready-v1:"+league,"1");
+  store.set(cacheKey,JSON.stringify([{name:palm.name,base:palm.base,league,unique:true,unit:"divine",amount:3,at:now-1000}]));
   v=packView();
+  v.prices.fetchedAt=now-1000;
+  assert(!v.window.gate.ready());
+  assert.equal(v.window.gate.find("tradebar").value,0);
+  assert.equal(v.window.gate.offerFor(palm,0).ticks,0,"No stale payout on upgrade");
+  assert.equal(calls.length,0,"No gap lookups against the previous snapshot");
+  assert.equal(store.get(readyKey),String(now));
+  v.prices.fetchedAt=now;
   const complete=v.prices.tables;
   v.prices.tables={UniqueWeapons:complete.UniqueWeapons};
   assert.equal(v.window.gate.ready(),false);
@@ -324,8 +337,9 @@ async function autoChecks() {
   reply=()=>calls.at(-1).name==="Voices"?{league,listings:0,url:good(1).url}:good(70);
   assert(!ready());assert(!ready());await flush();
   assert.equal(v.window.gate.market.gaps.size,6);
+  assert.equal(v.window.gate.offerFor(palm,0).ticks,0,"Pending trade still has the old price");
   assert.equal(v.window.gate.find("tear").disabled,true);
-  assert.equal(v.window.gate.find("open").textContent,"View pack");
+  assert.equal(v.window.gate.find("tear").textContent,"Pack sealed");
   assert.equal(calls[0].name,"Belmund's Bane");
   await v.tick(9999);assert.equal(calls.length,1);
   await v.tick(10001);assert.equal(calls.length,3);
@@ -336,17 +350,25 @@ async function autoChecks() {
   assert.deepEqual(calls.map(c=>c.at-begin),[0,10000,20000,320000,330000,340000]);
   assert.equal(new Set(calls.map(key)).size,6);
   assert(!ready());
-  assert.match(v.window.gate.find("packprices").title,/Voices · No listing/);
-  assert.doesNotMatch(v.window.gate.find("packprices").title,/\d+:\d+|Next check|Retry in/);
-  assert.match(fs.readFileSync("unique-vault.js","utf8"),/role="status">Loading pack drop rates<\/div>/);
-  assert.equal(v.window.gate.find("packpricesbar").value,5);
-  assert.equal(v.window.gate.find("packpricesbar").max,6);
-  assert.equal(v.window.gate.market.items.get("Belmunds_Bane").weight,7);
+  assert.equal(v.window.gate.find("nextodds").textContent,"After first check");
+  assert.equal(v.window.gate.find("nexttrade").textContent,"05:00");
+  const source=fs.readFileSync("unique-vault.js","utf8");
+  assert.doesNotMatch(source,/priceMeter|paintPriceMeter|data-v-(?:packprices|wrapprices|checknow)/);
+  assert.equal(source.match(/<progress data-v-tradebar/g).length,1);
+  assert.equal(v.window.gate.find("tradebar").value,83);
+  assert.equal(v.window.gate.find("checkcount").textContent,"83%");
+  assert.equal(v.window.gate.market.items.get("Belmunds_Bane").weight,6.93);
+  assert(v.window.gate.offerFor(palm,0).ticks>0,"A fresh quote can be sold");
   await v.tick(299999);assert(!ready());assert.equal(calls.length,6);
   reply=good(12);await v.tick(1);assert(!ready());await flush();
   assert(ready());assert(ready());assert.equal(calls.length,7);
+  assert.equal(v.window.gate.find("checkcount").textContent,"✓");
+  assert.equal(v.window.gate.find("tradebar").value,100);
+  assert.equal(v.window.gate.find("nexttrade").textContent,"3:49:20");
+  assert.equal(v.window.gate.find("nextodds").textContent,v.window.gate.find("nextninja").textContent);
+  assert.equal(store.get(readyKey),"ready");
   assert.equal(v.window.gate.find("tear").disabled,false);
-  assert.equal(v.window.gate.find("open").textContent,"Open pack");
+  assert.equal(v.window.gate.find("tear").textContent,"Tear open");
   assert.equal(calls.at(-1).name,"Voices");assert(calls.at(-1).unidentified);
   v=packView();assert(ready());assert.equal(calls.length,7);
   await v.tick(begin+hour-now);
@@ -381,7 +403,7 @@ async function autoChecks() {
   // search the desktop reports a hidden name as the base, e.g. "Ruby".
   store.clear();calls.length=0;
   const gapCard=id=>catalog.find(item=>item.id===id);
-  const split=gapCard("Split_Personality"), boots=gapCard("Thunderstep");
+  const split=gapCard("Split_Personality"), boots=gapCard("Trampletoe");
   const seedRows=[dagger,palm,sash].map(({name,base})=>({name,base,league,unique:true,unit:"divine",amount:13,at:now}));
   const due=now-4*hour-1000;
   seedRows.push({name:voice.name,base:voice.base,league,unit:"divine",amount:518,at:due});
@@ -394,7 +416,7 @@ async function autoChecks() {
     if(c.name===boots.name)return {league,name:boots.name,listings:0,url:good(1).url};
     return {...good(521),name:"Sapphire"};
   };
-  assert(!ready());assert.equal(v.window.gate.find("packpricesbar").value,3);
+  assert(!ready());assert.equal(v.window.gate.find("tradebar").value,50);
   await flush();await v.tick(20000);
   assert.deepEqual(calls.map(c=>c.name),[split.name,boots.name,voice.name]);
   assert(calls.every(c=>c.bust && c.exactBase));
@@ -402,8 +424,8 @@ async function autoChecks() {
   assert.equal(calls[0].corrupted,undefined);
   assert.equal(v.cardTradeQuote(split).amount,59);
   assert.equal(v.cardTradeQuote(voice).amount,521);
-  assert(!ready());assert.equal(v.window.gate.find("packpricesbar").value,5);
-  assert.match(v.window.gate.find("packprices").title,/Thunderstep · No listing/);
+  assert(!ready());assert.equal(v.window.gate.find("tradebar").value,83);
+  assert.equal(v.window.gate.find("checkstate").textContent,"First price check");
   v=packView();assert(!ready());await v.tick(299999);
   assert.equal(calls.length,3);
   reply={...good(5),name:boots.name,currency:"chance",offers:[{amount:5,currency:"chance"},{amount:3,currency:"divine"}]};
@@ -481,6 +503,32 @@ async function autoChecks() {
   await v.tick(1);assert.equal(calls.length,2);
   assert.equal(calls[1].at-calls[0].at,420000);
   console.log("Longer trade cooldown survives restarting Cards.");
+
+  // These four have exact listings. Looking at every item must not add
+  // any work ahead of the real gaps, even with an empty collection.
+  store.clear();calls.length=0;
+  store.set(readyKey,"ready");
+  v=packView();
+  for(const name of ["Controlled Metamorphosis","Flesh Crucible","Heroic Tragedy","Undying Hate"]){
+    const item=catalog.find(c=>c.name===name);
+    v.window.gate.view(item);
+    assert.equal(v.window.gate.market.items.get(item.id).divine,1);
+    assert(!v.cardTradePending(item));
+  }
+  assert.equal(calls.length,0);
+  reply=()=>{if(calls.length===1)throw Error("timed out");return good(8)};
+  assert(ready());await flush();
+  assert(!v.packTradeState(dagger).priced);
+  assert(v.packTradeState(palm).queued && !v.packTradeState(palm).pending);
+  await v.tick(300000);assert(ready());
+  await v.tick(350000);assert(ready());await flush();
+  assert.equal(calls.length,7);
+  assert.equal(calls.at(-1).name,dagger.name);
+  for(const id of missing)assert(v.packTradeState(gapCard(id)).priced);
+  await v.tick(4*hour);v.prices.fetchedAt=now;
+  v.window.gate.background();await flush();await v.tick(350000);
+  assert.deepEqual(calls.slice(7).map(c=>c.name).sort(),missing.map(id=>gapCard(id).name).sort());
+  console.log("All listed jewels stay visible. Every gap rechecks after four hours and a timeout retries sooner.");
 }
 
 verify().then(autoChecks).catch(error=>{console.error(error);process.exitCode=1;});

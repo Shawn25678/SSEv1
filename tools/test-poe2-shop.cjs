@@ -6,6 +6,7 @@ const app=read("app.js"),vault=read("unique-vault.js");
 const league="PoE 2";
 let saved,fail=false;
 const ctx=vm.createContext({
+  cardCacheReady:()=>true,
   window:{},state:{activeGame:"poe2",logs:[]},
   leagueId:()=>league,
   crypto:{getRandomValues(a){a[0]=0xfeeeeeee;return a;},randomUUID:()=>"shop-trade"},
@@ -19,7 +20,7 @@ const start=app.indexOf("function activeGame()");
 vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),ctx);
 vm.runInContext(app.slice(app.indexOf("function ninjaUniqueType("),app.indexOf("function poe1UniqueTablesFor(")),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
- "loadCatalog();window.shop={tablePrint,observeRows,serial,jesterPack,claimJesterPack,shopProducts,doubleResin,dropInfo,canPull,nextPackId,highDrop,burstStrength,burstColours,cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,openOwned(d){dialog=d;try{unseal();}finally{dialog=null;}},get market(){return market}};"),ctx);
+ "loadCatalog();window.shop={chanceText,ratePercent,bestCurrencyOdds,pct,wheelPrizes,wheelSlices,spinIndex,claimSpin,dailyPrize,dailyBounties,bountyDay,quoteBounty,occupiedRanges,packRateRow,rateSummary,itemTableFor,rangeChance,refundOffers,acceptRefund,redeemReward,finishPercent,tablePrint,observeRows,holdPack,serial,jesterPack,claimJesterPack,shopProducts,doubleResin,dropInfo,canPull,nextPack,highDrop,burstStrength,burstColours,cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,stashTiles,stashEntries,stashStacks,pileWrappers,get market(){return market}};"),ctx);
 const t=ctx.window.shop;
 // Drawing the shelf must work with just Image, without creating a canvas or WebGL context.
 {
@@ -69,7 +70,9 @@ const box=(finish,seed=32)=>({at:seed,uniqueBox:{item:"Temporalis",seed,finish,f
 const gold="Temporalis/gold",holo="Temporalis/holo";
 const quote=(key,n=1)=>t.quoteSale(new Map([[key,n]]),stock());
 const item=t.pool.get("Temporalis");
-assert.deepEqual(Array.from(t.packs,p=>p.divines),[1,2,3,5,67,undefined]);
+assert.deepEqual(Array.from(t.packs,p=>p.price),[185,2,4,2,100,undefined]);
+assert.equal(t.packs[0].dailyPrice,100);
+assert.deepEqual(Array.from(t.offers,p=>p.unit),["exalted","divine","divine","divine","divine","divine"]);
 // The 67 Pack has one durable free receipt, an exclusive promo and one normal Holofoil.
 {
   const prior=ctx.state, priorRate=t.market.exaltedPerDivine;
@@ -156,41 +159,95 @@ assert.deepEqual(Array.from(t.packs,p=>p.divines),[1,2,3,5,67,undefined]);
   t.market.exaltedPerDivine=priorRate;
   console.log("PASS 67 Pack free claim, rollback, protected 1/1, 67 Ex collector value, regular Holofoil, sales and persistence.");
 }
-// The mixed inventory button opens a dedicated chooser without spending a
-// pack. Adding a new timed pack updates the same dialog.
+// One tile per stack and a separate lock per copy, even at identical times.
 {
   const profile=ctx.state;
   const rows=["mirror","currency","currency"].map((type,seed)=>({at:1,uniqueBox:{seed,purchase:{type}}}));
   ctx.state={activeGame:"poe2",logs:[],poe2Cards:{packs:rows}};
-  ctx.document={};ctx.clearTimeout=clearTimeout;
-  const picker={showModal(){assert(!this.open);this.open=true;}};
-  const choices={dataset:{},querySelectorAll:()=>[],firstElementChild:{focus(){}}};
-  const nodes={"[data-v-packpicker]":picker,"[data-v-packchoices]":choices,"[data-v-tip]":{}};
-  const mock={isConnected:true,querySelector:name=>{assert(name in nodes,name);return nodes[name];}};
-  t.openOwned(mock);
-  assert(picker.open);
-  assert.deepEqual([...choices.innerHTML.matchAll(/data-choose-owned="([^"]+)"/g)].map(m=>m[1]),["currency","mirror"]);
-  assert(choices.innerHTML.includes("2 sealed"));
-  assert.doesNotMatch(choices.innerHTML,/\bBuy\b|data-product|data-cost/);
+  const shelf=()=>{
+    const entries=t.stashEntries(stock());
+    return t.stashTiles(entries,entries[0]);
+  };
+  const choices=shelf();
+  const fan=t.pileWrappers({queue:new Map([["standard",{count:40}],["currency",{count:4}]]),held:new Map([["mirror",{count:1}]])});
+  assert.equal(fan.length,9);
+  assert.equal(fan.at(-1),"mirror");
+  assert(fan.includes("standard") && fan.includes("currency"));
+  assert.deepEqual([...choices.matchAll(/data-pack="([^"]+)"/g)].map(m=>m[1]),["currency","currency","mirror"]);
+  assert(choices.includes("Preview Currency Pack #02"));
+  assert.doesNotMatch(choices,/\bBuy\b|data-product|data-cost/);
+  const stacks=t.stashStacks(t.stashEntries(stock()));
+  const grouped=t.stashTiles([...stacks.values()].map(items=>items[0]),null,stacks);
+  assert.equal(stacks.get("currency").length,2);
+  assert.equal(grouped.match(/<article /g).length,2);
+  assert.equal(grouped.match(/data-hold=/g).length,1);
+  assert.match(grouped,/View stack of 2 Currency Packs, 0 locked/);
+  assert.equal(grouped.match(/data-inspect-owned/g).length,2);
+  assert.equal(grouped.match(/data-view-stack/g).length,1);
+  const tileText=html=>html.replace(/<[^>]*>/g,"").trim();
+  assert.equal(tileText(choices),"");
+  assert.equal(tileText(grouped),"View stack");
   const repeat={product:t.currencyPack,sealed:rows[1].uniqueBox};
-  assert.equal(t.nextPackId(repeat,stock()),"currency");
-  assert.equal(t.nextPackId({product:t.packs[0]},stock()),undefined);
-  const carton={carton:{stage:"open"},next:{purchase:{type:"booster",inside:"currency"}}};
-  const mixed={queue:new Map([...stock().queue,["booster",carton]])};
-  assert.equal(t.nextPackId(repeat,mixed),"currency");
-  assert.equal(t.nextPackId({...repeat,sealed:carton.next},mixed),"booster");
+  assert.equal(t.nextPack(repeat,stock())?.id,"currency");
+  assert.equal(t.nextPack({product:t.packs[0]},stock())?.id,undefined);
+  const carton={receipt:{},stage:"open",next:{purchase:{type:"booster",inside:"currency"}}};
+  const mixed={queue:new Map([...stock().queue,["booster",{carton,next:carton.next}]]),cartons:[carton]};
+  assert.equal(t.nextPack(repeat,mixed)?.id,"currency");
+  const inBox={...repeat,receipt:carton.receipt,sealed:carton.next};
+  assert.equal(t.nextPack(inBox,mixed).receipt,carton.receipt);
+  assert.equal(t.nextPack(inBox,mixed).packet,undefined,"Next pack returns to the box without taking one");
+  carton.receipt.locked=true;
+  assert.equal(t.nextPack(inBox,mixed),undefined);
   mixed.queue.delete("currency");
-  assert.equal(t.nextPackId(repeat,mixed),"booster");
-  carton.carton.stage="wrapped";
-  assert.equal(t.nextPackId(repeat,mixed),undefined);
-  carton.carton.stage="open";carton.next.purchase.inside="eclipse";
-  assert.equal(t.nextPackId(repeat,mixed),undefined);
+  assert.equal(t.nextPack(inBox,mixed),undefined);
+  delete carton.receipt.locked;
+  assert.equal(t.nextPack(repeat,mixed)?.id,"booster");
+  carton.stage="wrapped";
+  assert.equal(t.nextPack(repeat,mixed),undefined);
+  carton.stage="open";carton.next.purchase.inside="eclipse";
+  assert.equal(t.nextPack(repeat,mixed),undefined);
+  const other={receipt:{},stage:"open",next:{purchase:{type:"booster",inside:"currency"}}};
+  mixed.cartons.push(other);
+  assert.equal(t.nextPack(inBox,mixed).receipt,carton.receipt,"Stay with this box even when a different type is exposed");
+  assert.equal(t.nextPack(repeat,mixed).receipt,other.receipt);
+  other.receipt.locked=true;
+  mixed.cartons.shift();
+  assert.equal(t.nextPack(inBox,mixed),undefined);
   assert.equal(stock().sealed,3);
   rows.push({at:2,uniqueBox:{seed:112}});
-  t.openOwned(mock);
-  assert(choices.innerHTML.includes("Standard Pack"));
+  assert(shelf().includes("Standard Pack"));
   assert.equal(stock().sealed,4);
-  ctx.state=profile;delete ctx.document;delete ctx.clearTimeout;
+  const prior=stock(),sealed=prior.queue.get("currency").next;
+  const second=prior.loosePacks.find(b=>b!==sealed && t.packFor(b)===t.currencyPack);
+  assert(!t.holdPack("mirror",true,second));
+  assert(t.holdPack("currency",true,second));
+  assert(!sealed.locked && second.locked && stock().queue.get("currency").next===sealed);
+  assert(t.holdPack("currency",false,second));
+  fail=true;
+  assert.throws(()=>t.holdPack("currency",true),/full/);
+  fail=false;
+  assert(!Object.hasOwn(sealed,"locked"));
+  assert(t.holdPack("currency",true));
+  assert(!t.collectPack(sealed,prior));
+  assert.equal(stock().queue.get("currency").count,1);
+  assert.notEqual(stock().queue.get("currency").next,sealed);
+  assert(t.holdPack("currency",true));
+  assert(t.holdPack("standard",true));
+  assert(t.holdPack("mirror",true));
+  reload();
+  assert.equal(stock().held.get("currency").count,2);
+  assert.equal(stock().sealed,4);
+  assert.equal(stock().queue.size,0);
+  assert.equal(stock().next,undefined);
+  assert.equal(t.nextPack(repeat,stock())?.id,undefined);
+  assert(shelf().includes("Unlock"));
+  assert(!t.holdPack("currency",false,second));
+  assert(t.holdPack("currency",false));
+  assert.equal(stock().held.get("currency").count,1);
+  assert.equal(t.nextPack(repeat,stock())?.id,"currency");
+  assert.equal(stock().next.seed,sealed.seed);
+  assert.equal(stock().sealed,4);
+  ctx.state=profile;
 }
 const regular=t.packs.slice(0,3);
 const currencyRows=()=>Array.from(t.currencies.values(),(item,i)=>({
@@ -198,14 +255,28 @@ const currencyRows=()=>Array.from(t.currencies.values(),(item,i)=>({
 }));
 // The front and the printed odds must stay in sync with sealed packs and cards.
 assert.deepEqual(Array.from(t.packs,p=>p.orb),[undefined,"exalted","divine","chaos","mirror",undefined]);
-const wrapperOdds=[["90%","≈10%","≈1/416,667"],["60%","≈40%","≈1/20,833"],["0%","≈99.99%","≈1/8,333"]];
+assert.equal(t.chanceText(.0999974),"10%");
+assert.equal(t.chanceText(.399948),"39.99%");
+assert.equal(t.chanceText(.0000026),"≈1 in 384,615");
+assert.equal(t.ratePercent(.00000234),"0.000234%");
+assert.equal(t.ratePercent(1/12006),"0.00833%");
+assert.equal(t.ratePercent(1/114457),"0.000874%");
+assert.equal(t.ratePercent(0),"0%");
+assert.equal(t.ratePercent(1),"100%");
+assert.equal(t.ratePercent(1e-14),"<0.000001%");
+assert.equal(t.ratePercent(.9999999),">99.99%");
+assert.equal(t.chanceText(.9999999),">99.99%");
+assert.equal(t.chanceText(0),"0%");
+assert.equal(t.pct(3,0),"—");
+assert.equal(t.pct(14,150000),"≈1 in 10,714");
+const wrapperOdds=[["90%","10%","≈1/427,350"],["50%","50%","≈1/23,742"],["0%","100%","≈1/9,497"]];
 for(const [i,pack] of regular.entries()){
   const svg=decodeURIComponent(t.foilPlate(pack));
   assert(svg.includes(pack.name.toUpperCase()) && svg.includes("1ST EDITION") && svg.includes("2026"));
   assert(svg.includes(">11</tspan> CARDS"));
   const back=svg.slice(svg.indexOf('id="back-etch"'));
   assert(back.includes(">1 currency card</text>") && back.includes(">10 item cards</text>"));
-  assert(back.includes("Items 1–9 are Standard.") && !back.includes("<rect"));
+  assert(back.includes(["Items 1–9 are Standard.","Items 1–7 · Best of 2","All 10 best of 3 · 2 foils"][i]) && !back.includes("<rect"));
   assert.deepEqual(Array.from(t.packOdds(pack),([,rate])=>rate),wrapperOdds[i]);
   for(const rate of wrapperOdds[i])assert(back.includes(">"+rate+"</text>"));
 }
@@ -220,9 +291,9 @@ for(const card of [item,...t.currencies.values()]){
 }
 assert(t.cardFoot(t.currencies.get("currency-mirror"),0).includes("<b>M01</b><i>/</i>02</span>"));
 const quotePack=id=>t.paymentFor(t.offers.find(p=>p.id===id),stock());
-const buyWithDiv=id=>t.buyPack(id,quotePack(id));
+const buyQuoted=id=>t.buyPack(id,quotePack(id));
 // The sale fixtures below use 100 Ex per Divine.
-const remainingDiv=1000-3-2-1;
+const remainingDiv=1000-4-2-1;
 // The balance uses historical receipts, even after a pack price changes.
 ctx.state.poe2Cards={packs:[{uniqueBox:{seed:91,purchase:{type:"standard",exalts:125}}}]};
 assert.equal(stock().balance,-125);
@@ -254,7 +325,14 @@ ctx.state.poe2Cards={};
 assert.equal(stock().balance,0);
 const odds=currencyOdds();
 assert(Math.abs(Object.values(odds).reduce((a,b)=>a+b,0)-1)<1e-12);
-assert(odds.divine<=1/200 && odds.mirror<=1/100000);
+assert(odds.divine<=1/200 && odds.mirror===.8/100000);
+for(const d of [50,125,242]){
+  const rates={divine:d*SCALE,mirror:900*d*SCALE};
+  const bonus=currencyOdds(rates);
+  const before=1/Math.max(100000,Math.ceil(2*rates.mirror/SCALE),Math.ceil(500/bonus.divine));
+  assert(Math.abs(bonus.mirror/before-.8)<1e-12);
+  assert(Math.abs(Object.values(bonus).reduce((a,b)=>a+b,0)-1)<1e-12);
+}
 assert.equal(currencyRates().divine,undefined);
 // Formatting never changes the wallet, even when Max spends the final tick.
 assert.equal(t.numberText(28.17166528,"balance"),"28.17");
@@ -300,6 +378,10 @@ for(const c of t.currencies.values()){
     assert(!("draw" in card));
   }
   const revealed=t.packCards(seed);
+  // Changing only the bonus pool cannot change an item or its finish.
+  const itemChances=[];
+  assert.deepEqual(t.packCards(seed,t.packs[0],itemChances,{mirror:1}),revealed);
+  assert.deepEqual(itemChances.slice(1),chances.slice(1));
   assert.equal(run.at(-1),ctx.state.logs.at(-1).uniqueBox);
   assert.deepEqual(run.slice(1,-1),revealed.slice(0,-1));
   assert.deepEqual({...run.at(-1)},{...revealed.at(-1),openedAt:run.at(-1).openedAt,extraCards:revealed.slice(0,-1),bonus:run[0]});
@@ -323,7 +405,7 @@ for(const [field,value] of [["league","other"],["fetchedAt",Date.now()-7200001],
   ctx.prices=market();ctx.prices[field]=value;
   assert(!swap("divine","chaos"));
   assert(quotePack("celestial").needed>0);
-  assert.equal(quotePack("standard").cost,SCALE);
+  assert.equal(quotePack("standard").cost,100*SCALE);
 }
 ctx.prices=market();ctx.prices.tables.Currency[0].marketAt=Date.now()-7200001;
 assert(!swap("mirror","divine"));
@@ -401,40 +483,73 @@ assert(commitExchange(exchange));assert(!commitExchange(exchange));
 reload();
 assert.equal(stock().balance,5);
 assert.equal(stock().funds.chaos,0);
-// Fixed Divine prices work without prices and cannot reprice old receipts.
+// Fixed prices still work offline. Only the quoted unit can pay for an order.
 const beforeCover=JSON.stringify(ctx.state);
 delete ctx.prices;
-assert.deepEqual(Array.from(t.offers,p=>quotePack(p.id).cost),[1,2,3,5,67,15].map(n=>n*SCALE));
+assert.deepEqual(Array.from(t.offers,p=>quotePack(p.id).cost),[100,2,4,2,100,13].map(n=>n*SCALE));
 assert.equal(quotePack("celestial").needed,SCALE);
 assert(!t.buyPack("celestial",quotePack("standard")));
 assert(!t.buyPack("celestial",quotePack("celestial")));
-const direct=quotePack("standard");
+assert.equal(quotePack("standard").needed,95*SCALE);
+assert(!t.buyPack("standard",quotePack("standard")));
+ctx.state.logs.unshift({at:3,uniqueBox:{seed:351,item:"Blackbraid",sale:{exalts:285}}});
+const direct=paymentFor(t.packs[0],stock(),2);
+assert.equal(direct.unit,"exalted");
+assert.equal(direct.cost,285*SCALE);
+assert.equal(paymentFor(t.packs[0],stock(),3).cost,470*SCALE);
+assert.equal(paymentFor(t.packs[0],stock(),99).cost,(100+98*185)*SCALE);
+assert(!t.buyPack("standard",{...direct,unit:"divine"}));
+assert(!t.buyPack("standard",{...direct,cost:SCALE}));
+fail=true;assert.throws(()=>t.buyPack("standard",direct),/full/);fail=false;
+assert.equal(stock().balance,290);
+assert.equal(quotePack("standard").cost,100*SCALE);
 assert(t.buyPack("standard",direct));
 assert(!t.buyPack("standard",direct));
 reload();ctx.prices=market(120.7);
-assert.equal(stock().funds.divine,0);
+assert.equal(stock().funds.divine,SCALE);
 assert.equal(stock().balance,5);
-assert.equal(stock().next.purchase.unit,"divine");
-assert.equal(stock().next.purchase.cost,SCALE);
+const paidPack=ctx.state.poe2Cards.packs[0].uniqueBox.purchase;
+assert.equal(paidPack.unit,"exalted");
+assert.equal(paidPack.cost,285*SCALE);
+assert.equal(quotePack("standard").cost,185*SCALE);
+assert.equal(paymentFor(t.packs[0],stock(),2).cost,370*SCALE);
 assert.equal(t.collectPack(stock().next).length,11);
-assert.equal(stock().funds.divine,0);
+assert.equal(t.collectPack(stock().next).length,11);
+assert.equal(stock().funds.divine,SCALE);
+assert.equal(stock().balance,5);
+assert.equal(quotePack("standard").cost,185*SCALE);
+// Paid receipts survive opening. Free packs, spin prizes and boxes do not use the deal.
+{
+  const day=new Date(2026,2,8),midnight=new Date(2026,2,9);
+  ctx.state={activeGame:"poe2",logs:[]};
+  const log=(at,purchase)=>({at:+at,uniqueBox:{seed:111,purchase}});
+  const receipts=[{uniqueBox:{seed:112,item:"Blackbraid",sale:{exalts:1500,divines:50}}},
+    log(day),log(day,{type:"standard"}),log(day,{type:"standard",spinDay:+day}),
+    log(day,{type:"booster",inside:"standard",cost:13*SCALE,unit:"divine"})];
+  const cost=at=>paymentFor(t.packs[0],t.inventory(receipts,+at)).cost;
+  assert.equal(cost(day),100*SCALE);
+  receipts.push(log(+midnight-1,paidPack));
+  assert.equal(cost(+midnight-1),185*SCALE);
+  assert.equal(cost(midnight),100*SCALE);
+  assert.equal(t.inventory(receipts,+midnight).funds.exalted,(1500-285)*SCALE);
+}
 ctx.state=JSON.parse(beforeCover);
 const single=(u,n=SCALE)=>({funds:{exalted:0,chaos:0,divine:0,mirror:0,[u]:n}});
-// Even a full non-Divine wallet cannot pay directly. Verify every product
+// A different currency cannot pay directly. Verify every product
 // and unit, including the two Mirror-series currencies and the weekly box.
 for(const product of t.offers){
-  for(const unit of t.units)if(unit!=="divine"){
+  for(const unit of t.units)if(unit!==product.unit){
     const payment=paymentFor(product,single(unit,500*SCALE));
     assert.equal(payment.needed,payment.cost);
   }
 }
-assert.equal(paymentFor(t.packs[0],single("divine",SCALE-1)).needed,1);
+assert.equal(paymentFor(t.packs[0],single("exalted",100*SCALE-1)).needed,1);
 ctx.prices=market();
 assert(!swap("divine","exalted",25000000));
 ctx.state.poe2Cards.exchanges.unshift({from:"divine",to:"exalted",debit:SCALE/4,credit:25*SCALE,at:Date.now()});
 const beforeSplit=JSON.stringify(ctx.state);
 const split=quotePack("standard");
-assert.equal(split.needed,SCALE/4);
+assert.equal(split.needed,70*SCALE);
 assert(!t.buyPack("standard",split));
 assert(!t.buyPack("standard",{...split,needed:0}));
 assert.equal(JSON.stringify(ctx.state),beforeSplit);
@@ -511,12 +626,12 @@ const price=(divine,rate=100,extra={},card=item)=>{
   assert.equal(stock().counts.size,0);
   assert.equal(ctx.state.logs[0].uniqueBox.sale.exalts,11);
   assert(!t.sellCards(batch));
-  assert(!buyWithDiv("standard"));
+  assert(!buyQuoted("celestial"));
   assert.equal(stock().balance,215.66);
   assert(commitExchange(swap("exalted","divine",100*SCALE)));
-  assert(buyWithDiv("standard"));reload();
-  assert.equal(stock().funds.divine,0);
-  assert.equal(stock().balance,115.66);
+  assert(buyQuoted("standard"));reload();
+  assert.equal(stock().funds.divine,SCALE);
+  assert.equal(stock().balance,15.66);
   delete ctx.loadPoe2Script;
   ctx.state={activeGame:"poe2",logs:[]};
 }
@@ -530,19 +645,21 @@ const price=(divine,rate=100,extra={},card=item)=>{
     const {items,total,brackets}=t.market;
     const rows=[...brackets.ranges,...brackets.offline];
     assert.equal(items.get(item.id).weight,expected);
-    assert.equal(rows.reduce((n,b)=>n+b.count*b.weight,0),total);
+    assert.equal(rows.reduce((n,b)=>n+b.count*Math.round(b.weight*100),0)/100,total);
     assert.equal(rows.reduce((n,b)=>n+b.count,0),items.size);
-    assert(brackets.ranges.every((b,i,a)=>i===0 || (b.min>a[i-1].min && b.weight<a[i-1].weight)));
+    assert(brackets.ranges.every((b,i,a)=>i===0 || ((b.min>a[i-1].min || b.above && b.min===a[i-1].min) && b.weight<a[i-1].weight)));
   };
-  for(const [ex,w] of [[.99,480],[1,420],[1.99,420],[2,340],[5,280],[10,230],[20,180],[25,150],[50,130],[75,115],[100,100],[153.39,100]])
-    checkPrice(ex/153.4,153.4,w);
+  for(const [ex,w] of [[.99,480],[1,420],[1.24,420],[1.25,400],[1.5,380],[1.75,360],[1.99,360],
+    [2,340],[3,320],[4,300],[5,280],[7.5,255],[10,230],[15,205],[20,180],[25,150],[50,130],[75,115],[100,100],[153.39,100]])
+    checkPrice(ex/153.4,153.4,ex<=20?w*101/100:w);
+  checkPrice(20.01/153.4,153.4,180);
   for(const [d,w] of [[1,90],[1.49,90],[1.5,80],[2,70],[2.5,62],[3,55],[3.5,49],[4,44],[4.5,39],[4.99,39],[5,34],[7.5,28],[10,23],[15,18],[20,14],[30,10],[50,7],[100,5],[200,3],[500,1]])
-    checkPrice(d,153.4,w);
+    checkPrice(d,153.4,d>=2?w*99/100:w);
   checkPrice(.999,75,130);
   checkPrice(1,75,90);
   checkPrice(.5,0,140);
-  checkPrice(.99,1,480);
-  checkPrice(1,1,90);
+  checkPrice(.99,1,484.8);
+  checkPrice(1,1,90.9);
 }
 
 // Snapshots keep the exact currencies paid for each copy. Mixed sales
@@ -578,15 +695,15 @@ const price=(divine,rate=100,extra={},card=item)=>{
   const order=(product,n)=>paymentFor(product,stock(),n);
   for(const n of [0,-1,1.5,NaN,Infinity,100,1e9,"2"])assert.equal(order(t.packs[2],n),undefined);
   const three=order(t.packs[2],3);
-  assert.equal(three.cost,9*SCALE);
+  assert.equal(three.cost,12*SCALE);
   assert(!t.buyPack("eclipse",{...three,quantity:4}));
-  assert(!t.buyPack("eclipse",order(t.packs[2],23)));
+  assert(!t.buyPack("eclipse",order(t.packs[2],17)));
   const stateBefore=JSON.stringify(ctx.state);
   fail=true;assert.throws(()=>t.buyPack("eclipse",three),/full/);fail=false;
   assert.equal(JSON.stringify(ctx.state),stateBefore);
   assert(t.buyPack("eclipse",three));reload();
   assert.equal(stock().queue.get("eclipse").count,3);
-  assert.equal(stock().funds.divine,56*SCALE);
+  assert.equal(stock().funds.divine,53*SCALE);
   assert(!t.buyPack("eclipse",three));
   assert.equal(order(t.booster,2),undefined);
   assert(!t.buyPack("booster",{...order(t.booster,1),quantity:2}));
@@ -597,7 +714,21 @@ const price=(divine,rate=100,extra={},card=item)=>{
   ctx.save();reload();
   assert.equal(stock().boxReset,0);
   assert.equal(stock().queue.get("booster").count,36);
-  assert.equal(stock().funds.divine,26*SCALE);
+  const cartons=stock().cartons;
+  assert.equal(cartons.length,2);
+  const boxes=t.stashStacks(t.stashEntries(stock())).get("booster");
+  assert.equal(boxes.length,2);
+  assert.notEqual(boxes[0].receipt,boxes[1].receipt);
+  assert(t.holdPack("booster",true,cartons[1].receipt));
+  assert.equal(stock().queue.get("booster").count,18);
+  assert.equal(stock().held.get("booster").count,18);
+  assert(!t.advanceCarton(cartons[1].next,"wrapped"));
+  assert(!t.collectPack(cartons[1].next));
+  reload();
+  assert.equal(stock().cartons[1].receipt.locked,true);
+  assert(!t.holdPack("booster",false,cartons[1].receipt));
+  assert(t.holdPack("booster",false,stock().cartons[1].receipt));
+  assert.equal(stock().funds.divine,23*SCALE);
   assert.equal(stock().funds.exalted,7995000000);
   for(let i=0;i<2;i++){
     const next=()=>stock().queue.get("booster");
@@ -605,12 +736,18 @@ const price=(divine,rate=100,extra={},card=item)=>{
     assert(t.advanceCarton(next().next,"wrapped"));
     assert(t.advanceCarton(next().next,"bare"));
     for(let n=18;n>0;n--){
+      if(n===15){
+        const savedCarton=next().carton;
+        assert(t.holdPack("booster",true,savedCarton.receipt));
+        assert(!t.collectPack(savedCarton.next));
+        assert(t.holdPack("booster",false,savedCarton.receipt));
+      }
       assert.equal(next().carton.remaining,n);
       assert.equal(t.packFor(next().next).id,"standard");
       assert.equal(t.collectPack(next().next).length,11);
     }
     reload();
-    assert.equal(stock().funds.divine,26*SCALE);
+    assert.equal(stock().funds.divine,23*SCALE);
   }
   assert(!stock().queue.has("booster"));
   ctx.state={activeGame:"poe2",logs:[]};
@@ -645,7 +782,7 @@ ctx.state.poe2Cards={elapsed:60*3600000,slots:{0:gold,8:holo},sleeves:{[gold]:"p
   sleeveFits:{[gold]:"loader",[holo]:"perfect"},packs:[box("gold",2),box("gold",3),box("holo",1)]};
 price(1);
 assert.equal(stock().balance,0);
-assert.equal(buyWithDiv("standard"),false);
+assert.equal(buyQuoted("standard"),false);
 assert.equal(quote(gold,3),undefined);
 assert.equal(quote(gold,-1),undefined);
 const expired=quote(gold);price(100);
@@ -663,13 +800,19 @@ assert.equal(final.last,1);
 assert.equal(final.lines[0].slot,0);
 assert.equal(final.lines[0].sleeve,"prism");
 assert.equal(final.lines[0].fit,"loader");
+ctx.state.poe2Cards.sleeveFits[gold]="perfect-loader";
+ctx.state.poe2Cards.sleeveLoaders={[gold]:"prism"};
+const layered=quote(gold);
+assert.equal(layered.lines[0].loader,"prism");
+delete ctx.state.poe2Cards.sleeveLoaders[gold];
+assert.equal(t.sellCards(layered),false);
 ctx.state.poe2Cards.sleeveFits[gold]="penny";
 assert.equal(t.sellCards(final),false);
 ctx.state.poe2Cards.sleeveFits[gold]="loader";
 const before=JSON.stringify(ctx.state);
 fail=true;
 assert.throws(()=>t.sellCards(final),/full/);
-assert.throws(()=>buyWithDiv("eclipse"),/full/);
+assert.throws(()=>buyQuoted("eclipse"),/full/);
 assert.equal(JSON.stringify(ctx.state),before);
 fail=false;
 assert.equal(t.sellCards(final),true);
@@ -686,13 +829,32 @@ const eclipseQuote=quotePack("eclipse");
 assert(!t.buyPack("invalid",eclipseQuote));
 assert(t.buyPack("eclipse",eclipseQuote));
 assert(!t.buyPack("eclipse",eclipseQuote));
-assert(buyWithDiv("celestial"));
-assert(buyWithDiv("standard"));
+assert(buyQuoted("celestial"));
+assert(!buyQuoted("standard"));
+assert(commitExchange(swap("divine","exalted")));
+assert(buyQuoted("standard"));
 reload();
 assert.equal(stock().sealed,3);
 assert.equal(stock().funds.divine,remainingDiv*SCALE);
 assert.equal(ctx.state.logs.length,0);
 assert.equal(stock().queue.size,3);
+{
+  // Two copies with the same seed are still distinct. Only the picker can
+  // request the later receipt, and even that request cannot bypass its lock.
+  const original=saved,first=stock().queue.get("standard").next;
+  const picked={seed:first.seed,purchase:{type:"standard"}};
+  ctx.state.poe2Cards.packs.unshift({at:Date.now()+1,uniqueBox:picked});
+  assert(!t.collectPack(picked));
+  assert(!t.collectPack(picked,stock(),[],first));
+  const before=stock();
+  assert(t.holdPack("standard",true,picked));
+  assert(!t.collectPack(picked,before,[],picked));
+  assert(t.holdPack("standard",false,picked));
+  assert.equal(t.collectPack(picked,stock(),[],picked).length,11);
+  assert.equal(stock().queue.get("standard").next,first);
+  assert(!t.collectPack(picked,before,[],picked));
+  saved=original;reload();
+}
 const sealed=stock().queue.get("eclipse").next;
 assert.equal(t.packFor(stock().queue.get("standard").next).name,"Standard Pack");
 assert.equal(t.packFor(sealed).name,"Divine Pack");
@@ -702,6 +864,8 @@ assert.equal(stock().queue.get("eclipse").next,sealed);
 const result=t.collectPack(sealed);
 assert.equal(result.length,11);
 assert.equal(result.at(-1).foil,true);
+assert.equal(result[9].finish,"holo");
+assert.equal(result.filter(c=>c.foil).length,2);
 assert.equal(t.collectPack(sealed),undefined);
 reload();
 assert.equal(stock().funds.divine,remainingDiv*SCALE);
@@ -730,11 +894,14 @@ const budget=stock().funds.divine;
 assert.equal(budget,25*SCALE);
 ctx.prices.tables.Currency=currencyRows();
 const crate=quotePack("booster");
-assert.equal(crate.cost,15*SCALE);
-assert.equal(crate.cost,15*SCALE);
+assert.equal(crate.cost,13*SCALE);
 assert.equal(crate.needed,0);
 assert.equal(t.booster.size,18);
-assert.equal(t.boxSavings,10);
+assert.equal(t.boxSavings(),21.9);
+assert.equal(t.boxSavings({exalted:SCALE,divine:157.2*SCALE}),12.11);
+assert.equal(t.boxSavings({exalted:SCALE,divine:157.2*SCALE},{standardBought:true}),12.65);
+assert.equal(t.boxSavings({exalted:SCALE,divine:600*SCALE}),0);
+assert.equal(t.boxSavings({exalted:SCALE}),undefined);
 // Wall-clock dates work across Sunday night, DST and a year boundary.
 for(const [a,b] of [
   [new Date(2026,11,13,23,59,59),new Date(2026,11,14)],
@@ -753,7 +920,8 @@ assert(!t.buyPack("booster",crate));
 reload();
 assert.equal(stock().sealed,18);
 assert.equal(new Set(ctx.state.poe2Cards.packs.map(b=>b.uniqueBox.seed)).size,18);
-assert.equal(stock().funds.divine,budget-15*SCALE);
+assert.equal(stock().funds.divine,budget-13*SCALE);
+assert.equal(quotePack("standard").cost,100*SCALE);
 assert(!t.buyPack("booster",quotePack("booster")));
 assert.equal(quotePack("booster"),undefined);
 const reset=stock().boxReset;
@@ -768,7 +936,22 @@ assert.equal(cartonBatch().carton.stage,"bare");
 assert(!t.advanceCarton(cartonBatch().next,"wrapped"));
 assert(t.advanceCarton(cartonBatch().next,"bare"));reload();
 assert.equal(cartonBatch().carton.stage,"open");
-assert.equal(stock().sealed,18);assert.equal(stock().funds.divine,budget-15*SCALE);
+assert.equal(stock().sealed,18);assert.equal(stock().funds.divine,budget-13*SCALE);
+// Both front packs may be picked, but a buried pack cannot be taken.
+{
+  const original=JSON.stringify(ctx.state);
+  const packets=cartonBatch().carton.packets;
+  assert(!t.collectPack(packets[14],undefined,[],packets[14]));
+  assert.equal(t.collectPack(packets[16],undefined,[],packets[16]).length,11);
+  reload();
+  const current=cartonBatch().carton;
+  assert.equal(current.remaining,17);
+  assert.equal(current.packets[16],undefined);
+  assert.equal(current.packets[17].seed,packets[17].seed);
+  assert.equal(t.collectPack(current.packets[14],undefined,[],current.packets[14]).length,11);
+  assert.equal(stock().sealed,16);
+  ctx.state=JSON.parse(original);ctx.save();
+}
 for(let remaining=18;remaining>0;remaining--){
   const batch=stock().queue.get("booster");
   assert.equal(batch.carton.remaining,remaining);
@@ -779,6 +962,7 @@ for(let remaining=18;remaining>0;remaining--){
   const packSeed=batch.next.seed;
   const pulls=t.collectPack(batch.next);
   assert.equal(pulls.length,11);
+  if(remaining===17)assert.equal(pulls.filter(c=>c.foil).length,2);
   assert.deepEqual(pulls.slice(1).map(c=>[c.item,c.finish]),t.packCards(packSeed,expected).map(c=>[c.item,c.finish]));
   assert.equal(pulls.filter(c=>t.currencies.has(c.item)).length,remaining===1?11:1);
   assert.equal(t.collectPack(batch.next),undefined);
@@ -786,7 +970,7 @@ for(let remaining=18;remaining>0;remaining--){
   if(remaining===18){delete batch.carton.receipt.carton;ctx.save();}
   reload();
   assert.equal(stock().sealed,remaining-1);
-  assert.equal(stock().funds.divine,budget-15*SCALE);
+  assert.equal(stock().funds.divine,budget-13*SCALE);
 }
 assert.equal(stock().queue.has("booster"),false);
 assert.equal(stock().boxReset,reset);
@@ -799,14 +983,14 @@ assert(t.buyPack("booster",quotePack("booster")));reload();
 assert.equal(stock().sealed,18);
 assert.equal(quotePack("booster"),undefined);
 
-// The existing rare tickets stay put. All other foils pay out as Holofoils.
+// Special tickets in each final roll. All other foils pay out as Holofoils.
 const exclusive=t.specialOnly;
 delete ctx.prices;
-for(const [winner,seed] of [425205000,1632090000,4080220000].entries()){
+for(const [winner,seed] of [425635000,2077910000,4121025000].entries()){
  for(const [index,product] of regular.entries()){
    const chances=[];
    const last=t.packCards(seed,product,chances).at(-1);
-   if(index===winner)assert(Math.abs(chances[10]-1/[5000000,250000,100000][index])<1e-15);
+   if(index===winner)assert(Math.abs(chances[10]-[.9/5000000,.81/250000,.81/100000][index])<1e-15);
    if(index===winner)for(const [i,id] of exclusive.entries()){
      const pulls=t.packCards(seed+i,product,chances);
      assert.equal(pulls.at(-1).item,id);
@@ -835,12 +1019,13 @@ for(let i=0;i<10000;i++){
    const next=batch.map(c=>c.item).join("/");
    assert.equal(exclusive.includes(batch.at(-1).item),batch.at(-1).finish==="gold");
    if(batch.at(-1).finish!=="gold"){assert.equal(next,ids??next);ids=next;}
-   assert(batch.slice(0,9).every(c=>!c.foil && c.finish==="standard" && !exclusive.includes(c.item)));
+   assert(batch.slice(0,9).every((c,j)=>!exclusive.includes(c.item) &&
+     (index===2 && j===8 ? c.foil && c.finish==="holo" : !c.foil && c.finish==="standard")));
    const last=batch.at(-1);
    histogram[index][last.finish==="gold"?2:last.foil?1:0]++;
  }
 }
-assert.deepEqual(Array.from(histogram,x=>Array.from(x)),[[9000,999,1],[6000,4000,0],[0,9999,1]]);
+assert.deepEqual(Array.from(histogram,x=>Array.from(x)),[[9000,999,1],[5000,4999,1],[0,9999,1]]);
 
 // Check the actual item variant, the market/offer split, and recovery
 // from a missing item without allowing the fallback to override a feed.
@@ -918,7 +1103,8 @@ assert.deepEqual(Array.from(histogram,x=>Array.from(x)),[[9000,999,1],[6000,4000
   delete ctx.loadPoe2Script;delete ctx.cardTradePending;delete ctx.cardTradeQuote;delete ctx.cardPriceRevision;
 }
 
-// For other jewels prefer the cached trade quote, retaining all finishes.
+// A current listing must stay visible and price every finish, even
+// if there is a cached or in-flight unidentified dashboard quote.
 {
   const gem=t.pool.get("Prism_of_Belief");
   ctx.prices={league,fetchedAt:Date.now(),exaltedPerDivine:100,tables:{
@@ -928,12 +1114,15 @@ assert.deepEqual(Array.from(histogram,x=>Array.from(x)),[[9000,999,1],[6000,4000
   ctx.cardTradeQuote=x=>x===gem?{unit:"divine",amount:2,at:Date.now()}:undefined;
   ctx.cardPriceRevision=1;
   assert(t.syncMarket());
-  assert.deepEqual([0,1,2].map(rank=>t.offerFor(gem,rank).amount),[200,400,1000]);
-  assert.equal(t.offerFor(gem,1).source,"2 Div · Cached");
+  assert.deepEqual([0,1,2].map(rank=>t.offerFor(gem,rank).amount),[700,1400,3500]);
+  assert.equal(t.usesTrade(gem),false);
+  ctx.cardTradePending=()=>true;
+  assert.match(t.cardPriceLine(gem,1),/14 Div/);
+  delete ctx.cardTradePending;
   ctx.cardTradeQuote=x=>x===gem?{unit:"exalted",amount:900,at:Date.now()}:undefined;
   ctx.cardPriceRevision++;
   assert(t.syncMarket());
-  assert.equal(t.offerFor(gem,0).amount,900);
+  assert.equal(t.offerFor(gem,0).amount,700);
   delete ctx.cardTradeQuote;delete ctx.cardPriceRevision;
   t.syncMarket();
   assert.equal(t.offerFor(gem,0).amount,700);
@@ -989,10 +1178,11 @@ assert.equal(stock().balance,0);
 assert.equal(stock().counts.get(item.id).copies,6);
 ctx.state={activeGame:"poe2",logs:[box("gold")]};
 price(80);assert(t.sellCards(quote(gold)));
-assert(buyWithDiv("standard"));
+assert(commitExchange(swap("divine","exalted")));
+assert(buyQuoted("standard"));
 ctx.state.logs=[];
 assert.equal(stock().balance,0);assert.equal(stock().funds.divine,-SCALE);
-assert(!buyWithDiv("standard"));
+assert(!buyQuoted("standard"));
 assert.equal(stock().sealed,1);
 ctx.state.logs=[box("gold"),box("holo")];
 const pending=quote(holo);
@@ -1008,6 +1198,12 @@ ctx.state={activeGame:"poe2",logs:[],poe2Cards:{
 const line={count:3,filed:2};
 assert.equal(t.saleLimit(line,"stash"),1);
 assert.equal(t.saleLimit(line,"spare"),1);
+for(const filed of [0,1,2]){
+  const standard={count:2,filed,rank:0,hasFoil:true};
+  assert.equal(t.saleLimit(standard,"spare"),2-filed);
+  assert.equal(t.saleLimit({...standard,rank:1},"spare"),2-Math.max(1,filed));
+  assert.equal(t.saleLimit({...standard,hasFoil:false},"spare"),2-Math.max(1,filed));
+}
 assert.equal(t.saleLimit(line,"binder"),2);
 assert.equal(t.saleLimit(line,"all"),3);
 const pick=(n,scope)=>t.quoteSale(new Map([[gold,n]]),stock(),scope);
@@ -1087,7 +1283,7 @@ assert.equal(pick(1,"binder").last,1);
   assert.equal(t.tradeTable(batch("Greentusk","holo")).ticks,5*2*80*SCALE);
   assert.equal(t.tradeTable(batch("Greentusk","gold")).ticks,5*5*80*SCALE);
   assert.deepEqual(t.packCards(80),sealed);
-  const special=t.reward(212605000,.05,t.packs[0],prior);
+  const special=t.reward(212820000,.05,t.packs[0],prior);
   assert.equal(special.item,"Voices");
   assert.equal(special.finish,"gold");
   const reviewed=t.tradeTable(spares);
@@ -1125,6 +1321,53 @@ assert.equal(pick(1,"binder").last,1);
   assert.deepEqual(Array.from(t.offers,p=>p.id),["standard","celestial","eclipse","currency","mirror","booster"]);
   assert.deepEqual(Array.from(t.market.mirror.items.keys()).sort(),["Briarpatch","Greentusk","Loreweave"]);
   assert.deepEqual(Array.from(t.market.mirror.specials.keys()),["Headhunter"]);
+  // Enumerate both draws independently. Equal prices keep the first card.
+  const normal=t.market,better=normal.bestOfTwo,triple=normal.bestOfThree;
+  for(const table of [better,triple]){
+    assert.equal(normal.total,table.total);
+    assert.equal(normal.specials,table.specials);
+    assert.equal(normal.items.size,table.items.size);
+    assert(Math.abs([...table.items.values()].reduce((s,r)=>s+r.weight,0)-normal.total)<1e-6);
+  }
+  for(const [id,row] of normal.items){
+    const factor=[...normal.items.values()].reduce((sum,r)=>{
+      const a=row.divine||0,b=r.divine||0;
+      return sum+r.weight*(a>b?2:a===b?1:0);
+    },0)/normal.total;
+    assert(Math.abs(better.items.get(id).weight-row.weight*factor)<1e-8);
+    // The best of three lies at this price if all three rolls are at or
+    // below it, minus the cases where all three are strictly cheaper.
+    let cheaper=0,tied=0;
+    for(const r of normal.items.values()){
+      if((r.divine||0)<(row.divine||0))cheaper+=r.weight;
+      else if((r.divine||0)===(row.divine||0))tied+=r.weight;
+    }
+    const group=((cheaper+tied)/normal.total)**3-(cheaper/normal.total)**3;
+    assert(Math.abs(triple.items.get(id).weight/normal.total-group*row.weight/tied)<1e-12);
+  }
+  assert(better.items.get("Loreweave").weight>normal.items.get("Loreweave").weight);
+  assert(triple.items.get("Loreweave").weight>better.items.get("Loreweave").weight);
+  const bands=[...normal.brackets.ranges,...normal.brackets.offline].filter(r=>r.count);
+  for(const table of [normal,better,triple]){
+    const sum=bands.reduce((n,row)=>n+t.rangeChance(row,table),0);
+    assert(Math.abs(sum-1)<1e-12);
+  }
+  assert.equal(t.itemTableFor(t.packs[1],7),better);
+  assert.equal(t.itemTableFor(t.packs[1],8),normal);
+  assert.equal(t.itemTableFor(t.packs[2],0),normal);
+  assert.match(t.rateSummary(t.packs[2]).join(" "),/Best of 3 on all 10 items.*9–10 guaranteed foils/);
+  assert.match(t.rateSummary(t.packs[0],stock())[0],/100 Ex.*185 Ex/);
+  for(const product of [t.packs[1],t.packs[2]]){
+    const chances=[];
+    for(const seed of [1,2345678900,4294967295]){
+      const pulls=t.packCards(seed,product,chances);
+      for(const [i,card] of pulls.entries()){
+        const source=product===t.packs[2]?triple:i<7?better:normal;
+        const finish=i===9?t.finishPercent(product,card.foil?1:0)/100:1;
+        assert(Math.abs(chances[i+1]-source.items.get(card.item).weight/source.total*finish)<1e-12);
+      }
+    }
+  }
   // Audio follows single drops. Display effects stay independent of the shared alerts.
   assert.equal(t.pullCue(undefined),undefined);
   assert.equal(t.cueTier(item),-1);
@@ -1224,14 +1467,19 @@ assert.equal(pick(1,"binder").last,1);
   const mirrorFace=decodeURIComponent(t.foilPlate(mirrorPack,"data:image/webp;base64,A"));
   assert(mirrorFace.includes('fill="url(#deep)"') && mirrorFace.includes('href="data:image/webp;base64,A"'));
   assert(!mirrorFace.includes('mask="url(#behind)"'));
-  const specialSeed=4080220000+exclusive.indexOf("Headhunter");
+  const specialSeed=4121025000+exclusive.indexOf("Headhunter");
   const chances=[];
+  const divine=t.packCards(specialSeed,t.packs[2],chances);
+  assert.equal(divine[8].finish,"holo");
+  assert.equal(divine[9].finish,"gold");
+  assert.equal(divine[9].item,"Headhunter");
+  assert(Math.abs(chances[10]-.81/100000)<1e-15);
   const top=t.packCards(specialSeed,mirrorPack,chances);
   assert.equal(top.length,4);
   assert.equal(top.at(-1).item,"Headhunter");
   assert.equal(top.at(-1).finish,"gold");
-  assert(Math.abs(chances[4]-1/100000)<1e-15);
-  assert.equal(t.packCards(4080220000+exclusive.indexOf("Temporalis"),mirrorPack).at(-1).finish,"holo");
+  assert(Math.abs(chances[4]-.81/100000)<1e-15);
+  assert.equal(t.packCards(4121025000+exclusive.indexOf("Temporalis"),mirrorPack).at(-1).finish,"holo");
   for(let i=0;i<500;i++){
     const items=t.packCards((i*9073341)>>>0,mirrorPack,chances);
     assert.equal(items.length,4);
@@ -1241,14 +1489,14 @@ assert.equal(pick(1,"binder").last,1);
       const pool=t.market.mirror;
       const row=(special?pool.specials:pool.items).get(card.item);
       assert(row.divine>=5);
-      const probability=special?1/100000:(1-1/100000)*row.weight/pool.total;
+      const probability=special ? .81/100000 : (1-.81/100000)*row.weight/pool.total;
       assert(Math.abs(probability-chances[slot+1])<1e-12);
     }
   }
   ctx.state={activeGame:"poe2",logs:[{uniqueBox:{seed:44,item:"Blackbraid",sale:{divines:205}}}]};
   const twice=paymentFor(mirrorPack,stock(),2);
   assert(t.buyPack("mirror",twice));reload();
-  assert.equal(stock().funds.divine,71*SCALE);
+  assert.equal(stock().funds.divine,5*SCALE);
   const target=stock().queue.get("mirror").next;
   const feed=ctx.prices;
   ctx.prices=market();
@@ -1266,7 +1514,7 @@ assert.equal(pick(1,"binder").last,1);
   assert.equal([...stock().acquired.keys()].filter(c=>!c.sale).length,5);
 
   // Currency cards have their own one-unit receipts, including both Mirror
-  // finishes. All 11 slots use the same normalized table, without a bonus.
+  // finishes. The last two of 11 slots keep the better of two rolls.
   const currencies=Array.from(t.currencies.values());
   assert.equal(new Set(currencies.map(c=>c.mark)).size,34);
   assert.deepEqual(currencies.filter(c=>t.faceRank(c,0)===2).map(c=>c.art),["mirror","hinekoras-lock"]);
@@ -1299,6 +1547,12 @@ assert.equal(pick(1,"binder").last,1);
   assert.equal(coinValue(lock,"summary",1,{}),"No recent rate");
   assert.equal(coinValue(t.currencies.get("currency-divine"),"summary",1,{}),"1 Div");
   assert.equal(Object.keys(odds).length,34);
+  const weight=u=>(1+rates[u]/rates.divine)**-1.3;
+  const before=weight("mirror")/t.units.reduce((n,u)=>n+weight(u),0);
+  assert(Math.abs(odds.mirror/before-.8)<1e-12);
+  const best=t.bestCurrencyOdds(odds,rates);
+  assert(Math.abs(best.mirror-(2*odds.mirror-odds.mirror**2))<1e-12);
+  assert(Math.abs(Object.values(best).reduce((a,b)=>a+b,0)-1)<1e-12);
   assert(Math.abs(Object.values(odds).reduce((sum,p)=>sum+p,0)-1)<1e-12);
   for(const u of t.units)for(const v of t.units){
     if(rates[u]>rates[v])assert(odds[u]<odds[v]);
@@ -1307,7 +1561,7 @@ assert.equal(pick(1,"binder").last,1);
   assert(!t.currencyPackOdds({...rates,[lock.art]:0}));
   assert(t.buyPack("currency",paymentFor(currencyPack,stock(),2)));
   reload();
-  assert.equal(stock().funds.divine,61*SCALE);
+  assert.equal(stock().funds.divine,SCALE);
   const coinPack=stock().queue.get("currency").next;
   ctx.prices=market();
   assert(!t.collectPack(coinPack));
@@ -1320,7 +1574,9 @@ assert.equal(pick(1,"binder").last,1);
   assert.equal(chances.length,11);
   assert(new Set(slots.map(c=>c.item)).size>1);
   for(const [i,c] of slots.entries()){
-    assert.equal(chances[i],odds[t.currencies.get(c.item).art]);
+    const id=t.currencies.get(c.item).art;
+    const factor=i<9?1:t.units.reduce((s,u)=>s+odds[u]*(rates[u]<rates[id]?2:rates[u]===rates[id]?1:0),0);
+    assert(Math.abs(chances[i]-odds[id]*factor)<1e-12);
     assert(!c.foil && c.finish==="standard");
   }
   assert(!t.collectPack(coinPack));
@@ -1346,6 +1602,12 @@ assert.equal(pick(1,"binder").last,1);
   assert(!t.sellCards(sale));
   assert.equal(stock().counts.size,0);
   for(const c of currencies)assert.equal(stock().funds[c.art],sale.credits[c.art]-(c.art==="exalted"?SCALE:0));
+  // Limit new receipts to Exalted and Divine, including bulk transactions.
+  for(const to of t.units){
+    if(to==="exalted" || to==="divine")continue;
+    const other=t.quoteAll("divine",to,stock());
+    assert(other && !commitExchange(other),to);
+  }
   const convert=t.quoteAll(lock.art,"divine",stock());
   assert.equal(convert.credit,179*SCALE);
   assert(commitExchange(convert));reload();
@@ -1390,4 +1652,194 @@ assert.equal(pick(1,"binder").last,1);
   assert.equal(stock().funds.exalted,13*t.SCALE);
   assert(!stock().counts.has(orb.id) && !ctx.state.poe2Cards.sleeves[key]);
 }
-console.log("PASS currency chimes, quantities, pull receipts, value-weighted trades, Divine pack prices, Divine-only checkout after manual exchange, offline and historical purchases, 34 currency cards, Mirror foil series, weekly box reset, exchange rates, payments, rollback, SSE shop prices, fallbacks, stale quotes, batch and last-copy sales, sleeves, persistence, undo, isolation, purchase rollback and 30,000 packs.");
+console.log("PASS currency chimes, quantities, pull receipts, value-weighted trades, Divine pack prices, Exalt and Divine checkout after manual exchange, offline and historical purchases, 34 currency cards, Mirror foil series, weekly box reset, exchange rates, payments, rollback, SSE shop prices, fallbacks, stale quotes, batch and last-copy sales, sleeves, persistence, undo, isolation, purchase rollback and 30,000 packs.");
+
+// A market update can fill a gap. Joining empty intervals must never
+// average the odds of two occupied bands, even at the 20 Ex boundary.
+{
+  price(1,100,{},t.pool.get("Blackbraid"));
+  const {low,high}=t.market.brackets;
+  const fill=(steps,values)=>steps.map(s=>({...s,count:values.includes(s.amount)?1:0}));
+  const labels=(rows,end)=>Array.from(t.occupiedRanges(rows,end),r=>r.label);
+  const full=fill(high,[1,2,3,4,5]);
+  assert.deepEqual(labels(full),["1 to <2 Div","2 to <3 Div","3 to <4 Div","4 to <5 Div","5+ Div"]);
+  full.find(r=>r.amount===2.5).count=1;
+  assert.equal(labels(full)[1],"2 to <2.5 Div");
+  const amounts=fill(low,[0,1.25,2,5,10,20,25]);
+  assert.deepEqual(labels(amounts,high[0]),["< 1.25 Ex","1.25 to <2 Ex","2 to <5 Ex","5 to <10 Ex","10 to <20 Ex","20 Ex",">20 to <25 Ex","25 Ex to <1 Div"]);
+  assert.equal(t.occupiedRanges(fill(low,[]),high[0]).length,0);
+}
+
+// The spin is one saved, free pack. Its receipt survives turning a
+// sealed pack into an opened pack, and a failed save leaves it available.
+{
+  const day=t.bountyDay();
+  ctx.state={activeGame:"poe2",poe2CardsEnabled:true,logs:[]};
+  const wins={};
+  for(let i=0;i<100;i++){
+    const index=t.spinIndex(Math.floor((i+.5)*4294967296/100)),id=t.wheelSlices[index].id;
+    wins[id]=(wins[id]||0)+1;
+  }
+  assert.deepEqual(wins,{standard:60,celestial:20,eclipse:12,currency:7,mirror:1});
+  for(const p of t.wheelPrizes)assert.equal(wins[p.id],p.chance);
+  ctx.state.activeGame="poe1";assert(!t.claimSpin());ctx.state.activeGame="poe2";
+  const random=ctx.crypto.getRandomValues;
+  ctx.crypto.getRandomValues=a=>{a[0]=0xffffffff;a[1]=731;return a;};
+  fail=true;assert.throws(()=>t.claimSpin(),/full/);fail=false;
+  assert(!t.dailyPrize());
+  assert.equal(t.claimSpin().type,"mirror");reload();
+  assert(!t.claimSpin());assert.equal(stock().sealed,1);
+  const pack=stock().queue.get("mirror").next;
+  assert.equal(pack.seed,731);assert.equal(stock().funds.divine,0);
+  assert(!t.dailyPrize(day-1));
+  ctx.crypto.getRandomValues=random;
+  price(10,100,{},t.pool.get("Blackbraid"));
+  assert.equal(t.collectPack(pack).length,5);
+  reload();assert(!t.claimSpin());assert.equal(stock().sealed,0);
+  assert.equal(t.dailyPrize().type,"mirror");
+}
+
+// Bounties pay twice the current Standard offer. Only an unfiled copy
+// can be handed in. Replaying or retrying a confirmation pays once.
+{
+  const cards=[...t.pool.values()].filter(i=>t.canPull(i,0) && i.id!=="Thunderstep").slice(0,6);
+  const [cheap,rare,filed,foil,missing,outside]=cards.map(c=>c.id);
+  const receipt=(id,seed,holo=false)=>({at:seed,uniqueBox:{item:id,seed,finish:holo?"holo":"standard",foil:holo}});
+  ctx.state={activeGame:"poe2",poe2CardsEnabled:true,logs:[],poe2Cards:{
+    slots:{0:cheap+"/standard",1:filed+"/standard"},
+    packs:[receipt(cheap,1),receipt(cheap,2),receipt(cheap,3),receipt(rare,4),receipt(rare,5,true),receipt(filed,6),receipt(foil,7,true)]
+  }};
+  function update(value){
+    const now=Date.now();
+    ctx.prices={league,fetchedAt:now,exaltedPerDivine:100,tables:{UniqueArmours:cards.map((c,i)=>({
+      name:c.name,baseType:c.base,listings:9,marketAt:now,divine:[value,2.257,.02,.04,.07,.1][i]
+    }))}};
+    t.syncMarket();
+  }
+  update(.15);
+  const board=()=>t.dailyBounties(stock(),t.readBinder(stock().counts));
+  const request=id=>t.quoteBounty(id,stock());
+  const today=board();
+  assert.equal(new Set(today.ids).size,5);
+  assert(today.ids.includes(cheap) && today.ids.includes(rare));
+  reload();assert.equal(JSON.stringify(board()),JSON.stringify(today));
+  ctx.state.poe2Cards.bounties.ids=[cheap,rare,filed,foil,missing];
+  assert(!request(filed) && !request(foil) && !request(missing));
+  ctx.state.poe2Cards.packs.push(receipt(outside,8));assert(!request(outside));
+  const before=request(cheap);
+  assert.equal(before.credits.exalted,30*SCALE);
+  update(.20);assert(!t.sellCards(before));
+  const offer=request(cheap);
+  assert.equal(offer.credits.exalted,40*SCALE);
+  fail=true;assert.throws(()=>t.sellCards(offer),/full/);fail=false;
+  assert(!stock().claimedBounties.size && !stock().funds.exalted);
+  assert(t.sellCards(offer));assert(!t.sellCards(offer));reload();
+  assert(!request(cheap));assert.equal(stock().counts.get(cheap).copies,2);
+  assert.equal(stock().funds.exalted,40*SCALE);
+  assert.equal(ctx.state.poe2Cards.slots[0],cheap+"/standard");
+  const second=request(rare);
+  assert.equal(second.last,1);assert.equal(second.credits.divine,451400000);
+  const savedDay=ctx.state.poe2Cards.bounties.day;
+  ctx.state.poe2Cards.bounties.day--;assert(!t.sellCards(second));
+  ctx.state.poe2Cards.bounties.day=savedDay;
+  ctx.state.poe2Cards.slots[2]=rare+"/standard";assert(!t.sellCards(second));
+  delete ctx.state.poe2Cards.slots[2];
+  assert(t.sellCards(second));reload();update(.05);
+  assert.equal(stock().counts.get(rare).foil,1);assert.equal(stock().counts.get(rare).copies,1);
+  assert.equal(stock().funds.divine,451400000);assert.equal(stock().funds.exalted,40*SCALE);
+  assert.equal(stock().claimedBounties.size,2);
+  for(const pack of t.packs.filter(p=>p!==t.currencyPack)){
+    const sig=t.packRateRow(pack);
+    assert.doesNotMatch(sig,/≈|1 in /);
+    assert.doesNotMatch(t.rateSummary(pack,stock()).join(" "),/≈|1 in /);
+    if(pack.id==="eclipse")assert(sig.includes("<td>Item 9</td><td>0%</td><td>100%</td><td>0%</td>"));
+    assert(sig.includes(pack.name) && !sig.includes("Infinity"));
+    if(regular.includes(pack)){
+      const [plain,foil]=wrapperOdds[regular.indexOf(pack)];
+      assert(sig.includes("<td>"+plain+"</td><td>"+foil+"</td>"),sig);
+    }
+    const eligible=pack===t.mirrorPack?t.market.mirror.specials.size:t.market.specials.size;
+    assert(Math.abs([0,1,2].reduce((n,r)=>n+t.finishPercent(pack,r,eligible),0)-100)<1e-10);
+  }
+}
+console.log("PASS daily wheel, bounty payouts, saved claims, pack odds and compact drop ranges.");
+
+// Standard and trade keep the first cut. Paid upgrades get a second 10% cut.
+for(const [pack,oldChance,oldSeed] of [[t.packs[0],.1,425205000],[t.packs[1],2,2061585000],
+    [t.packs[2],5,4080220000],[t.mirrorPack,5,4080220000]]){
+  const factor=pack===t.packs[0] ? .9 : .81;
+  assert(Math.abs(pack.special-oldChance*factor)<1e-14);
+  // Use the same eligible pool for the boundary check on each product.
+  assert.equal(t.reward(oldSeed,.1,pack,t.market).finish,"holo");
+  const ticket=Math.ceil(pack.holo/100*2**32/5000)*5000;
+  assert.equal(t.reward(ticket,.1,pack,t.market).finish,"gold");
+  assert(Math.abs(t.finishPercent(pack,2,13)-oldChance*13/5000*factor)<1e-14);
+}
+
+// Returns spend the actual pre-update stash receipts. Legacy debits, locks,
+// spin dates and the paid order at the head of a bulk purchase must survive.
+{
+  const at=Date.now(),week=t.nextMonday(at),day=t.bountyDay(at);
+  const make=(seed,type,props={})=>({at,uniqueBox:{seed,purchase:{type,...props}}});
+  const sale={uniqueBox:{seed:100,item:"Blackbraid",sale:{divines:100}}};
+  const paid=make(1,"eclipse",{unit:"divine",cost:6*SCALE});
+  const locked=make(2,"eclipse");locked.uniqueBox.locked=true;
+  const gift=make(3,"celestial",{spinDay:day,slice:1});
+  const packs=[paid,locked,gift,make(4,"currency"),make(5,"standard"),make(6,"mirror")];
+  ctx.state={activeGame:"poe2",poe2CardsEnabled:true,logs:[sale],poe2Cards:{packs}};
+  const offered=()=>t.refundOffers(stock());
+  assert.equal(offered().length,3);
+  const [prize,held,first]=offered();
+  assert.equal(prize.credit,2*SCALE);
+  assert.equal(first.credit,4*SCALE);
+  assert(!t.acceptRefund([held]));
+  assert(!t.acceptRefund([prize,prize]));
+  assert(!t.acceptRefund([{...prize,credit:100*SCALE}]));
+  assert(!t.acceptRefund([]));
+  ctx.state.activeGame="poe1";assert(!t.acceptRefund([prize]));ctx.state.activeGame="poe2";
+  const before=JSON.stringify(ctx.state);
+  fail=true;assert.throws(()=>t.acceptRefund([first,prize]),/full/);fail=false;
+  assert.equal(JSON.stringify(ctx.state),before);
+  assert.equal(stock().funds.divine,94*SCALE);
+  assert(t.acceptRefund([first,prize]));
+  assert(!t.acceptRefund([first]));
+  assert(!t.collectPack(first.receipt,undefined,[],first.receipt));
+  reload();
+  assert.equal(stock().funds.divine,100*SCALE);
+  assert.equal(stock().sealed,4);
+  assert.equal(offered().length,1);
+  assert(!t.claimSpin());
+  assert(t.holdPack("eclipse",false,offered()[0].receipt));
+  assert(t.acceptRefund(offered()));
+  reload();assert.equal(stock().funds.divine,104*SCALE);
+  assert(t.redeemReward("WELCOME"));
+  for(const p of [t.packs[1],t.packs[2],t.booster]){
+    assert(t.buyPack(p.id,t.paymentFor(p,stock(),p===t.booster?1:3)));
+    reload();assert.equal(offered().length,0);
+  }
+  const random=ctx.crypto.getRandomValues;
+  ctx.crypto.getRandomValues=a=>{a[0]=Math.floor(.2*2**32);return a;};
+  for(let left=1;left<=18;left++){
+    const box=Array.from({length:18},(_,i)=>make(i,"booster",i?{}:{unit:"divine",cost:15*SCALE,nextBoxAt:week}));
+    // Open from alternating sides, including the paid slot first.
+    for(let i=0;i<18-left;i++)box[(i%9)*2+Math.floor(i/9)].uniqueBox.item="Blackbraid";
+    ctx.state={activeGame:"poe2",poe2CardsEnabled:true,logs:[sale],poe2Cards:{packs:box}};
+    const slots=offered(),stale=stock();
+    assert.equal(slots.length,1);
+    const credit=Math.round(left*13*SCALE/18);
+    assert.equal(slots[0].credit,credit);
+    const receipt=slots[0].receipt;
+    assert(t.holdPack("booster",true,receipt));assert(!t.acceptRefund(slots));
+    assert(t.holdPack("booster",false,receipt));
+    assert(t.acceptRefund(slots));
+    assert(!t.collectPack(stale.next,stale));
+    reload();
+    assert.equal(stock().funds.divine,85*SCALE+credit);
+    assert.equal(stock().sealed,0);assert.equal(stock().cartons.length,0);
+    assert.equal(stock().counts.get("Blackbraid")?.copies??0,18-left);
+    assert.equal(stock().boxReset,week);assert.equal(offered().length,0);
+  }
+  assert.equal(t.claimSpin().type,"celestial");reload();assert.equal(offered().length,0);
+  ctx.crypto.getRandomValues=random;
+}
+console.log("PASS SP reduction and pack refunds, including all 18 box balances, locks, replay, rollback and new purchase exclusions.");

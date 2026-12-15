@@ -290,4 +290,77 @@ async function checkTradeMapping() {
   assert.equal(other.has('you can apply an additional curse'),false);
   console.log('PoE 2 clipboard, trade IDs, local art, aliases, retries and game isolation passed.');
 }
-checkAsync().then(checkTradeMapping).catch(error=>{console.error(error);process.exitCode=1});
+async function checkCardSchedule() {
+  let now=Date.UTC(2026,11,15,18,23,15), timer, omit="", requests=0;
+  ctx.Date=class extends Date {static now(){return now}};
+  const start=now;
+  const readyKey="sse-poe2-card-prices-v2:"+current;
+  files.set("sse-poe2-card-prices-ready-v1:"+current,"1");
+  const feedKey=run('CARD_FEED_KEY');
+  const types=Array.from(run('cardFeedTypes'));
+  run('state.activeGame="poe2";state.poe2CardsEnabled=true;state.league="'+current+'";prices=emptyPoe2Prices(leagueId())');
+  const snapshot=files.get(key);
+  ctx.setTimeout=(fn,ms)=>timer={fn,at:now+ms};
+  ctx.ninjaFetch=async(path,bust)=>{
+    if(path.endsWith("/leagues"))return [{id:current}];
+    const type=path.split("type=")[1];
+    assert(bust);
+    requests++;
+    if(type===omit)throw Error("Unavailable");
+    return type==="Currency" ? {core:{rates:{exalted:160}},lines:[{name:"Exalted Orb",divineValue:1/160}]} :
+      {lines:[{name:"Card "+type,baseType:"Test",divineValue:requests,listingCount:12}]};
+  };
+  const boot=async()=>{
+    run('betaPriceTimer=undefined;prices=emptyPoe2Prices(leagueId());cardCacheLeagues.clear()');
+    ctx.manageBetaPrices();ctx.manageBetaPrices();
+    await new Promise(resolve=>setImmediate(resolve));
+  };
+  await boot();
+  assert.equal(requests,types.length+1);
+  assert.equal(files.get(readyKey),String(start));
+  assert(ctx.completeCardFeed(run('prices')));
+  assert.equal(JSON.parse(files.get(feedKey)).fetchedAt,start);
+  assert.equal(files.get(key),snapshot,"Cards must not replace the main economy cache");
+  assert.equal(timer.at,Date.UTC(2026,11,15,19),"Hourly boundary matches countdown");
+  const previous=files.get(feedKey);
+  now+=10000;
+  await boot();
+  assert(!ctx.ninjaPricesDue());
+  assert(!ctx.cardCacheReady(),"A feed alone cannot authorize new draws");
+  assert.equal(requests,types.length+1,"Do not refetch during a resumed trade pass");
+  ctx.cardCacheReady(true);
+  now+=10000;
+  await boot();
+  assert(ctx.cardCacheReady());
+  assert.equal(requests,types.length+1,"No repeated upgrade on restart");
+  now=timer.at-1;
+  assert(!ctx.ninjaPricesDue());
+  now++;
+  assert(ctx.ninjaPricesDue());
+  omit="UniqueJewels";
+  await timer.fn();
+  assert.equal(files.get(feedKey),previous,"A partial market must not replace a complete one");
+  assert.equal(run("prices.fetchedAt"),start);
+  assert.equal(timer.at,now+run("PRICE_RETRY_MS"));
+  omit="";
+  now=timer.at;
+  await timer.fn();
+  assert.equal(run("prices.fetchedAt"),now);
+  assert.equal(requests,3*(types.length+1));
+  assert.equal(timer.at,Date.UTC(2026,11,15,20));
+  assert(ctx.cardCacheReady());
+  const saved=JSON.parse(files.get(feedKey));
+  assert(saved.tables.UniqueJewels.every(row=>row.marketAt===now));
+  // An otherwise current complete feed and quotes from v1 still need a new pass.
+  files.delete(readyKey);
+  now+=15000;
+  await boot();
+  assert.equal(requests,4*(types.length+1));
+  assert.equal(run("prices.fetchedAt"),now);
+  assert(!ctx.cardCacheReady());
+  run('state.poe2CardsEnabled=false;manageBetaPrices()');
+  now=timer.at;await timer.fn();
+  assert.equal(requests,4*(types.length+1));
+  console.log("One-time upgrade, standalone cache, restarts, hourly boundary, partial feed and retry passed.");
+}
+checkAsync().then(checkTradeMapping).then(checkCardSchedule).catch(error=>{console.error(error);process.exitCode=1});

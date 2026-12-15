@@ -2247,7 +2247,7 @@ function paintPackCount() {
   let n = 0;
   for (const row of collectionReceipts()) {
     const b = row?.uniqueBox;
-    if (Number.isInteger(b?.seed) && b.seed >= 0 && b.seed < 4294967296 && !b.item) n++;
+    if (Number.isInteger(b?.seed) && b.seed >= 0 && b.seed < 4294967296 && !b.item && b.returned!==true) n++;
   }
   badge.hidden = !n;
   badge.textContent = n;
@@ -6353,6 +6353,7 @@ async function refreshPrices(force = false, cardsOnly = false) {
     return;
   }
   const league = leagueId();
+  if (cardsEnabled()) cardPriceStart();
   let snapshot;
   prices.status = "loading";
   prices.error = "";
@@ -6370,7 +6371,7 @@ async function refreshPrices(force = false, cardsOnly = false) {
           .then((data) => ({ type, data }))
           .catch(() => null)
       ),
-      ...NINJA_ITEMS.filter(type => !cardsOnly || type.startsWith("Unique")).map((type) =>
+      ...(cardsOnly ? cardFeedTypes : NINJA_ITEMS).map((type) =>
         ninjaFetch(`/poe2/api/economy/stash/current/item/overview?league=${q}&type=${type}`, true)
           .then((data) => ({ type, data, items: true }))
           .catch(() => null)
@@ -6396,9 +6397,12 @@ async function refreshPrices(force = false, cardsOnly = false) {
       else ingestExchange(pack.data, pack.type);
     });
     if (!prices.byName.size) throw new Error("No poe.ninja prices returned");
-    restoreCachedMisses(snapshot.byName);
-    restoreCachedTables(snapshot.tables);
+    // Check the new response before merging old rows. An offline category
+    // must not acquire today's timestamp or create hundreds of trade gaps.
+    if (cardsEnabled() && !completeCardFeed(prices)) throw new Error("Incomplete card prices");
     if (!cardsOnly) {
+      restoreCachedMisses(snapshot.byName);
+      restoreCachedTables(snapshot.tables);
       restoreCatalogPrices(snapshot.byName);
       linkCatalogPrices();
     }
@@ -6410,6 +6414,7 @@ async function refreshPrices(force = false, cardsOnly = false) {
     prices.status = "ready";
     prices.checkedEmpty = new Set();
     snapshot = null;
+    if (cardsOnly) persistCardFeed();
     if (!cardsOnly) {
       persistPrices();
       prefetchMissingIcons();
@@ -6785,6 +6790,7 @@ function pricesHaveBeenSeeded() {
 function ninjaPricesDue() {
   if (prices.league && leagueId() && prices.league !== leagueId()) return true;
   if (!prices.fetchedAt || !prices.byName.size) return true;
+  if (cardsEnabled() && (prices.fetchedAt < cardPriceStart() || !completeCardFeed(prices))) return true;
   return hourStamp(prices.fetchedAt) < hourStamp();
 }
 
@@ -12555,23 +12561,27 @@ const uniqueQuotes = new Map();
 const uniqueTradeKey = (league,name,base=bossJewelBases.get(name)) => JSON.stringify([league,name,base]);
 const CARD_TRADE_INTERVAL = 60 * 60 * 1000;
 const CARD_GAP_INTERVAL = 4 * CARD_TRADE_INTERVAL;
-// The first completed pass belongs to a league. Later price refreshes can
-// update the weights without ever sealing that league's packs again.
+// One upgrade per league. A pending timestamp survives restarts so a
+// partially completed pass resumes without rechecking its fresh quotes.
 const cardCacheLeagues = new Map();
-function cardCacheReady(complete=false) {
+function cardPriceStart(complete=false) {
   const league=leagueId();
-  if (!league) return false;
-  const key="sse-poe2-card-prices-ready-v1:"+league;
-  if (!cardCacheLeagues.has(league)) {
-    let ready=false;
-    try { ready=localStorage.getItem(key)==="1"; } catch { /* Remember this session. */ }
-    cardCacheLeagues.set(league,ready);
-  }
-  if (complete && !cardCacheLeagues.get(league)) {
-    cardCacheLeagues.set(league,true);
-    try { localStorage.setItem(key,"1"); } catch { /* Remember this session. */ }
+  if (!league) return Infinity;
+  const key="sse-poe2-card-prices-v2:"+league;
+  if (!cardCacheLeagues.has(league) || (complete && cardCacheLeagues.get(league))) {
+    let start=complete ? 0 : Date.now();
+    try {
+      const saved=localStorage.getItem(key);
+      if (!complete && saved==="ready") start=0;
+      else if (!complete && Number.isSafeInteger(+saved) && +saved>0 && +saved<=start) start=+saved;
+      else localStorage.setItem(key,complete ? "ready" : String(start));
+    } catch { /* Keep the current session's progress. */ }
+    cardCacheLeagues.set(league,start);
   }
   return cardCacheLeagues.get(league);
+}
+function cardCacheReady(complete=false) {
+  return cardPriceStart(complete)===0;
 }
 let cardPriceRevision = 0;
 const cardTradeChecks = new Map();
@@ -12616,9 +12626,8 @@ function cardTradeDueAt(entry,gap) {
   // successful price can clear a missing item for the pack draw.
   if (!entry) return 0;
   if (!gap) return entry.checkedAt+CARD_TRADE_INTERVAL;
-  if (entry.unlisted) return entry.checkedAt+CARD_GAP_INTERVAL;
-  if (entry.confirmDue) return entry.checkedAt+CARD_TRADE_PAUSE;
-  return entry.checkedAt + (cardCheckPriced(entry) || cardCacheReady() ? CARD_GAP_INTERVAL : CARD_TRADE_PAUSE);
+  if (entry.checkedAt<cardPriceStart()) return 0;
+  return entry.checkedAt + (entry.unlisted || cardCheckPriced(entry) ? CARD_GAP_INTERVAL : CARD_TRADE_PAUSE);
 }
 function cardTradeDue(item,gap=false) {
   if (activeGame() !== "poe2" || !item || item.bonus) return false;
@@ -12708,10 +12717,10 @@ function packTradeState(item) {
   const key = uniqueTradeKey(leagueId(),item.name,item.base);
   const entry = cardTradeChecks.get(key), request = uniqueQuotes.get(key);
   const due = cardTradeDueAt(entry,true);
-  if (entry?.unlisted && due > Date.now()) return {unlisted:true};
-  if (due > Date.now() && (cardCheckPriced(entry) || cardCacheReady())) return {priced:true};
+  if (entry?.unlisted && due > Date.now()) return {unlisted:true,retryAt:due};
+  if (due > Date.now() && cardCheckPriced(entry)) return {priced:true,retryAt:due};
   const status = request?.status || (entry ? (cardCheckPriced(entry) ? "Refresh due" : "No listing") : "Queued");
-  return {pending:!!request?.pending, status,
+  return {pending:!!request?.pending, queued:cardTradeQueue.has(key), status,
     retryAt:Math.max(due,request?.retryAt || 0), blocked:bossUnidBlocked};
 }
 function queueCardTrade(item, eligible, gap=false) {
@@ -12739,8 +12748,11 @@ function checkNextCardTrade() {
     }
     // Only the opt-in price pass continues away from the Cards tab.
     if (!gap && (!companionVisible || document.hidden)) continue;
-    if (!window.chrome?.webview || window.navigator?.onLine === false ||
-        [...uniqueQuotes.values()].some(q=>q.pending)) return true;
+    if (!window.chrome?.webview || window.navigator?.onLine === false) {
+      bossUnidTimer = setTimeout(scheduleBossUnids,CARD_TRADE_STEP);
+      return true;
+    }
+    if ([...uniqueQuotes.values()].some(q=>q.pending)) return true;
     const wait = cardTradeStart() - Date.now();
     if (wait > 0 || ui.inspect || ui.tradePreviewOpen) {
       bossUnidTimer = setTimeout(scheduleBossUnids,Math.max(1000,wait));
@@ -12917,7 +12929,8 @@ async function checkUniqueTrade(item,automatic,card,gap=false) {
       const quote = {amount, unit, url, listings:Number(result.listings) || 0, at:checkedAt};
       const previousPrice = cardTradeChecks.get(key);
       cardTradeChecks.set(key,{...quote,checkedAt});
-      if (previousPrice?.unlisted || previousPrice?.amount !== amount || previousPrice?.unit !== unit) cardPriceRevision++;
+      if (previousPrice?.unlisted || previousPrice?.amount !== amount || previousPrice?.unit !== unit ||
+          (gap && previousPrice?.checkedAt < cardPriceStart())) cardPriceRevision++;
       paint(quote);
     } else {
       // Only a validated, all-seller zero result can take the card out of
@@ -12943,7 +12956,9 @@ async function checkUniqueTrade(item,automatic,card,gap=false) {
       if (card) setCardPace(bossSearchAfter,0);
     }
     if (blocked) bossUnidBlocked = true; // A successful manual check re-enables automatic checks.
-    if (card && (status === "No listing" || (gap && cardCacheReady() && !blocked && !limited))) {
+    // A timeout is not a four-hour quote. Keep the previous observation
+    // intact and let the per-request retry time pace the next gap attempt.
+    if (card && !gap && status === "No listing") {
       cardTradeChecks.set(key,{...cardTradeChecks.get(key),checkedAt:Date.now()});
       saveUniqueQuotes();
     }
@@ -17114,28 +17129,60 @@ function wireFarmPad() {
   input.addEventListener("blur", () => setTimeout(hide, 120));
 }
 
+// The standalone Cards client fetches only part of the economy. Keep a
+// compact snapshot separate from the full dashboard's price store.
+const CARD_FEED_KEY = "sse-poe2-card-feed-v1";
+const cardFeedTypes = NINJA_ITEMS.filter(type => type.startsWith("Unique"));
+function completeCardFeed(feed) {
+  const tables = feed?.tables;
+  return Array.isArray(tables?.Currency) && tables.Currency.some(row => row?.divine>0) &&
+    (feed.exaltedPerDivine>0 || tables.Currency.some(row => row?.name==="Exalted Orb" && row.divine>0 && !row.lowConfidence)) &&
+    cardFeedTypes.every(type => Array.isArray(tables[type]) &&
+      tables[type].some(row => row?.name && row.baseType && Number.isFinite(row.divine) && row.divine>0));
+}
+function persistCardFeed() {
+  try {
+    const {league,fetchedAt,primary,exaltedPerDivine,chaosPerDivine} = prices;
+    const tables = compactPriceTables(prices.tables,"bare");
+    localStorage.setItem(CARD_FEED_KEY,JSON.stringify({league,fetchedAt,primary,exaltedPerDivine,chaosPerDivine,tables}));
+  } catch { /* A full store will require a new feed on restart. */ }
+}
+function hydrateCardFeed() {
+  selectPoe2Prices();
+  try {
+    const saved = JSON.parse(localStorage.getItem(CARD_FEED_KEY));
+    if (saved?.league===leagueId() && Number.isSafeInteger(saved.fetchedAt) &&
+        saved.fetchedAt>0 && saved.fetchedAt<=Date.now() && completeCardFeed(saved) && hydrateFromDump(saved)) return;
+  } catch { /* Fall back to the dashboard's cache. */ }
+  hydratePriceCache();
+}
+
 let betaPriceTimer;
 function manageBetaPrices() {
   if (!cardsEnabled()) {
-    clearInterval(betaPriceTimer);
+    clearTimeout(betaPriceTimer?.id);
     betaPriceTimer = undefined;
     return;
   }
   if (betaPriceTimer !== undefined) return;
-  // The standalone client only needs currency and unique item tables. Never
-  // persist this partial snapshot over the normal economy's complete cache.
+  // Wake at the same hourly boundary (or retry deadline) shown in Cards.
+  const timer = betaPriceTimer = {};
   const update = async () => {
-    if (!cardsEnabled() || prices.status === "loading" || prices.retryAt > Date.now()) return;
-    if (ninjaPricesDue()) await refreshPrices(false, true);
+    if (timer !== betaPriceTimer || !cardsEnabled()) return;
+    if (prices.status !== "loading" && !(prices.retryAt > Date.now()) && ninjaPricesDue()) {
+      await refreshPrices(false, true);
+    }
+    if (timer !== betaPriceTimer || !cardsEnabled()) return;
+    const next = Math.max(prices.retryAt || 0, ninjaNextAt());
+    timer.id = setTimeout(update, Math.max(1000, next-Date.now()));
   };
-  const timer = betaPriceTimer = setInterval(update, 60000);
   ninjaFetch("/poe2/api/economy/leagues").then(rows => {
     if (timer !== betaPriceTimer || !Array.isArray(rows)) return;
     const ids = rows.map(row => row?.id?.trim()).filter(Boolean);
     if (ids.length && !ids.includes(leagueId())) state.league = ids[0];
   }).catch(() => {}).finally(() => {
     if (timer !== betaPriceTimer || !cardsEnabled()) return;
-    if (!prices.byName.size) hydratePriceCache();
+    if (!prices.byName.size || prices.league!==leagueId()) hydrateCardFeed();
     window.SSEVault?.refresh();
     update();
   });

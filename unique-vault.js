@@ -2,13 +2,13 @@
 (() => {
   "use strict";
 
-  // Only the reserved tickets inside the original gold interval produce
-  // a Special. The other rolls in that interval become Holofoil.
+  // Shift 10% of the Special interval to ordinary foils. The total foil
+  // chance stays fixed, including on the scaled duplicate trade roll.
   const mirrorNote="Black mirror · Tilt to move the reflection across the Path of Exile II logo.";
   const finishes = [
     {id:"standard", weight:9000, name:"Standard", note:"Original colours on matte stock with a copper frame.", back:mirrorNote},
-    {id:"holo", weight:990, name:"Holofoil", note:"Cosmos · A field of foil specks and spirals reflects the item’s colours.", back:mirrorNote},
-    {id:"gold", weight:10, name:"Special Holofoil", note:"Ember · Sparks rise through red lacquer. Tilt the card to catch the light in the rubies.", back:mirrorNote}
+    {id:"holo", weight:991, name:"Holofoil", note:"Cosmos · A field of foil specks and spirals reflects the item’s colours.", back:mirrorNote},
+    {id:"gold", weight:9, name:"Special Holofoil", note:"Ember · Sparks rise through red lacquer. Tilt the card to catch the light in the rubies.", back:mirrorNote}
   ];
   const foils=finishes.slice(1);
   const FOIL_CHANCE=foils.reduce((n,f)=>n+f.weight,0)/10000;
@@ -43,8 +43,11 @@
   const specialOnly=[
     "Voices","Headhunter","Mageblood","Temporalis","The_Last_Flame",
     "Kalandras_Touch","Runeseekers_Call","Rite_of_Passage",
-    "Grand_Spectrum_Emerald","Grand_Spectrum_Ruby","Grand_Spectrum_Sapphire","The_Adorned"
+    "Grand_Spectrum_Emerald","Grand_Spectrum_Ruby","Grand_Spectrum_Sapphire","The_Adorned",
+    "The_Gnashing_Sash"
   ];
+  // Keep historical copies and prices. Paused cards never enter a draw table.
+  const pausedDrops=new Set(["Thunderstep"]);
   const SPECIAL_INTERVAL=5000;
   // Promo cards live in the collection, outside the market, trades and random draw tables.
   const doubleResin={id:"The_Double_Resin",name:"The Double Resin",base:"Twin Amber Amulet",
@@ -59,7 +62,8 @@
   const tierWeights = [10,30,70,140,240,400];
   const UNKNOWN_WEIGHT = 120, PRICE_LIFETIME = 2*60*60*1000;
   const exaltSteps = [
-    [0,480],[1,420],[2,340],[5,280],[10,230],[20,180],[25,150],[50,130],[75,115],[100,100]
+    [0,480],[1,420],[1.25,400],[1.5,380],[1.75,360],[2,340],[3,320],[4,300],
+    [5,280],[7.5,255],[10,230],[15,205],[20,180],[25,150],[50,130],[75,115],[100,100]
   ];
   const divineSteps = [
     [1,90],[1.5,80],[2,70],[2.5,62],[3,55],[3.5,49],[4,44],[4.5,39],
@@ -72,21 +76,42 @@
       exaltSteps.filter(([min])=>min<rate).map(([min,weight])=>({min:min/rate,amount:min,unit:"Ex",weight,count:0})) :
       [[0,400],[.03,240],[.1,140]].map(([min,weight])=>({min,amount:min,unit:"Div",weight,count:0}));
     const high=divineSteps.map(([min,weight])=>({min,amount:min,unit:"Div",weight,count:0}));
-    const ranges=[...low,...high];
-    ranges.forEach((row,i)=>{
-      const next=ranges[i+1];
-      row.label=!next?row.amount+"+ Div":!i?"< "+next.amount+" "+next.unit:
-        row.amount+(row.unit===next.unit?"":" "+row.unit)+" to <"+next.amount+" "+next.unit;
-    });
+    // Split the 20 Ex step at its inclusive boundary. Exactly 20 keeps
+    // its own base weight, while prices above it receive no common bonus.
+    const cutoff=Number.isFinite(rate) && rate>0?20/rate:-1;
+    if(cutoff>0 && cutoff<2){
+      const steps=cutoff<1?low:high;
+      const i=steps.findLastIndex(row=>row.min<=cutoff);
+      steps.splice(i+1,0,{...steps[i],min:cutoff,amount:20,unit:"Ex",above:true});
+    }
+    for(const step of [...low,...high]){
+      if(step.min>=2)step.weight=step.weight*99/100;
+      else if(step.min<=cutoff && !step.above)step.weight=step.weight*101/100;
+    }
     const offline=[...tierWeights,UNKNOWN_WEIGHT].map((weight,i)=>({
       weight,count:0,label:i===tierWeights.length?"Unranked":"Offline T"+i
     }));
-    return {low,high,ranges,offline};
+    return {low,high,ranges:[...low,...high],offline};
+  }
+  // Extend an occupied row up to the next occupied step. Never combine
+  // two different live weights, or bridge the Ex / Div table boundary.
+  function occupiedRanges(steps,end){
+    const filled=steps.filter(row=>row.count);
+    return filled.map((row,i)=>{
+      const start=i?row:steps[0],next=filled[i+1]||end;
+      const upper=next && (next.above?"≤":"<")+next.amount+" "+next.unit;
+      const label=!next?start.amount+"+ Div":!start.amount?upper.replace(/^([<≤])/,"$1 "):
+        next.above && start.min===next.min?start.amount+" "+start.unit:
+        (start.above?">":"")+start.amount+(start.unit===next.unit?"":" "+start.unit)+" to "+upper;
+      return {...row,label};
+    });
   }
   const TRADE_SIZE = 5, TRADE_FOIL_CHANCE = .05;
   const marketKey = value => String(value||"").trim().toLowerCase().replaceAll("’","'");
-  const pct = (w,total) => (100*w/total).toFixed(3)+"%";
-  let market;
+  function pct(weight,total){
+    return total?chanceText(weight/total):"—";
+  }
+  let market, displayedMarket;
   // Bonus cards have their own serials, fixed shop values and draw. They
   // never enter the unique market, the ten item draws or the trade-in pool.
   // Credits are local to SSE. Keep saved amounts in 1/100,000,000 of a
@@ -148,12 +173,13 @@
   // available balance or understate the amount needed for the next pack.
   const decimals={
     normal:new Intl.NumberFormat("en-US",{maximumFractionDigits:2}),
+    exact:new Intl.NumberFormat("en-US",{maximumFractionDigits:8}),
     balance:new Intl.NumberFormat("en-US",{maximumFractionDigits:2,roundingMode:"trunc"}),
     needed:new Intl.NumberFormat("en-US",{maximumFractionDigits:2,roundingMode:"ceil"}),
     price:new Intl.NumberFormat("en-US",{minimumFractionDigits:2,maximumFractionDigits:2})
   };
   function numberText(n,style="normal"){
-    if(n!==0 && Math.abs(n)<.01)return n>0?"<0.01":">-0.01";
+    if(style!=="exact" && n!==0 && Math.abs(n)<.01)return n>0?"<0.01":">-0.01";
     return decimals[style].format(n);
   }
   const amountText=(unit,value,style)=>numberText(value,style)+" "+currency(unit).short;
@@ -194,21 +220,63 @@
     return amountText(base,rates[unit]/rates[base])+" each";
   }
   // SSE pack odds, not game drop rates. Expensive jackpots get scarcer,
-  // even with the same foil odds. No upper-tier pack boosts this draw.
+  // even with the same foil odds. Scale Mirror of Kalandra after pricing
+  // both currency pools. The daily wheel awards packs independently.
+  const MIRROR_CURRENCY_FACTOR=.8;
   function currencyOdds(rates=currencyRates()){
     const divine=1/Math.max(200,Math.ceil(2*(rates.divine||0)/SCALE));
-    const mirror=1/Math.max(100000,Math.ceil(2*(rates.mirror||0)/SCALE),Math.ceil(500/divine));
+    const mirror=MIRROR_CURRENCY_FACTOR/Math.max(100000,Math.ceil(2*(rates.mirror||0)/SCALE),Math.ceil(500/divine));
     return {exalted:1-.14-divine-mirror,chaos:.14,divine,mirror};
   }
-  // Eleven independent draws use the same league snapshot. The offset
+  // The base draws use the same league snapshot. The offset
   // keeps cheap crafting currencies close together without flattening jackpots.
   function currencyPackOdds(rates=currencyRates()){
     if(!safeAmount(rates.divine) || units.some(u=>!safeAmount(rates[u])))return;
     const weights=units.map(u=>(1+rates[u]/rates.divine)**-1.3);
     const total=weights.reduce((sum,n)=>sum+n,0);
-    return Object.fromEntries(units.map((u,i)=>[u,weights[i]/total]));
+    // Keep the relative weights of the other currencies. Best of 2 is
+    // derived from this distribution so it never applies the cut twice.
+    const mirror=weights[units.indexOf("mirror")]/total;
+    const others=(1-mirror*MIRROR_CURRENCY_FACTOR)/(1-mirror);
+    return Object.fromEntries(units.map((u,i)=>[u,weights[i]/total*(u==="mirror"?MIRROR_CURRENCY_FACTOR:others)]));
   }
-  const chanceText=p=>Number((p*100).toPrecision(6))+"%"+(p<=.005?" · ~1 in "+Math.round(1/p).toLocaleString("en-US"):"");
+  // The maximum of n independent rolls lands in a price group with probability
+  // hi^n - lo^n. Factor out (hi - lo) to divide ties by their original weights
+  // without losing precision. Each slot still consumes just its original seed.
+  function bestRollWeights(entries,total,rolls=2){
+    const result=new Map();
+    entries.sort((a,b)=>a.value-b.value);
+    let lower=0;
+    for(let i=0;i<entries.length;){
+      let end=i+1,equal=entries[i].weight;
+      while(end<entries.length && entries[end].value===entries[i].value)equal+=entries[end++].weight;
+      const lo=lower/total,hi=(lower+equal)/total;
+      const multiplier=rolls===3 ? hi*hi+hi*lo+lo*lo : (2*lower+equal)/total;
+      for(;i<end;i++)result.set(entries[i].id,entries[i].weight*multiplier);
+      lower+=equal;
+    }
+    return result;
+  }
+  function bestCurrencyOdds(odds,rates=currencyRates()){
+    const keys=Object.keys(odds);
+    const weights=bestRollWeights(keys.map(id=>({id,value:rates[id],weight:odds[id]})),1);
+    return Object.fromEntries(keys.map(id=>[id,weights.get(id)]));
+  }
+  // Round only for display. Preserve rare chances that would read as zero.
+  const oneInText=p=>p>0?"≈1 in "+Math.round(1/p).toLocaleString("en-US"):"0%";
+  // Drop rates always show percentages. Give rare outcomes three significant
+  // digits without changing the underlying draw weights or the item ratios.
+  function ratePercent(p){
+    if(!Number.isFinite(p) || p<0)return "—";
+    if(p>=.99995 && p<1)return ">99.99%";
+    const n=p*100;
+    if(n===0)return "0%";
+    if(n<.000001)return "<0.000001%";
+    return Number(n.toFixed(n>=.1?2:2-Math.floor(Math.log10(n))))+"%";
+  }
+  function chanceText(p){
+    return p>0 && p<.0001?oneInText(p):ratePercent(p);
+  }
   function currencyCard(seed,odds=currencyOdds()) {
     let draw=mixSeed(seed ^ 0xc0a17e5d)/4294967296;
     for(const unit of Object.keys(odds)){
@@ -233,15 +301,21 @@
     return Math.max(0,Math.min(Math.floor(stock.funds[from]/(pair.spend*SCALE)),
       Math.floor(room/(pair.receive*SCALE))));
   }
-  // Exchange is explicit. A pack order can only debit the Divine balance.
+  // Never exchange balances during checkout. Each product has one payment unit.
   const MAX_ORDER=99;
+  // Only one pack in a paid order gets the daily price, even in a bulk order.
+  function orderAmount(product,stock,quantity=1){
+    const first=product.dailyPrice && !stock?.standardBought ? product.dailyPrice : product.price;
+    return first+(quantity-1)*product.price;
+  }
   function paymentFor(product,stock,quantity=1){
     const funds=stock.funds;
     if(!product || product===jesterPack || !safeAmount(quantity) || quantity>MAX_ORDER ||
        (product===booster && (quantity!==1 || stock.boxReset>Date.now())) ||
        !units.every(u=>Number.isSafeInteger(funds[u]??0) && (funds[u]??0)>=0))return;
-    const cost=Math.round(product.divines*SCALE)*quantity;
-    return {id:product.id,quantity,cost,funds,needed:Math.max(0,cost-(funds.divine??0))};
+    const {unit}=product,cost=Math.round(orderAmount(product,stock,quantity)*SCALE);
+    if(!safeAmount(cost) || !units.includes(unit))return;
+    return {id:product.id,quantity,unit,cost,funds,needed:Math.max(0,cost-(funds[unit]??0))};
   }
   function exchangeQuote(from,to,debit,stock){
     const rates=currencyRates(), pair=exchangeBundle(from,to,rates);
@@ -263,11 +337,13 @@
     if(!safeAmount(credit) || !Number.isSafeInteger(stock.funds[to]+credit))return;
     return {from,to,debit,credit,give,get,funds:stock.funds,all:true};
   }
+  // Limit new exchanges only. Keep all currencies valid in past receipts.
+  const receiveUnits=["exalted","divine"];
   // Validate the entire selection against one live wallet before writing any
   // receipts. Single and bulk use the same per-currency rounding and history.
   function commitExchange(quote){
     const lines=Array.isArray(quote)?quote:[quote];
-    if(!lines[0] || activeGame()!=="poe2")return false;
+    if(!lines[0] || !receiveUnits.includes(lines[0].to) || activeGame()!=="poe2")return false;
     const stock=inventory(collectionReceipts()),rates=currencyRates(),at=Date.now();
     const to=lines[0].to,seen=new Set(),receipts=[];
     let balance=stock.funds[to];
@@ -341,11 +417,11 @@
   }
   const usesTrade=item=>market.tradeIds.has(item.id);
   const cachedTrade=item=>usesTrade(item)?tradeValue(item):undefined;
-  // Missing prices are on the four-hour schedule, independent of pulls.
-  // Only other jewels still request an on-demand trade quote.
-  const needsCardLookup=item=>usesTrade(item) && !market.gaps.has(item) && market.complete;
+  // Inspect and reveals join the same catalogue pass, never an extra
+  // unidentified search for a jewel that already has a market price.
+  const needsCardLookup=item=>market.gaps.has(item) && packPricesAvailable();
   function checkCardPrice(item){
-    if(needsCardLookup(item))queueCardTrade(item,needsCardLookup);
+    if(needsCardLookup(item))queueCardTrade(item,stillMissing,true);
   }
   function priceTable(feed) {
     const offers = new Map(), available = new Set();
@@ -356,42 +432,50 @@
     const now=Date.now();
     let expires=Infinity;
     for(const [category,rows] of tables){
+      // SSE merges earlier results into a refreshed table. Rows in one
+      // response share a timestamp. A replacement must win even if it
+      // has fewer listings, a changed ID, or is no longer present.
+      const latest=dated?rows.reduce((at,row)=>row?.marketAt<=now?Math.max(at,row.marketAt):at,0):feed.fetchedAt;
       for(const row of rows){
         const observed=dated ? row?.marketAt : feed.fetchedAt;
-        if(!(observed>0) || observed>now || now-observed>=PRICE_LIFETIME)continue;
-        if(!row?.name || !row.baseType || row.lowConfidence || !(row.listings>=5) ||
-           !Number.isFinite(row.divine) || row.divine<=0)continue;
+        if(!(observed>0) || observed!==latest || observed>now || now-observed>=PRICE_LIFETIME)continue;
+        if(!row?.name || !row.baseType || !Number.isFinite(row.divine) || row.divine<=0)continue;
         available.add(category);
         expires=Math.min(expires,observed+PRICE_LIFETIME);
+        if(row.lowConfidence || !(row.listings>=5))continue;
         const key=listingKey(row.name,row.baseType,row.variant);
         const prev=offers.get(key);
         if(!prev || row.listings>prev.listings)offers.set(key,row);
       }
     }
-    const items=new Map(), specials=new Map(), tradeIds=new Set(), gaps=new Set(), unlisted=new Map();
+    const items=new Map(), specials=new Map(), tradeIds=new Set(), gaps=new Set(), unlisted=new Map(), paused=new Map();
     let complete=true;
     const brackets=priceRanges(feed?.exaltedPerDivine);
-    let total=0, priced=0, fallback=0, traded=0;
+    let hundredths=0, priced=0, fallback=0, traded=0;
     for(const item of pool.values()){
-      const jewel=item.type==="Jewels";
       const alias=listingAliases.get(item.id);
-      const row=offers.get(listingKey(item.name,item.base)) || (alias && offers.get(listingKey(...alias)));
-      const cached=(jewel || !row) ? tradeValue(item) : undefined;
-      // Track gaps by category on each refresh. A recovered poe.ninja row
-      // supersedes a fallback quote, while jewels prefer unidentified trade.
-      if(!row || item.id==="Voices"){
+      // Voices alone needs an unidentified quote instead of the price
+      // of a specific socket roll. Other cards use the exact plain listing.
+      const row=item.id==="Voices"?undefined:
+        offers.get(listingKey(item.name,item.base)) || (alias && offers.get(listingKey(...alias)));
+      const cached=!row ? tradeValue(item) : undefined;
+      if(!row){
         if(available.size && available.has(ninjaUniqueType(item.type) || "UniqueWeapons"))gaps.add(item);
         else complete=false;
       }
-      if(jewel || gaps.has(item) || (!row && (knownGaps.has(item.id) || cached)))tradeIds.add(item.id);
+      if(!row && (gaps.has(item) || knownGaps.has(item.id) || cached))tradeIds.add(item.id);
       // Voices has no comparable identified price. Other exclusive cards
       // still use the normal market for sales, including historical prints.
       const offer=cached || row;
       const tier=offer?.divine>0 ? bands.findIndex(min=>offer.divine>=min) : item.tier ?? null;
       // Keep catalogue entries, serials and historical sale prices. Exclude
       // confirmed empty markets from every draw pool until a price returns.
-      if((!row || item.id==="Voices") && typeof cardUnlisted==="function" && cardUnlisted(item)){
+      if(!row && typeof cardUnlisted==="function" && cardUnlisted(item)){
         unlisted.set(item.id,{tier,divine:offer?.divine,unlisted:true});
+        continue;
+      }
+      if(pausedDrops.has(item.id)){
+        paused.set(item.id,{tier,divine:offer?.divine});
         continue;
       }
       if(!canPull(item,0)){
@@ -401,14 +485,17 @@
       if(cached?.divine>0)traded++;
       else if(row)priced++;
       else if(tier!==null)fallback++;
-      const range=offer?.divine>0 ? brackets.ranges.findLast(row=>offer.divine>=row.min) :
+      const range=offer?.divine>0 ? brackets.ranges.findLast(row=>row.above?offer.divine>row.min:offer.divine>=row.min) :
         brackets.offline[tier??tierWeights.length];
+      // Equal base weights can have different best-of odds within one band.
+      (range.ids??=[]).push(item.id);
       range.count++;
       const {weight}=range;
-      total+=weight;
+      hundredths+=Math.round(weight*100);
       items.set(item.id,{tier,weight,divine:offer?.divine});
     }
-    return {items,specials,total,priced,traded,tradeIds,gaps,unlisted,complete,fallback,expires,brackets,exaltedPerDivine:feed?.exaltedPerDivine,league:feed?.league,at:feed?.fetchedAt,tables:feed?.tables};
+    const total=hundredths/100;
+    return {items,specials,total,priced,traded,tradeIds,gaps,unlisted,paused,complete,fallback,expires,brackets,exaltedPerDivine:feed?.exaltedPerDivine,league:feed?.league,at:feed?.fetchedAt,tables:feed?.tables};
   }
   function syncMarket() {
     // SSE refreshes hourly. Allow one missed refresh, then use the offline tiers.
@@ -421,6 +508,8 @@
        market.revision===revision && market.exaltedPerDivine===feed?.exaltedPerDivine && market.chaosPerDivine===feed?.chaosPerDivine)return false;
     market=priceTable(feed);
     market.mirror=mirrorTable(market);
+    market.bestOfTwo=bestItemTable(market);
+    market.bestOfThree=bestItemTable(market,3);
     market.league=league;
     market.revision=revision;
     market.chaosPerDivine=feed?.chaosPerDivine;
@@ -429,67 +518,163 @@
   function marketLabel(divine,rate){
     return divine>=1 || !(rate>0) ? amountText("divine",divine) : ex(divine*rate);
   }
-  const marketRow=id=>market.items.get(id) ?? market.specials.get(id) ?? market.unlisted.get(id);
+  const marketRow=id=>market.items.get(id) ?? market.specials.get(id) ?? market.unlisted.get(id) ?? market.paused.get(id);
   function dropInfo(item) {
     if(item===doubleResin)return "67 Ex · Guaranteed in the 67 Pack";
     if(item.bonus){
-      const bonus=currencyOdds()[item.art],slot=currencyPackOdds()?.[item.art];
-      return [bonus && chanceText(bonus)+" per bonus",slot && chanceText(slot)+" per Currency Pack slot"].filter(Boolean).join(" · ") || "Waiting for currency prices";
+      const rates=currencyRates(),bonus=currencyOdds(rates)[item.art],odds=currencyPackOdds(rates);
+      return [bonus && chanceText(bonus)+" per bonus",odds && chanceText(odds[item.art])+" per Currency Pack draw",
+        odds && chanceText(bestCurrencyOdds(odds,rates)[item.art])+" per best of 2"].filter(Boolean).join(" · ") || "Waiting for currency prices";
     }
     const trade=cachedTrade(item);
     const now=marketRow(item.id);
+    if(pausedDrops.has(item.id))return "Drops paused";
     if(now.unlisted)return "No listing · Currently out of packs";
     const price=trade?.source || (now.divine ? marketLabel(now.divine,market.exaltedPerDivine)+" market" : "");
     const chance=specialOnly.includes(item.id)?
-      "≈1 in "+Math.round(100*SPECIAL_INTERVAL/packs[0].special).toLocaleString("en-US")+" Standard Packs":
-      pct(now.weight,market.total)+" per SSE draw";
+      packs.filter(p=>p.special && (p!==mirrorPack || market.mirror.specials.has(item.id))).map(p=>
+        p.name.replace(" Pack","")+(p===mirrorPack?" per item ":" ")+oneInText(p.special/100/SPECIAL_INTERVAL)).join(" · "):
+      pct(now.weight,market.total)+" regular · "+pct(market.bestOfTwo.items.get(item.id)?.weight,market.total)+" best of 2 · "+
+      pct(market.bestOfThree.items.get(item.id)?.weight,market.total)+" best of 3";
     return (price?price+" · ":"")+chance;
   }
+  // Report the actual draw tables, including the separate price pools for
+  // best-of and Mirror rolls. Empty bands only change the displayed labels.
+  function rangeChance(row,table){
+    return row.ids.reduce((sum,id)=>sum+table.items.get(id).weight,0)/table.total;
+  }
+  function itemRateTable(title,rows,table,boost,rolls){
+    const columns=boost?"<th>Regular</th><th>Best of "+rolls+"</th>":"<th>Weight</th><th>Per card</th><th>Any in range</th>";
+    const body=rows.map(row=>{
+      const regular=ratePercent(row.weight*row.count/table.total);
+      const odds=boost?"<td>"+regular+"</td><td>"+ratePercent(rangeChance(row,boost))+"</td>":
+        "<td>"+row.weight+"</td><td>"+ratePercent(row.weight/table.total)+"</td><td>"+regular+"</td>";
+      return '<tr><th scope="row">'+esc(row.label)+'</th><td>'+row.count+'</td>'+odds+'</tr>';
+    }).join("");
+    return '<table><thead><tr><th>'+esc(title)+'</th><th>Cards</th>'+columns+'</tr></thead><tbody>'+
+      (body || '<tr><td colspan="'+(boost?4:5)+'" class="uv-no-rates">No regular cards at these prices</td></tr>')+'</tbody></table>';
+  }
+  function currencyRateTable(list,odds,best){
+    const headers=best?"<th>Draws 1–9</th><th>Draws 10–11</th>":"<th>Per bonus</th>";
+    return "<table><thead><tr><th>Currency</th><th>Sell for</th>"+headers+"</tr></thead><tbody>"+
+      list.map(u=>"<tr><td>"+esc(currency(u).name)+"</td><td>"+money(u,1)+"</td><td>"+ratePercent(odds[u])+"</td>"+
+        (best?"<td>"+ratePercent(best[u])+"</td>":"")+"</tr>").join("")+"</tbody></table>";
+  }
+  let rateProduct;
+  function rateSummary(p,stock){
+    if(p===booster){
+      // New boxes contain independent packs. The Currency Pack has no item.
+      const noSpecial=boxContents.reduce((prob,id)=>{
+        const pack=packs.find(candidate=>candidate.id===id);
+        return pack===currencyPack?prob:prob*(1-finishPercent(pack,2)/100);
+      },1);
+      return [p.size+" packs · One box per week · Resets Monday at midnight","At least one Special Holofoil · "+ratePercent(1-noSpecial)];
+    }
+    if(p===currencyPack)return [(p.items+1)+" currency cards · Draws 1–9 roll once each","Draws 10–11 · Best of 2 each"];
+    if(p===jesterPack)return ["The Double Resin + 1 random Holofoil · One per collection","100% foil · No Special roll"];
+    const mirror=p===mirrorPack;
+    const eligible=(mirror?market.mirror:market).specials.size;
+    const foil=ratePercent((p.holo+p.special)/100);
+    const special=ratePercent(finishPercent(p,2,eligible)/100);
+    const contents=p.items+" items + 1 bonus currency";
+    const rule=mirror?p.minDiv+"+ Div base price":p.bestOf?"Best of "+p.bestOf+" on all "+p.items+" items":
+      p.bestSlots?"Best of 2 on items 1–"+p.bestSlots.length+", then single rolls":
+      "First today "+amountText(p.unit,p.dailyPrice)+(stock?.standardBought?" (used)":"")+", then "+amountText(p.unit,p.price);
+    const finish=p.foilSlot?"Items "+p.foilSlot+"–"+p.items+" guaranteed foils":
+      (mirror?"Each item":"Item "+p.items)+" · "+foil+" foil";
+    return [contents+" · "+rule,finish+" · Special"+(p.foilSlot?" on item "+p.items:"")+" "+special];
+  }
   function tierOdds() {
+    const p=rateProduct || packs[0],mirror=p===mirrorPack;
+    for(const button of find("ratepacks").querySelectorAll("button")){
+      const product=rateProducts.find(pack=>pack.id===button.dataset.ratePack);
+      button.setAttribute("aria-pressed",String(p===product));
+      button.querySelector("[data-rate-price]").innerHTML=product===jesterPack?"Free":packPrice(product);
+    }
+    const [contents,finish]=rateSummary(p,snapshot);
+    find("ratecontents").textContent=contents;
+    find("ratefinish").textContent=finish;
     const {low,high,offline}=market.brackets;
     const source=market.priced ?
       market.league+" · "+market.priced+" poe.ninja prices · "+new Date(market.at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}) :
       market.traded?market.league:"Offline tiers";
     find("basis").textContent=[source,market.traded && market.traded+" cached trade prices",market.fallback && market.fallback+" by PoE Ladder tier",
       offline.at(-1).count && offline.at(-1).count+" unranked",market.unlisted.size && market.unlisted.size+" unlisted"].filter(Boolean).join(" · ");
-    const odds=currencyOdds();
-    find("currencyodds").innerHTML=bonusUnits.map(u=>`<tr><td>${currency(u).name}</td><td>${money(u,1)}</td><td>${chanceText(odds[u])}</td></tr>`).join("");
-    const weighted=currencyPackOdds();
-    find("weightedodds").innerHTML=units.map(u=>`<tr><td>${currency(u).name}</td><td>${money(u,1)}</td><td>${weighted?chanceText(weighted[u]):"—"}</td></tr>`).join("");
-    // Show the same rows and total used to draw regular items, including fallback weights.
-    const rows=ranges=>ranges.map(({label,count,weight})=>
-      `<tr${count?"":' class="uv-empty-range"'}><th scope="row">${esc(label)}</th><td>${count}</td>
-        <td>${weight}</td><td>${count?pct(weight,market.total):"—"}</td><td>${count?pct(weight*count,market.total):"—"}</td></tr>`).join("");
-    find("bands").innerHTML=rows(low)+rows(offline.filter(row=>row.count));
-    find("divbands").innerHTML=rows(high);
-    find("oddsrule").textContent="Chance per regular draw = card weight ÷ "+market.total.toLocaleString("en-US")+" total weight.";
+    const rates=currencyRates(),waiting=packUnavailable(p);
+    find("bonusroll").hidden=p===jesterPack || p===currencyPack || p===booster;
+    const bonusTable=currencyRateTable(bonusUnits,currencyOdds(rates));
+    find("currencyodds").innerHTML=bonusTable;
+    find("tradesp").textContent=ratePercent(finishPercent(packs[0],2)/100*TRADE_FOIL_CHANCE/FOIL_CHANCE);
+    find("packrates").innerHTML=packs.filter(p=>p!==currencyPack).map(packRateRow).join("");
+    const left=find("bands"),right=find("divbands");
+    left.innerHTML=right.innerHTML="";
+    find("rateoverview").hidden=!!waiting || p===currencyPack || p===booster;
+    if(waiting){
+      find("ratefinish").textContent=waiting;
+    }else if(p===currencyPack){
+      const odds=currencyPackOdds(rates),best=bestCurrencyOdds(odds,rates);
+      const mid=Math.ceil(units.length/2);
+      left.innerHTML=currencyRateTable(units.slice(0,mid),odds,best);
+      right.innerHTML=currencyRateTable(units.slice(mid),odds,best);
+    }else if(p===booster){
+      left.innerHTML='<table><thead><tr><th>Box contents</th><th>Packs</th><th>Items</th><th>Currency</th></tr></thead><tbody>'+
+        packs.map(pack=>{
+          const count=boxContents.filter(id=>id===pack.id).length;
+          if(!count)return "";
+          return "<tr><th>"+pack.name+"</th><td>"+count+"</td><td>"+(pack===currencyPack?0:pack.items*count)+
+            "</td><td>"+(pack===currencyPack?pack.items+1:1)*count+"</td></tr>";
+        }).join("")+'</tbody></table><p class="uv-pack-rules">Each pack uses its own drop rates. Select a pack above to see its odds.</p>';
+      right.innerHTML=bonusTable+'<p class="uv-pack-rules">Standard, Exalt and Divine each add one separate bonus roll. The Currency Pack has its own draw table.</p>';
+    }else{
+      const table=mirror?market.mirror:market;
+      const rolls=rollsFor(p,1),boost=rolls>1?itemTableFor(p,1):null;
+      const highRanges=mirror?high.filter(row=>row.min>=p.minDiv):high;
+      const upper=itemRateTable(mirror?"Mirror · Base price":"1 Div and up",occupiedRanges(highRanges),table,boost,rolls);
+      if(mirror){
+        left.innerHTML=upper;
+        const each=ratePercent(p.special/100/SPECIAL_INTERVAL);
+        right.innerHTML=table.specials.size?'<table><thead><tr><th>Eligible Special Holofoils</th><th>Per slot</th></tr></thead><tbody>'+
+          Array.from(table.specials.keys(),id=>'<tr><th scope="row">'+esc(pool.get(id).name)+'</th><td>'+each+'</td></tr>').join("")+
+          '</tbody></table>':'<p class="uv-pack-rules">No eligible Special Holofoils at current prices.</p>';
+      }
+      else{
+        left.innerHTML=itemRateTable("Under 1 Div & estimates",[...occupiedRanges(low,high[0]),...offline.filter(row=>row.count)],table,boost,rolls);
+        right.innerHTML=upper;
+      }
+      const draw=boost || table;
+      const valuable=[...draw.items.values()].reduce((sum,row)=>sum+(row.divine>=2?row.weight:0),0);
+      find("ratetotal").textContent=table.items.size+" regular cards"+(p.special?" · "+table.specials.size+" Specials":"");
+      find("oddsrule").textContent=boost?"Chance per price range before foil bonuses":"Per card = weight ÷ "+table.total.toLocaleString("en-US",{maximumFractionDigits:2});
+      find("highrate").textContent="2+ Div per "+(boost?"boosted":"regular")+" draw · "+ratePercent(valuable/draw.total);
+    }
   }
   function showRates(show) {
-    if(show)tierOdds();
+    if(show){syncMarket();tierOdds();}
     hideHint();
     find("main").hidden=show;
     find("rates").hidden=!show;
-    if(show)find("return").focus({preventScroll:true});
+    if(show){find("rates").scrollTop=0;find("return").focus({preventScroll:true});}
     else if(dialog.isConnected){openShop();find("odds").focus({preventScroll:true});}
   }
 
-  // Standard, Exalt and Divine packs keep nine Standard items and a final roll.
-  // These are the original final-slot intervals, before ticket selection.
+  // Only the final item can upgrade to Special in Standard, Exalt and Divine.
+  // Divine also turns item 9 into a regular Holofoil without rerolling it.
   // Pack IDs also identify saved purchases and wrapper artwork.
-  const mirrorPack={id:"mirror",name:"Mirror Pack",orb:"mirror",divines:67,items:4,minDiv:5,holo:95,special:5};
-  const currencyPack={id:"currency",name:"Currency Pack",orb:"chaos",divines:5,items:10};
+  const mirrorPack={id:"mirror",name:"Mirror Pack",orb:"mirror",unit:"divine",price:100,items:4,minDiv:5,holo:95.95,special:4.05};
+  // Currency's first card uses slot 0. Its last two draws are cards 10 and 11.
+  const currencyPack={id:"currency",name:"Currency Pack",orb:"chaos",unit:"divine",price:2,items:10,bestSlots:[9,10]};
   const jesterPack={id:"jester",name:"67 Pack",items:1,holo:100,special:0};
   const packs=[
-    {id:"standard",name:"Standard Pack",divines:1,items:10,holo:9.9,special:.1},
-    {id:"celestial",name:"Exalt Pack",orb:"exalted",divines:2,items:10,holo:38,special:2},
-    {id:"eclipse",name:"Divine Pack",orb:"divine",divines:3,items:10,holo:95,special:5},
+    {id:"standard",name:"Standard Pack",unit:"exalted",price:185,dailyPrice:100,items:10,holo:foils[0].weight/100,special:foils[1].weight/100},
+    {id:"celestial",name:"Exalt Pack",orb:"exalted",unit:"divine",price:2,items:10,bestSlots:[1,2,3,4,5,6,7],holo:48.38,special:1.62},
+    {id:"eclipse",name:"Divine Pack",orb:"divine",unit:"divine",price:4,items:10,bestOf:3,foilSlot:9,holo:95.95,special:4.05},
     currencyPack,mirrorPack,jesterPack
   ];
   // The carton is taken from the front (last receipt) first. Keep the
   // Currency Pack at the back so a price refresh can't block the other 17.
   const boxContents=["currency",...Array(15).fill("standard"),"eclipse","celestial"];
   const boxMix="15 Standard · 1 Exalt · 1 Divine · 1 Currency";
-  const booster={id:"booster",name:"Booster Box",divines:15,size:boxContents.length};
+  const booster={id:"booster",name:"Booster Box",unit:"divine",price:13,size:boxContents.length};
   function nextMonday(at){
     const date=new Date(at);
     date.setDate(date.getDate()+7-(date.getDay()+6)%7);
@@ -502,8 +687,10 @@
   ]);
   // The gift has a normal pack receipt, but is never a paid order or a repeat buy.
   const offers=[...packs.filter(p=>p!==jesterPack),booster];
+  const rateProducts=[...offers,jesterPack];
   const shopProducts=stock=>stock.jesterClaimed ? offers : [jesterPack,...offers];
-  const packPrice=p=>money("divine",p.divines);
+  const packPrice=p=>money(p.unit,orderAmount(p,snapshot));
+  const orderTotal=bill=>money(bill.unit,bill.cost/SCALE);
   // Legacy boxes do not have an inner pack type. Their 18 Standard
   // receipts and the original timing of their purchases remain unchanged.
   function packFor(box){
@@ -512,6 +699,24 @@
     return packs.find(p=>p.id===id) || packs[0];
   }
   const queueFor=box=>box.purchase?.type===booster.id ? booster.id : packFor(box).id;
+  // Slot zero is the independent currency bonus, even in a boosted item pack.
+  const rollsFor=(product,slot)=>slot===0?1:product.bestOf || (product.bestSlots?.includes(slot)?2:1);
+  function itemTableFor(product,slot){
+    if(product===mirrorPack)return market.mirror;
+    const rolls=rollsFor(product,slot);
+    return rolls===3?market.bestOfThree:rolls===2?market.bestOfTwo:market;
+  }
+  function bestItemTable(source,rolls=2){
+    if(!source.total || (!source.priced && !source.traded)){
+      return {items:source.items,total:source.total,specials:source.specials};
+    }
+    const weights=bestRollWeights(Array.from(source.items,([id,row])=>({
+      id,value:row.divine||0,weight:row.weight
+    })),source.total,rolls);
+    const items=new Map();
+    for(const [id,row] of source.items)items.set(id,{...row,weight:weights.get(id)});
+    return {items,total:source.total,specials:source.specials};
+  }
   // Use the base market price at opening, before any foil bonus. A missing
   // quote never qualifies, even for a Special ticket or an old offline tier.
   function mirrorTable(source) {
@@ -530,24 +735,36 @@
   }
   function finishPercent(p,rank,eligible=market?.specials?.size ?? specialOnly.length){
     const special=p.special*eligible/SPECIAL_INTERVAL;
-    return rank===2?special:rank===1?p.holo+p.special-special:100-p.holo-p.special;
+    return rank===2?special:rank===1?p.holo+p.special-special:100-(p.holo+p.special);
+  }
+  function packRateRow(p){
+    const slot=p===mirrorPack?"Each of "+p.items:p===jesterPack?"1 item":"Final item";
+    const eligible=(p===mirrorPack?market.mirror:market).specials.size;
+    const note=packUnavailable(p);
+    const cells=note?'<td colspan="3">'+esc(note)+'</td>':[
+      ratePercent(finishPercent(p,0)/100),ratePercent((p.holo+p.special)/100),
+      ratePercent(finishPercent(p,2,eligible)/100)
+    ].map(label=>'<td>'+label+'</td>').join("");
+    const guaranteed=p.foilSlot?'<tr><th scope="row">'+p.name+'</th><td>Item '+p.foilSlot+'</td><td>0%</td><td>100%</td><td>0%</td></tr>':"";
+    return guaranteed+'<tr><th scope="row">'+p.name+'</th><td>'+slot+'</td>'+cells+'</tr>';
   }
   function packOdds(p){
     if(p===jesterPack)return [["Holofoil","100%"]];
-    if(p===currencyPack)return [["Odds","By price"],["Duplicates","Possible"]];
+    if(p===currencyPack)return [["Draws 1–9","By price"],["Last two","Best of 2"]];
     if(p===mirrorPack)return [["Base value",p.minDiv+"+ Div"],["Each Special","≈1/"+Math.round(100*SPECIAL_INTERVAL/p.special).toLocaleString("en-US")],["Otherwise","Holofoil"]];
     // A rounded percentage would make the rarest pulls read as zero.
     const chance=finishPercent(p,2);
     const oneIn=chance?"≈1/"+Math.round(100/chance).toLocaleString("en-US"):"—";
-    return [["Standard",numberText(finishPercent(p,0))+"%"],
-      ["Holofoil","≈"+numberText(finishPercent(p,1))+"%"],["Special Holofoil",oneIn]];
+    return [["Standard",chanceText(finishPercent(p,0)/100)],
+      ["Any foil",chanceText((p.holo+p.special)/100)],["Special Holofoil",oneIn]];
   }
   const packContents=p=>p===jesterPack?["The Double Resin","1 random item"]:p===currencyPack?["11 currency cards",units.length+" currencies"]:["1 currency card",p.items+" item cards"];
   const packOddsTitle=p=>p===jesterPack?"Random item":p===currencyPack?"Draw rules":p===mirrorPack?"Per item slot":"Final item odds";
-  const packDetail=p=>p===jesterPack?"One per collection.":p===currencyPack?"High values are rarer.":p===mirrorPack?"5 Div+ before foil":"Items 1–"+(p.items-1)+" are Standard.";
+  const packDetail=p=>p===jesterPack?"One per collection.":p===currencyPack?"High values are rarer.":p===mirrorPack?"5 Div+ before foil":
+    p.foilSlot?"All 10 best of 3 · 2 foils":p.bestSlots?"Items 1–7 · Best of 2":"Items 1–"+(p.items-1)+" are Standard.";
   function describeWrapper(wrap,p){
     wrap.setAttribute("aria-description",packContents(p).join(" + ")+". "+packOddsTitle(p)+". "+
-      packOdds(p).map(([label,percent])=>label+" "+percent).join(", ")+".");
+      packOdds(p).map(([label,percent])=>label+" "+percent).join(", ")+". "+packDetail(p));
   }
   const ex=n=>amountText("exalted",n);
   const finishBonus=[1,2,5];
@@ -576,6 +793,13 @@
       credit[item.art]=SCALE;
       return {amount:1,ticks:SCALE,unit:item.art,credit,source:"Currency card",priced:false};
     }
+    // A saved pre-upgrade quote can still be shown while checking it, but
+    // don't pay out an old quote or an estimate during the first pass.
+    if(!cardCacheReady()){
+      const gap=market.gaps.has(item) && packTradeState(item);
+      if(!(market.at>=cardPriceStart()) || (gap && !gap.priced && !gap.unlisted))
+        return {amount:0,ticks:0,unit:"exalted",credit,priced:false,unavailable:"Awaiting price check",source:"Price check"};
+    }
     const trade=cachedTrade(item);
     const data=trade || marketRow(item.id);
     const rate=market.exaltedPerDivine;
@@ -583,6 +807,8 @@
     const priced=Number.isFinite(value) && value>0;
     if(trade && !priced)return {amount:0,unit:"exalted",source:trade.source,priced:false,
       unavailable:trade.at?(window.sseStartup?.standalone?"Waiting for rates":"Refresh Economy"):trade.source};
+    if(!priced && !data.unlisted && market.gaps.has(item))return {amount:0,ticks:0,unit:"exalted",
+      credit,priced:false,unavailable:"Awaiting trade price",source:"Trade"};
     // Sub-Div offers keep the displayed Ex price and foil multiplier.
     // Value large offers in Divines first to avoid rounding a whole Divine
     // down to Exalts when the rate has more than two decimal places.
@@ -625,9 +851,15 @@
       (compact?"":'<span class="uv-value-label">Collector value</span>')+money("exalted",item.exalts)+'</span>';
     if(item.bonus)return currencyPriceLine(item,quantity,compact,rates);
     const trade=cachedTrade(item);
-    const waiting=usesTrade(item) && cardTradePending(item) && !trade?.at;
-    if(waiting || (offer.unavailable && !trade?.price)){
-      return '<span class="uv-value-empty">'+(waiting?"Checking trade…":esc(offer.unavailable))+'</span>';
+    if(offer.unavailable && !trade?.at && market.gaps.has(item)){
+      const status=packTradeState(item);
+      const note=status.unlisted?"No listing":status.pending?"Checking trade…":status.blocked?"Trade blocked":
+        window.navigator?.onLine===false?"Offline":status.queued?"Trade queued":
+        status.retryAt>Date.now()?status.status+" · Retry scheduled":"Waiting for trade";
+      return '<span class="uv-value-empty">'+esc(note)+'</span>';
+    }
+    if(offer.unavailable && !trade?.price){
+      return '<span class="uv-value-empty">'+esc(offer.unavailable)+'</span>';
     }
     const estimated=!offer.priced && !offer.unavailable;
     const price=offer.unavailable ? money(trade.price.unit,trade.price.amount) : cardAmount(offer.ticks);
@@ -664,7 +896,7 @@
       if(!pick){
         const sell=find("sellpull");
         sell.hidden=item===doubleResin;
-        sell.disabled=!!c.sale || !offer.ticks || (usesTrade(item) && cardTradePending(item) && !cachedTrade(item)?.at);
+        sell.disabled=!!c.sale || !offer.ticks;
         run.shownTicks=offer.ticks;
         run.shownCredit=offer.credit;
         sell.title=sell.disabled?"":"Sell for "+fundsText(offer.credit);
@@ -701,6 +933,72 @@
     paintPackCount();
     showToast("Sold "+collectible(c.item).name+" for "+fundsText(quote.credits)+".");
     showPackCard(run,run.index+1);
+  }
+
+  // Keep today's names fixed even when the market, binder or stash changes.
+  // Claims live on the original Standard receipts alongside normal sales.
+  const bountyCount=5, bountyMultiplier=2;
+  function bountyDay(at=Date.now()){
+    return new Date(at).setHours(0,0,0,0);
+  }
+  function bountyCopies(stock,book,id){
+    const owned=stock.counts.get(id)?.byFinish[0]?.length||0;
+    const filed=book.locations.get(printKey(id,0))?.length||0;
+    return {owned,loose:owned-filed};
+  }
+  function dailyBounties(stock,book){
+    const board=state.poe2Cards?.bounties,day=bountyDay();
+    if(board?.day===day && Array.isArray(board.ids) && board.ids.length===bountyCount &&
+       new Set(board.ids).size===bountyCount && board.ids.every(id=>pool.has(id)))return board;
+    if(activeGame()!=="poe2" || !cardCacheReady() || !(market.exaltedPerDivine>0))return;
+    const candidates=[];
+    let seed=mixSeed(day/1000);
+    for(const [id,row] of market.items){
+      if(!(row.divine>0))continue;
+      const {owned,loose}=bountyCopies(stock,book,id);
+      seed=mixSeed(seed+1);
+      candidates.push({id,owned,loose,divine:row.divine,order:seed});
+    }
+    if(candidates.length<bountyCount)return;
+    candidates.sort((a,b)=>a.order-b.order);
+    const ids=[];
+    const take=(limit,test)=>{
+      for(const c of candidates){
+        if(ids.length>=limit)break;
+        if(!ids.includes(c.id) && test(c))ids.push(c.id);
+      }
+    };
+    // Prefer a couple of readily available requests, then leave cards to hunt.
+    take(2,c=>c.loose && c.owned>1);
+    take(2,c=>c.loose);
+    take(2,c=>c.owned);
+    take(ids.length+1,c=>c.divine>=1);
+    take(bountyCount,()=>true);
+    const bounties={day,ids};
+    saveBinder({bounties});
+    return bounties;
+  }
+  function bountyReward(id,offer){
+    const rate=Math.round(market.exaltedPerDivine*SCALE);
+    if(!cardCacheReady() || !safeAmount(rate) || !market.items.has(id) || !offer.priced || !safeAmount(offer.ticks))return;
+    const unit=offer.ticks>=rate?"divine":"exalted";
+    // Double the actual sell quote, then convert just once at wallet precision.
+    const doubled=offer.ticks*bountyMultiplier;
+    if(!safeAmount(doubled))return;
+    const ticks=unit==="divine"?Math.round(doubled/rate*SCALE):doubled;
+    if(safeAmount(ticks))return {unit,ticks};
+  }
+  function quoteBounty(id,stock){
+    const board=state.poe2Cards?.bounties;
+    if(board?.day!==bountyDay() || !Array.isArray(board.ids) || !board.ids.includes(id) || stock.claimedBounties.has(id))return;
+    const quote=quoteSale(new Map([[printKey(id,0),1]]),stock,"stash");
+    if(!quote)return;
+    const line=quote.lines[0],reward=bountyReward(id,line);
+    if(!reward || !Number.isSafeInteger(stock.funds[reward.unit]+reward.ticks))return;
+    quote.bounty=board.day;
+    quote.credits=line.credit={...wallet(),[reward.unit]:reward.ticks};
+    line.unit=reward.unit;
+    return quote;
   }
 
   // Quotes bind to individual receipts, prices, and the last-copy warning.
@@ -741,7 +1039,8 @@
       if(!addCredit(credits,credit,n))return;
       const selected=copies.slice(-n);
       if(pull && !selected.includes(pull))selected[0]=pull;
-      lines.push({key,item,rank,n,ticks,unit,credit,source,priced,slot,unfile,sleeve,fit,final,copies:selected});
+      const loader=fit ? loaderFor(key,fit) : "";
+      lines.push({key,item,rank,n,ticks,unit,credit,source,priced,slot,unfile,sleeve,fit,loader,final,copies:selected});
     }
     if (lines.length && units.every(u=>Number.isSafeInteger(stock.funds[u]+credits[u])))
       return {scope,pull,lines,quantity,last,credits,funds:stock.funds};
@@ -750,18 +1049,18 @@
     if (activeGame()!=="poe2" || !quote?.lines?.length) return false;
     const stock=inventory(collectionReceipts());
     const cart=new Map(quote.lines.map(line=>[line.key,line.n]));
-    const live=quoteSale(cart,stock,quote.scope,quote.pull);
-    if (!live || live.lines.length!==quote.lines.length || !sameFunds(live.funds,quote.funds) ||
+    const live=quote.bounty ? quoteBounty(quote.lines[0].item.id,stock) : quoteSale(cart,stock,quote.scope,quote.pull);
+    if (!live || live.bounty!==quote.bounty || live.lines.length!==quote.lines.length || !sameFunds(live.funds,quote.funds) ||
         !sameFunds(live.credits,quote.credits) || live.last!==quote.last) return false;
     for (const [i,line] of live.lines.entries()) {
       const before=quote.lines[i];
       if (line.ticks!==before.ticks || line.unit!==before.unit || !sameFunds(line.credit,before.credit) || line.final!==before.final || line.slot!==before.slot ||
-          line.sleeve!==before.sleeve || line.fit!==before.fit || line.source!==before.source ||
+          line.sleeve!==before.sleeve || line.fit!==before.fit || line.loader!==before.loader || line.source!==before.source ||
           line.unfile.length!==before.unfile.length || line.unfile.some((slot,j)=>slot!==before.unfile[j]) ||
           line.copies.some((card,j)=>card!==before.copies[j] || card.sale)) return false;
     }
     const slots={...state.poe2Cards?.slots}, sleeves=printSettings("sleeves");
-    const sleeveFits=printSettings("sleeveFits");
+    const sleeveFits=printSettings("sleeveFits"),sleeveLoaders=printSettings("sleeveLoaders");
     const at=Date.now();
     for (const line of live.lines) {
       for(const slot of line.unfile)delete slots[slot];
@@ -769,11 +1068,13 @@
         for(const [slot,key] of Object.entries(slots))if(currentPrint(key)===line.key)delete slots[slot];
         delete sleeves[line.key];
         delete sleeveFits[line.key];
+        delete sleeveLoaders[line.key];
       }
-      for(const card of line.copies)card.sale=line.item.bonus ? {unit:line.unit,amount:1,at} :
+      for(const card of line.copies)card.sale=live.bounty ? {bounty:live.bounty,unit:line.unit,ticks:line.credit[line.unit],at} :
+        line.item.bonus ? {unit:line.unit,amount:1,at} :
         {divines:line.credit.divine/SCALE,exaltedTicks:line.credit.exalted,at};
     }
-    try { saveBinder({slots,sleeves,sleeveFits}); }
+    try { saveBinder({slots,sleeves,sleeveFits,sleeveLoaders}); }
     catch (e) {
       for(const line of live.lines)for(const card of line.copies)delete card.sale;
       throw e;
@@ -781,6 +1082,10 @@
     return true;
   }
   function soldFunds(sale){
+    if(sale.bounty){
+      if(!safeAmount(sale.ticks) || !["exalted","divine"].includes(sale.unit))return;
+      return {divine:0,exalted:0,[sale.unit]:sale.ticks};
+    }
     // Older receipts contain whole Exalts or just exaltedTicks.
     const whole=sale.divines??0;
     if(!Number.isSafeInteger(whole) || whole<0)return;
@@ -789,28 +1094,62 @@
     if(!Number.isSafeInteger(divine) || !Number.isSafeInteger(exalted) || exalted<0 || !(divine || exalted))return;
     return {divine,exalted};
   }
+  // The price-change offer is for inventory from before this edition, even
+  // when the receipt came from a gift. Freeze its value across future updates.
+  const refundDivines=new Map([["eclipse",4],["celestial",2],["booster",13]]);
+  const refundTicks=(id,count)=>Math.round(refundDivines.get(id)*SCALE*count/(id===booster.id?18:1));
+  function newPurchase(type,fields){
+    return refundDivines.has(type)?{type,edition:2,...fields}:{type,...fields};
+  }
   function buyPack(id,payment) {
     if(activeGame()!=="poe2" || payment?.id!==id || payment.needed!==0)return false;
     const product=offers.find(p=>p.id===id);
     syncMarket();
     if(!product || packUnavailable(product))return false;
-    const stock=inventory(collectionReceipts());
+    const at=Date.now(),stock=inventory(collectionReceipts(),at);
     const live=paymentFor(product,stock,payment.quantity);
-    if(!live || live.quantity!==payment.quantity || live.needed || live.cost!==payment.cost ||
+    if(!live || live.quantity!==payment.quantity || live.needed || live.unit!==payment.unit || live.cost!==payment.cost ||
        !payment.funds || !sameFunds(live.funds,payment.funds))return false;
     // Only the first pack carries the order charge. Older mixed-currency
     // receipts are still replayed unchanged by inventory().
-    const purchase={type:id,unit:"divine",cost:live.cost};
-    const at=Date.now();
+    const purchase=newPurchase(id,{unit:live.unit,cost:live.cost});
     // Store the reset on the paid receipt. Opening, selling or trading
     // the contents cannot reset the limit. A failed save consumes nothing.
     if(product===booster)purchase.nextBoxAt=nextMonday(at);
     const rows=Array.from({length:live.quantity*(product.size || 1)},(_,i)=>{
-      const receipt=i?{type:id}:purchase;
+      const receipt=i?newPurchase(id):purchase;
       if(product===booster)receipt.inside=boxContents[i];
       return {at,uniqueBox:{seed:crypto.getRandomValues(new Uint32Array(1))[0],purchase:receipt}};
     });
     return saveBinder({packs:[...rows,...timedCardPacks()]});
+  }
+
+  // Sector widths, the payout draw and the odds list all use these same
+  // percentage points. Repeat the common packs around the wheel.
+  const wheelSlices=[
+    ["standard",15],["celestial",10],["standard",15],["eclipse",6],["currency",7],
+    ["standard",15],["celestial",10],["standard",15],["eclipse",6],["mirror",1]
+  ].map(([id,chance],i,entries)=>{
+    const start=entries.slice(0,i).reduce((n,[,weight])=>n+weight,0);
+    return {id,chance,start,end:start+chance,angle:(start+chance/2)*3.6};
+  });
+  const wheelPrizes=packs.map(p=>({...p,chance:wheelSlices.reduce((n,s)=>n+(s.id===p.id?s.chance:0),0)}))
+    .filter(p=>p.chance).sort((a,b)=>b.chance-a.chance);
+  const spinIndex=roll=>wheelSlices.findIndex(s=>roll/4294967296*100<s.end);
+  function dailyPrize(at=Date.now()){
+    const day=bountyDay(at);
+    return timedCardPacks().find(row=>row?.uniqueBox?.purchase?.spinDay===day)?.uniqueBox.purchase;
+  }
+  function claimSpin(){
+    const at=Date.now();
+    if(!cardsEnabled() || dailyPrize(at))return;
+    // The pack seed is independent of the spin. Save the prize and the
+    // daily limit together before any animation, even if the shop closes.
+    const [roll,seed]=crypto.getRandomValues(new Uint32Array(2));
+    const slice=spinIndex(roll);
+    const purchase=newPurchase(wheelSlices[slice].id,{spinDay:bountyDay(at),slice});
+    saveBinder({packs:[{at,uniqueBox:{seed,purchase}},...timedCardPacks()]});
+    return purchase;
   }
 
   function claimJesterPack(){
@@ -834,16 +1173,19 @@
     // Type-only receipts use the normal pack queue and carry no shop charge.
     const at=Date.now();
     const seeds=crypto.getRandomValues(new Uint32Array(reward.packs.length));
-    const rows=reward.packs.map((type,i)=>({at,uniqueBox:{seed:seeds[i],purchase:{type}}}));
+    const rows=reward.packs.map((type,i)=>({at,uniqueBox:{seed:seeds[i],purchase:newPurchase(type)}}));
     return saveBinder({[reward.claim]:true,packs:[...rows,...timedCardPacks()]});
   }
 
   const validBox = box => box && Number.isInteger(box.seed) && box.seed>=0 && box.seed<4294967296;
-  function inventory(logs) {
+  function inventory(logs,now=Date.now()) {
     const counts = new Map(), available = new Set(), trades = new Map();
+    const claimedBounties=new Map(),day=bountyDay(now);
     // Keep the ordering independent of the sale ledger and pack queue.
     const acquired=new Map();
-    const queue=new Map();
+    // Held receipts still count towards the sealed collection. Only the
+    // unlocked queue can feed a shop shortcut, a tear or "Open next pack".
+    const queue=new Map(),held=new Map(),cartons=[],loosePacks=[];
     const funds=wallet();
     const exchanges=state.poe2Cards?.exchanges;
     if(Array.isArray(exchanges))for(const swap of exchanges){
@@ -852,12 +1194,15 @@
       funds[swap.from]-=swap.debit;
       funds[swap.to]+=swap.credit;
     }
-    let sealed = 0, next, nextAt = Infinity, foils = 0, spares = 0, carton, boxReset=0, jesterClaimed=false;
+    let sealed = 0, next, nextAt = Infinity, foils = 0, spares = 0, carton, boxReset=0, jesterClaimed=false, standardBought=false;
     for (const row of logs) {
       const box = row?.uniqueBox;
       if (!validBox(box)) continue;
       // The original receipt survives opening, selling and trading, including in backups.
       if(box.purchase?.type===jesterPack.id)jesterClaimed=true;
+      // Replay the paid receipt, never a free pack, wheel prize or carton slot.
+      if(!standardBought && box.purchase?.type===packs[0].id && safeAmount(box.purchase.cost) &&
+          row.at>=day && bountyDay(row.at)===day)standardBought=true;
       // Purchases keep their paid price when opened. A sale only pays while
       // its underlying receipt remains valid, including chained trade rewards.
       const {exalts:paid,debits,change}=box.purchase || {};
@@ -870,33 +1215,53 @@
       // A Booster Box is a contiguous batch. Its first receipt carries
       // the price and the physical state of the box, even after reload.
       const boxed=box.purchase?.type===booster.id;
+      const returned=box.returned===true && !box.item && box.purchase?.edition==null && refundDivines.has(box.purchase?.type);
       if(boxed){
         if(box.purchase.cost && safeAmount(box.purchase.nextBoxAt))boxReset=Math.max(boxReset,box.purchase.nextBoxAt);
         if(!carton || box.purchase.cost || row.at!==carton.at || carton.size>=booster.size){
           const stage=box.purchase.carton;
-          carton={receipt:box.purchase,at:row.at,size:0,remaining:0,contents:[],
+          carton={receipt:box.purchase,at:row.at,size:0,remaining:0,contents:[],packets:[],
             stage:stage==="bare" || stage==="open"?stage:"wrapped"};
         }
         carton.size++;
+        if(returned){
+          // Round once per physical box, including boxes opened from both
+          // columns. Its paid receipt and weekly limit stay in the ledger.
+          const count=carton.returned || 0;
+          funds.divine+=refundTicks(booster.id,count+1)-refundTicks(booster.id,count);
+          carton.returned=count+1;
+          continue;
+        }
         if(box.item)carton.stage="open";
         else {
-          carton.contents.push(packFor(box).id);
+          if(!carton.remaining)cartons.push(carton);
+          carton.next=box;
+          // Keep each column in its original order across reloads.
+          carton.packets[carton.size-1]=box;
+          carton.contents[carton.size-1]=packFor(box).id;
           carton.remaining++;
         }
       }
+      if(returned){
+        funds.divine+=refundTicks(box.purchase.type,1);
+        continue;
+      }
       if (!box.item) {
         sealed++;
+        if(!boxed)loosePacks.push(box);
         // Boss receipts and timed receipts are separate newest-first queues.
         const at = Number.isFinite(row.at) ? row.at : 0;
-        if (at <= nextAt) { next = box; nextAt = at; }
+        const locked=(boxed?carton.receipt:box).locked===true;
+        if (!locked && at <= nextAt) { next = box; nextAt = at; }
         const id=queueFor(box);
-        const entry=queue.get(id) || {count:0,at:Infinity};
+        const group=locked?held:queue;
+        const entry=group.get(id) || {count:0,at:Infinity};
         entry.count++;
         if(at<=entry.at){
           entry.next=box;entry.at=at;
           if(boxed)entry.carton=carton;
         }
-        queue.set(id,entry);
+        group.set(id,entry);
       } else {
         const product=packFor(box);
         const accepts=product===currencyPack ?
@@ -948,6 +1313,7 @@
       if (!bonus && box.sale) {
         const paid=soldFunds(box.sale);
         if(paid) {
+          if(box.sale.bounty===day)claimedBounties.set(cardId(box.item),box.sale);
           funds.divine+=paid.divine;
           funds.exalted+=paid.exalted;
           continue;
@@ -967,7 +1333,8 @@
       }
       counts.set(cardId(box.item), count);
     }
-    return { acquired, counts, sealed, next, foils, spares, queue, boxReset, jesterClaimed, funds, balance:funds.exalted/SCALE };
+    return { acquired, counts, sealed, next, foils, spares, queue, held, cartons, loosePacks, boxReset, jesterClaimed, standardBought,
+      bountyDay:day, claimedBounties, funds, balance:funds.exalted/SCALE };
   }
 
   function mixSeed(seed) {
@@ -1043,7 +1410,7 @@
   // No card moves until confirmation. Re-read the logs in case a kill was
   // removed or the collection changed while the selection was on screen.
   function tradeCopies(inputs,review) {
-    if (activeGame()!=="poe2" || inputs.length!==TRADE_SIZE || new Set(inputs).size!==TRADE_SIZE) return;
+    if (!cardCacheReady() || activeGame()!=="poe2" || inputs.length!==TRADE_SIZE || new Set(inputs).size!==TRADE_SIZE) return;
     const {counts} = inventory(collectionReceipts());
     const book=readBinder(counts),spending=new Set(inputs);
     for(const box of inputs){
@@ -1100,23 +1467,32 @@
     if(product===currencyPack){
       odds??=currencyPackOdds();
       if(!odds)return;
-      // The bonus receipt uses the original seed. Salt every other draw,
+      const best=bestCurrencyOdds(odds);
+      // The first receipt uses the original seed. Salt every other draw,
       // including the last, while preserving the outer receipt's seed.
       return Array.from({length:product.items},(_,i)=>{
-        const roll=currencyCard((seed+Math.imul(i+1,0x9e3779b9))>>>0,odds);
-        if(chances)chances[i+1]=odds[collectible(roll.item).art];
+        const slotOdds=product.bestSlots.includes(i+1)?best:odds;
+        const roll=currencyCard((seed+Math.imul(i+1,0x9e3779b9))>>>0,slotOdds);
+        if(chances)chances[i+1]=slotOdds[collectible(roll.item).art];
         if(i===product.items-1)roll.seed=seed;
         return roll;
       });
     }
-    const mirror=product===mirrorPack,table=mirror?market.mirror:market;
+    const mirror=product===mirrorPack;
     const cards=[];
     for(let i=1;i<=product.items;i++){
       const last=i===product.items;
       const offset=(seed+Math.imul(i,0x9e3779b9))>>>0;
       const cardSeed=last?seed:mirror?mixSeed(offset):offset;
       const roll=last || mirror;
+      // Only upgrade normal item selection. Finish and Special tickets still
+      // use the original roll, even for the last guaranteed Divine foil.
+      const table=itemTableFor(product,i);
       const {draw,...card}=reward(cardSeed,roll?FOIL_CHANCE:0,roll?product:packs[0],table);
+      if(i===product.foilSlot){
+        card.finish=finishes[1].id;
+        card.foil=true;
+      }
       if(chances){
         const finish=roll?finishPercent(product,savedFinish(card),table.specials.size)/100:1;
         chances[i]=finish*draw.weight/draw.total;
@@ -1131,9 +1507,9 @@
   // purchases, draws or new seeds are created by either gesture.
   function advanceCarton(sealed,stage){
     if(activeGame()!=="poe2")return false;
-    const batch=inventory(collectionReceipts()).queue.get(booster.id);
-    if(!batch || batch.next!==sealed || batch.carton.stage!==stage || stage==="open")return false;
-    const {receipt}=batch.carton,previous=receipt.carton;
+    const carton=inventory(collectionReceipts()).cartons.find(c=>c.next===sealed);
+    if(!carton || carton.receipt.locked || carton.stage!==stage || stage==="open")return false;
+    const {receipt}=carton,previous=receipt.carton;
     receipt.carton=stage==="wrapped"?"bare":"open";
     try {save();}
     catch(error){
@@ -1145,12 +1521,21 @@
   }
   // Only a completed tear spends a pack. The last card keeps the original
   // receipt shape, so old single-card rewards and trades need no migration.
-  function collectPack(sealed,stock,chances) {
-    if(activeGame()!=="poe2" || !sealed || sealed.item)return;
+  function collectPack(sealed,stock,chances,chosenReceipt) {
+    if(!cardCacheReady() || activeGame()!=="poe2" || !sealed || sealed.item || sealed.returned)return;
     const product=packFor(sealed);
     const receipts=collectionReceipts();
-    if((stock || inventory(receipts)).queue.get(queueFor(sealed))?.next!==sealed)return;
+    const current=stock || inventory(receipts);
+    if(queueFor(sealed)===booster.id){
+      if(!current.cartons.some(c=>!c.receipt.locked && c.stage==="open" &&
+        (chosenReceipt ? sealed===chosenReceipt && exposedPacks(c).includes(sealed) : c.next===sealed)))return;
+    }else{
+      // Only an explicit pick in the stash can override normal queue order.
+      const expected=chosenReceipt??current.queue.get(queueFor(sealed))?.next;
+      if(sealed.locked || sealed!==expected || !current.loosePacks.includes(sealed))return;
+    }
     const log=receipts.find(row=>row?.uniqueBox===sealed);
+    if(!log)return;
     const promo=product===jesterPack;
     const odds=promo?null:product===currencyPack?currencyPackOdds():currencyOdds();
     if(!promo && !odds)return;
@@ -1200,10 +1585,10 @@
   </span>`;
   // Viewing a shop product uses the same turn and lighting as a sealed
   // pack. Only unseal() attaches the tear gesture and a saved pack.
-  function turnWrapper(wrap,film,allow) {
+  function turnWrapper(wrap,film,allow,tap=false) {
     const restPitch=wrap.closest("[data-pack=booster]")?-15:3;
     const toggle=bindTurn(wrap,{
-      allow,
+      allow,tap,
       back:()=>wrap.classList.contains("show-back"),
       flip:()=>{
         wrap.setAttribute("aria-pressed",String(wrap.classList.toggle("show-back")));
@@ -1365,21 +1750,27 @@
     clearTimeout(run.timer);
     const scene=find("pack");
     press?.clear(scene);surface?.clear();
+    scene.removeAttribute("data-from-box");
     scene.hidden=true;scene.replaceChildren();
     dialog.classList.remove("uv-showing");
     find("main").hidden=false;
     if(!dialog.isConnected)return;
-    const origin=find("open");
-    (origin.disabled ? find("album") : origin).focus({preventScroll:true});
+    (find("packpile").querySelector("[data-stack-open]") || find("album")).focus({preventScroll:true});
   }
 
   function boxAction(carton){
-    return carton.stage==="wrapped"?"Unwrap box":carton.stage==="bare"?"Lift lid":"Take a pack";
+    return carton.stage==="wrapped"?"Unwrap box":carton.stage==="bare"?"Lift lid":"Choose a pack";
   }
   // Peel, lift, fold the side wings in, then slide the tab between the
   // two back walls. Driving every fold from one value also lets it reverse.
   function poseCarton(wrap,position){
     const pull=clamp01(position),lift=clamp01(position-1),s=wrap.style;
+    if(lift && !wrap.hasAttribute("data-lifted")){
+      for(const face of wrap.querySelectorAll(".uv-box-print:empty")){
+        const product=packs.find(p=>p.id===face.closest("[data-wrap]").dataset.wrap);
+        if(product)tablePrint(face,product,true);
+      }
+    }
     s.setProperty("--peel",pull*100+"%");
     s.setProperty("--curl",Math.sin(pull*Math.PI));
     s.setProperty("--lift",lift);
@@ -1393,16 +1784,48 @@
     wrap.toggleAttribute("data-lifted",lift>0);
     wrap.dataset.carton=pull<1?"wrapped":lift<1?"bare":"open";
   }
-  function moveCarton(wrap,start,end,duration,done){
+  function moveCarton(wrap,start,end,duration,done,active){
     const at=performance.now();
     function animate(now){
-      if(!wrap.isConnected)return;
+      if(!wrap.isConnected || (active && !active()))return;
       const t=instantTurns() || duration<=0?1:clamp01((now-at)/duration);
       poseCarton(wrap,start+(end-start)*t*t*(3-2*t));
       if(t<1)requestAnimationFrame(animate);
       else done();
     }
     animate(at);
+  }
+  // Purely visual. Reuse the shop's folding lid without advancing the
+  // receipt, and restore the actual carton when leaving Inspect mid-turn.
+  function previewLid(wrap,button,start=0){
+    let live=true;
+    const active=()=>live;
+    const ready=()=>{
+      button.disabled=false;
+      button.textContent=wrap.dataset.carton==="open"?"Show closed box":"Inspect inside";
+    };
+    ready();
+    button.onclick=()=>{
+      const from=wrap.dataset.carton==="open"?2:wrap.dataset.carton==="bare"?1:0;
+      const to=from===2?0:2;
+      button.disabled=true;
+      const finish=()=>moveCarton(wrap,1,to,to===2?1150:670,ready,active);
+      if(from===1)finish();
+      else moveCarton(wrap,from,1,from===2?1150:670,finish,active);
+    };
+    return ()=>{live=false;button.onclick=null;poseCarton(wrap,start);};
+  }
+  function tiltCarton(wrap,event,area=wrap){
+    if(!event){
+      for(const key of ["--reflection","--pitch","--yaw"])wrap.style.removeProperty(key);
+      return;
+    }
+    if(instantTurns() || event.pointerType==="touch")return;
+    const r=area.getBoundingClientRect();
+    const x=clamp01((event.clientX-r.left)/r.width),y=clamp01((event.clientY-r.top)/r.height);
+    wrap.style.setProperty("--reflection",(100*(1-x)).toFixed(1)+"%");
+    wrap.style.setProperty("--yaw",(-10+16*(x-.5)).toFixed(1)+"deg");
+    wrap.style.setProperty("--pitch",(-17-10*(y-.5)).toFixed(1)+"deg");
   }
   function unpackCarton(sealed,carton){
     const run=packRun={sealed,phase:"carton"},scene=find("pack");
@@ -1426,21 +1849,13 @@
           <button type="button" class="uv-button uv-open" data-v-boxaction></button>
         </div>
       </div>`;
-    prepareBoxPrints(carton.contents);
     const wrap=find("carton"),button=find("boxaction"),note=find("boxnote");
     find("packexit").onclick=endPack;
     function show(){
-      note.textContent=stage==="wrapped"?"Pull the gold tab to the left.":stage==="bare"?
-        "Lift the front flap to open the box.":"Take the "+packFor(sealed).name+".";
+      note.textContent=stage==="wrapped"?"Pull the gold tab to the left.":"Lift the front flap to open the box.";
       button.textContent=boxAction({stage});
       poseCarton(wrap,position);
       busy=false;
-    }
-    function take(){
-      if(!busy && run===packRun){
-        endPack();
-        unseal(booster.id);
-      }
     }
     function settle(progress,commit){
       busy=true;
@@ -1455,14 +1870,17 @@
           position++;
           stage=position===1?"bare":"open";
           refresh(true);
+          if(stage==="open"){
+            endPack();
+            return unseal(booster.id,null,carton.receipt);
+          }
         }
         show();
       });
     }
     button.onclick=()=>{
       if(busy || grip)return;
-      if(stage==="open")take();
-      else settle(0,true);
+      settle(0,true);
     };
     wrap.onpointerdown=e=>{
       if(!e.isPrimary || e.button || busy || grip)return;
@@ -1473,27 +1891,17 @@
     wrap.onpointermove=e=>{
       if(busy)return;
       if(grip && grip.id===e.pointerId){
-        if(stage==="open")return;
         const distance=stage==="wrapped"?grip.x-e.clientX:grip.y-e.clientY;
         grip.value=clamp01(distance/(grip.size*(stage==="wrapped"?.73:.52)));
         poseCarton(wrap,position+grip.value);
-      }else if(!grip && !instantTurns()){
-        const r=wrap.getBoundingClientRect(),x=clamp01((e.clientX-r.left)/r.width),y=clamp01((e.clientY-r.top)/r.height);
-        wrap.style.setProperty("--reflection",100*(1-x)+"%");
-        wrap.style.setProperty("--yaw",(-10+16*(x-.5))+"deg");
-        wrap.style.setProperty("--pitch",(-17-10*(y-.5))+"deg");
-      }
+      }else if(!grip)tiltCarton(wrap,e);
     };
-    wrap.onpointerleave=()=>{
-      if(grip)return;
-      for(const k of ["--reflection","--pitch","--yaw"])wrap.style.removeProperty(k);
-    };
+    wrap.onpointerleave=()=>{if(!grip)tiltCarton(wrap);};
     wrap.onpointerup=wrap.onpointercancel=wrap.onlostpointercapture=e=>{
       if(!grip || grip.id!==e.pointerId)return;
       const {value}=grip;
       grip=null;
       const released=e.type==="pointerup";
-      if(stage==="open"){if(released)take();return;}
       settle(value,released && value>=.46);
     };
     show();
@@ -1502,90 +1910,109 @@
   // A missing category means the feed is incomplete. Don't turn an outage
   // into hundreds of trade queries or open a pack at fallback weights.
   function packPricesAvailable(){
-    return market.complete && currencyRates().divine>0;
+    return market.complete && market.at>=cardPriceStart() && currencyRates().divine>0;
   }
   function stillMissing(item){
     if(!cardsEnabled())return false;
     syncMarket();
     return packPricesAvailable() && market.gaps.has(item);
   }
-  // Only the first pass in a league holds packs. New quotes continue to update
-  // the next draw, while an empty refresh keeps the last successful price.
-  function packPriceStatus(){
-    const first=!cardCacheReady();
-    if(!packPricesAvailable()){
-      if(!first)return;
-      return {detail:prices.status==="loading" || prices.filling?"Updating poe.ninja…":"Waiting for poe.ninja"};
-    }
-    const missing=[];
-    let conversion;
+  // Share one view of the league's gaps between the queue, pack gate and checker.
+  // With an incomplete feed we cannot tell a missing listing from an outage.
+  function tradePass(){
+    if(!packPricesAvailable())return null;
+    const rows=[],missing=[];
+    let conversion=0;
     for(const item of market.gaps){
-      const state=packTradeState(item);
-      if(state.unlisted)continue;
-      if(!state.priced)missing.push({item,...state});
-      else if(!(marketRow(item.id)?.divine>0))conversion=item;
+      const row={item,...packTradeState(item)};
+      rows.push(row);
+      if(row.unlisted)continue;
+      if(!row.priced)missing.push(row);
+      else if(!pausedDrops.has(item.id) && !(marketRow(item.id)?.divine>0))conversion++;
     }
-    if(!missing.length){
-      if(conversion && first)return {detail:"Waiting for currency rates",names:conversion.name};
-      if(first)cardCacheReady(true);
+    return {rows,missing,conversion,done:rows.length-missing.length-conversion};
+  }
+  // Schedule every unresolved entry through the same paced queue. The
+  // popover observes this pass and never starts a request of its own.
+  function packPriceStatus(pass=tradePass()){
+    if(!pass)return;
+    if(!pass.missing.length && !pass.conversion){
+      if(!cardCacheReady())cardCacheReady(true);
       return;
     }
-    const total=market.gaps.size,done=total-missing.length;
-    const names=missing.map(row=>row.item.name+" · "+(row.pending?"Checking…":row.status || "Queued")).join("\n");
-    const result=detail=>first?{done,total,detail,names}:undefined;
-    if(!window.chrome?.webview)return result("Desktop app required");
-    if(window.navigator?.onLine===false)return result("Waiting for connection");
-    const now=Date.now();
-    if(missing.some(row=>row.blocked)){
-      const next=missing.reduce((a,b)=>a.retryAt<=b.retryAt?a:b);
-      const blocked={done,total,detail:"Trade blocked",names};
-      if(!missing.some(row=>row.pending) && Math.max(cardTradeStart(),next.retryAt)<=now)blocked.retry=next.item;
-      return blocked;
+    if(!window.chrome?.webview || window.navigator?.onLine===false)return;
+    for(const {item,retryAt,pending,blocked,queued} of pass.missing){
+      if(!blocked && !pending && !queued && retryAt<=Date.now())queueCardTrade(item,stillMissing,true);
     }
-    for(const {item,retryAt,pending} of missing){
-      if(!pending && retryAt<=now)queueCardTrade(item,stillMissing,true);
-    }
-    return result();
   }
 
-  const priceMeter=slot=>`<div class="uv-price-meter" data-v-${slot} hidden>
-    <div role="status">Loading pack drop rates</div>
-    <progress aria-label="Pack drop rates" data-v-${slot}bar></progress>
-    <button type="button" class="uv-button" data-v-${slot}retry hidden>Retry</button>
-  </div>`;
-  function paintPriceMeter(slot,status){
-    const meter=find(slot);
-    meter.hidden=!status;
-    if(!status)return;
-    // Keep the visible meter quiet during waits. Hover for individual results.
-    meter.title=[status.detail,status.names].filter(Boolean).join("\n");
-    const bar=find(slot+"bar");
-    if(status.total){
-      bar.max=status.total;
-      bar.value=status.done;
-    }else bar.removeAttribute("value");
-    const retry=find(slot+"retry");
-    retry.hidden=!status.retry;
-    retry.onclick=status.retry?()=>{
-      retry.hidden=true;
-      void checkUniqueTrade(status.retry,false,true,true);
-    }:null;
-  }
   const tearHint="Turn the pack over for odds. Drag across the top seam to open it.";
+  function paintPriceCheck(pass){
+    const loading=prices.status==="loading" || prices.filling;
+    const total=pass?.rows.length||0;
+    const blocked=pass?.missing.some(row=>row.blocked);
+    const offline=window.navigator?.onLine===false;
+    const percent=!pass || loading ? 0 : !total ? 100 : Math.floor(100*pass.done/total);
+    const badge=find("checkcount");
+    const text=offline || blocked || prices.error?"!":percent===100?"✓":percent+"%";
+    if(badge.textContent!==text)badge.textContent=text;
+    if(!find("pricepanel").matches(":popover-open"))return;
+
+    const set=(key,value)=>{
+      const el=find(key);
+      if(el.textContent!==value)el.textContent=value;
+    };
+    const now=Date.now();
+    const delay=at=>{
+      if(at<=now)return "Due now";
+      const seconds=Math.ceil((at-now)/1000);
+      return (seconds>=3600?Math.floor(seconds/3600)+":":"")+clockTime(seconds%3600*1000);
+    };
+    const ninja=Math.max(prices.retryAt || 0,ninjaNextAt());
+    const checking=pass?.missing.some(row=>row.pending);
+    // Show the first eligible lookup, respecting the shared cooldown and
+    // individual four-hour deadlines (including confirmed empty searches).
+    const trade=total ? Math.max(cardTradeStart(),Math.min(...pass.rows.map(row=>row.retryAt))) : Infinity;
+    const initial=!cardCacheReady();
+    const state=offline?"Offline":loading?"Updating prices":blocked?"Trade paused":
+      prices.error?"Market retry pending":!pass?"Waiting for prices":pass.conversion?"Waiting for rates":
+      initial?"First price check":percent<100?"Checking trade":"Prices cached";
+    set("checkstate",state);
+    set("tradeprogress",percent+"%");
+    const bar=find("tradebar");
+    if(bar.value!==percent)bar.value=percent;
+    set("nextninja",offline?"Offline":loading?"Checking…":delay(ninja));
+    set("nexttrade",offline?"Offline":blocked?"Paused":checking?"Checking…":
+      !pass?"After market check":!total?"No missing items":delay(trade));
+    set("nextodds",offline?"On reconnect":initial?"After first check":
+      loading || checking?"On new prices":delay(blocked?ninja:Math.min(ninja,trade)));
+  }
+
+  function positionPriceCheck(){
+    const rect=find("pricecheck").parentElement.getBoundingClientRect();
+    const panel=find("pricepanel");
+    panel.style.setProperty("--price-top",Math.ceil(rect.bottom+9)+"px");
+    panel.style.right=Math.max(10,innerWidth-rect.right)+"px";
+  }
+  function bindPriceCheck(){
+    const panel=find("pricepanel");
+    panel.onbeforetoggle=event=>{
+      if(event.newState==="open"){hideHint();positionPriceCheck();}
+    };
+    panel.ontoggle=()=>{if(panel.matches(":popover-open"))paintPriceCheck(tradePass());};
+  }
+
   function updatePackLock(){
     if(!cardsEnabled())return false;
     syncMarket();
-    const status=packPriceStatus(), locked=!cardCacheReady();
-    paintPriceMeter("packprices",status);
-    if(snapshot?.queue.size===1 && !snapshot.queue.has(booster.id)){
-      const action=find("open"), product=packFor(snapshot.next);
-      const label=locked?"View pack":"Open "+(product===packs[0]?"pack":product.name);
-      if(action.textContent!==label)action.textContent=label;
-    }
+    const pass=tradePass(),wasReady=cardCacheReady();
+    packPriceStatus(pass);
+    const locked=!cardCacheReady();
+    paintPriceCheck(pass);
+    if(!wasReady && !locked && exchange)updateTrade();
     if(packRun?.phase==="sealed"){
-      paintPriceMeter("wrapprices",status);
       const tear=find("tear");
-      const reason=locked?"You can browse the binder while drop rates load.":packUnavailable(packRun.product);
+      const reason=locked?"The first price check must finish before you can open packs.":packUnavailable(packRun.product);
       const note=find("ripnote");
       if(!!reason!==tear.disabled || (reason && note.textContent!==reason))note.textContent=reason||tearHint;
       if(tear.disabled!==!!reason){
@@ -1865,54 +2292,506 @@
     }};
   }
 
-  // Pick from the existing inventory. Only unseal() can enter the wrapper
-  // or resume a box, and it re-reads the queue when the player chooses.
-  function choosePack(stock) {
-    const picker=find("packpicker"),choices=find("packchoices");
-    const focused=document.activeElement?.dataset?.chooseOwned;
-    const owned=[...packs,booster].filter(p=>stock.queue.has(p.id));
-    if(!owned.length){if(picker.open)picker.close();return;}
-    const signature=owned.map(({id})=>{
-      const {count,carton}=stock.queue.get(id);
-      return [id,count,carton?.stage,carton?.contents].join(":");
-    }).join("|");
-    if(picker.open && choices.dataset.stock===signature)return;
-    choices.dataset.stock=signature;
-    choices.innerHTML=owned.map(p=>{
-      const {count,carton}=stock.queue.get(p.id);
-      const art=carton?displayBox(carton.remaining,carton.stage,carton.contents):wrapArt(false);
-      const detail=carton?count+(count===1?" pack left":" packs left"):count+" sealed";
-      return `<button type="button" data-choose-owned="${p.id}" data-pack="${p.id}">
-        <span class="uv-product-art" aria-hidden="true">${art}</span>
-        <strong>${p.name}</strong><span>${detail}</span>
-      </button>`;
+  // Lock the real loose receipt, or the first purchase in a physical box.
+  // Its saved stage, order and remaining contents stay intact.
+  function holdPack(id,locked,receipt){
+    if(activeGame()!=="poe2" || packRun || opening || typeof locked!=="boolean")return false;
+    const stock=inventory(collectionReceipts());
+    const target=id===booster.id ? stock.cartons.find(c=>c.receipt===receipt)?.receipt :
+      receipt ? stock.loosePacks.find(box=>box===receipt && queueFor(box)===id) :
+      (locked?stock.queue:stock.held).get(id)?.next;
+    if(!target || (target.locked===true)===locked)return false;
+    const previous=target.locked;
+    if(locked)target.locked=true;
+    else delete target.locked;
+    try{save();}
+    catch(error){
+      if(previous===undefined)delete target.locked;
+      else target.locked=previous;
+      throw error;
+    }
+    return true;
+  }
+  // Keep one entry per receipt, even when showing a single stack tile.
+  // The ordinal is only a label. Locks always belong to the saved receipt.
+  const STASH_PAGE=8;
+  function stashEntries(stock){
+    const groups=new Map(packs.map(product=>[product,[]]));
+    for(const box of stock.loosePacks)groups.get(packFor(box)).push(box);
+    const entries=[];
+    for(const [product,boxes] of groups){
+      for(const receipt of boxes.reverse())entries.push({receipt,product});
+    }
+    for(const carton of stock.cartons)entries.push({receipt:carton.receipt,product:booster,carton});
+    return entries.map((entry,i)=>({...entry,index:i,locked:entry.receipt.locked===true}));
+  }
+  function stashLabel(entry){
+    return entry.product.name+" #"+String(entry.index+1).padStart(2,"0");
+  }
+  function refundOffers(stock){
+    const offers=[];
+    for(const entry of stashEntries(stock)){
+      const {product,receipt,carton}=entry;
+      if(!refundDivines.has(product.id) || carton?.receipt.edition!=null)continue;
+      // Only unspent slots count. Never also offer an inner pack separately.
+      const packets=carton?carton.packets.filter(Boolean):[receipt];
+      if(packets.some(box=>box.purchase?.edition!=null || box.returned || box.item))continue;
+      offers.push({...entry,packets,credit:refundTicks(product.id,packets.length)});
+    }
+    return offers;
+  }
+  function acceptRefund(selection){
+    if(!cardsEnabled() || packRun || opening || !selection?.length)return false;
+    const stock=inventory(collectionReceipts());
+    const live=new Map(refundOffers(stock).map(entry=>[entry.receipt,entry]));
+    const returning=[];
+    let credit=0;
+    for(const quote of selection){
+      const entry=live.get(quote.receipt);
+      if(!entry || entry.locked || quote.locked || entry.credit!==quote.credit ||
+          entry.packets.length!==quote.packets.length || entry.packets.some((box,i)=>box!==quote.packets[i]))return false;
+      live.delete(entry.receipt);
+      returning.push(...entry.packets);
+      credit+=entry.credit;
+    }
+    if(!safeAmount(credit) || !Number.isSafeInteger(stock.funds.divine+credit))return false;
+    // Keep seeds, order charges, prize dates and all opened cards intact.
+    // The persisted return flag is the only source of the credit on replay.
+    for(const box of returning)box.returned=true;
+    try{save();}
+    catch(error){
+      for(const box of returning)delete box.returned;
+      throw error;
+    }
+    return true;
+  }
+  const rateArt=p=>`<span class="uv-rate-art" aria-hidden="true">${p===booster?displayBox(p.size):
+    '<img alt="" loading="lazy" draggable="false" src="rank-coins/shop-'+p.id+'.png">'}</span>`;
+  function showRefundOffer(){
+    const panel=find("refund"),list=find("refundlist"),all=find("refundall"),note=find("refundnote");
+    if(panel.open || !cardsEnabled() || opening || packRun)return;
+    const entries=refundOffers(inventory(collectionReceipts()));
+    if(!entries.length){refresh(true);return;}
+    const action=find("refundaccept"),cancel=find("refundcancel"),total=find("refundtotal");
+    const creditText=ticks=>money("divine",ticks/SCALE,"exact");
+    let review=null;
+    list.innerHTML=entries.map((entry,i)=>{
+      const {product,carton,locked,credit}=entry;
+      const detail=carton?carton.remaining+" of "+booster.size+" packs left":"Sealed pack";
+      return `<label><input type="checkbox" value="${i}" ${locked?"disabled":""}>
+        ${rateArt(product)}<span>${stashLabel(entry)}<small>${detail}${locked?" · Locked":""}</small></span>
+        <b>${creditText(credit)}</b></label>`;
     }).join("");
+    const inputs=[...list.querySelectorAll("input:not(:disabled)")];
+    const selected=()=>inputs.filter(input=>input.checked).map(input=>entries[input.value]);
+    function update(){
+      const picks=review || selected();
+      const locked=inputs.length!==entries.length;
+      all.disabled=!!review || !inputs.length;
+      all.checked=!!picks.length && picks.length===inputs.length;
+      all.indeterminate=!!picks.length && !all.checked;
+      for(const input of inputs)input.disabled=!!review;
+      for(const input of list.querySelectorAll("input"))input.closest("label").hidden=!!review && !input.checked;
+      total.innerHTML=creditText(picks.reduce((n,row)=>n+row.credit,0));
+      note.textContent=review?"Returning these items removes them from your stash permanently. Opened cards stay yours.":
+        (locked?"Unlock saved items in the stash to include them. ":"")+"Boxes pay 13 Div in proportion to the packs left. The weekly limit stays the same.";
+      action.disabled=!picks.length;
+      action.textContent=review?"Confirm refund":"Review refund";
+      cancel.textContent=review?"Back":"Keep items";
+    }
+    all.onchange=()=>{for(const input of inputs)input.checked=all.checked;update();};
+    list.onchange=update;
+    cancel.onclick=()=>{
+      if(!review)return panel.close();
+      review=null;
+      update();
+    };
+    action.onclick=()=>{
+      if(!panel.open || action.disabled)return;
+      if(!review){
+        review=selected();
+        update();
+        list.scrollTop=0;
+        cancel.focus();
+        return;
+      }
+      action.disabled=true;
+      try{
+        if(!acceptRefund(review)){
+          note.textContent="The offer changed. Close and reopen it to check your stash.";
+          return;
+        }
+      }catch{
+        note.textContent="Couldn’t save. No items or currency changed.";
+        action.disabled=false;
+        return;
+      }
+      panel.close();
+      paintPackCount();
+      refresh(true);
+      find("packfeedback").textContent="Refunded "+amountText("divine",review.reduce((n,row)=>n+row.credit,0)/SCALE,"exact")+".";
+    };
+    update();
+    panel.showModal();
+  }
+  function holdIcon(closed){
+    return `<svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="4" y="9" width="12" height="9" rx="1"/><path d="M6 9V6a4 4 0 018 0${closed?"v3":""}M10 12v3"/></svg>`;
+  }
+  function stashStacks(entries){
+    const stacks=new Map();
+    for(const entry of entries){
+      const id=entry.product.id;
+      if(!stacks.has(id))stacks.set(id,[]);
+      stacks.get(id).push(entry);
+    }
+    return stacks;
+  }
+  function stackArt(entry){
+    const {carton}=entry;
+    return `<span class="uv-product-art" aria-hidden="true">${carton?displayBox(carton.remaining,carton.stage,carton.contents):wrapArt(false)}</span>`;
+  }
+  const viewStackLabel='<svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="m10 2 8 4-8 4-8-4zM2 10l8 4 8-4M2 14l8 4 8-4"/></svg>View stack';
+  function stashTiles(entries,current,stacks){
+    return entries.map(entry=>{
+      const {product:p,carton,locked,index}=entry;
+      const copies=stacks?.get(p.id),grouped=copies?.length>1;
+      const label=grouped?copies.length+" "+p.name+(carton?"es":"s"):stashLabel(entry);
+      const status=grouped?copies.filter(e=>e.locked).length+" locked":locked?"locked":"";
+      const art=grouped?copies.filter(e=>e!==entry).slice(0,2).concat(entry).map(stackArt).join(""):stackArt(entry);
+      const action=grouped?
+        `<button type="button" class="uv-button uv-open uv-view-stack" data-view-stack aria-label="View stack of ${label}, ${status}">${viewStackLabel}</button>`:
+        `<button type="button" class="uv-tool uv-pin" data-hold="${!locked}" aria-label="${locked?"Unlock":"Lock"} ${label}" title="${locked?"Unlock":"Lock"} ${p.name}">${holdIcon(locked)}</button>`;
+      return `<article data-pack="${p.id}" data-pack-slot="${index}" ${grouped?'data-stack-type="'+p.id+'"':locked?"data-locked":""}>
+        <button type="button" class="uv-stash-select" data-inspect-owned aria-label="Preview ${label}${status?", "+status:""}" aria-pressed="${entry===current}">
+          <span class="uv-shelf-art">${art}</span>
+        </button>
+        ${action}
+      </article>`;
+    }).join("");
+  }
+  // The front copy remains draggable. Use cached prints for the layers
+  // behind it and bound their cost for oversized collections.
+  function previewStack(preview,entry,copies){
+    const old=preview.querySelector(".uv-stack-layers");
+    if(!copies){old?.remove();return;}
+    const limit=entry.carton?9:24;
+    const behind=copies.slice(0,limit+1).filter(e=>e!==entry).slice(0,limit);
+    const n=behind.length;
+    const key=entry.carton?behind.map(e=>e.carton.stage+":"+e.carton.contents.join(",")).join("|"):String(n);
+    if(old?.dataset.key===key)return;
+    const layers=document.createElement("div");
+    layers.className="uv-stack-layers";
+    layers.setAttribute("aria-hidden","true");
+    layers.dataset.key=key;
+    layers.innerHTML=behind.reverse().map(stackArt).join("");
+    for(const [i,layer] of Array.from(layers.children).entries()){
+      const depth=n-i;
+      const offset=depth%2 ? -Math.ceil(depth/2)/Math.ceil(n/2) : depth/2/Math.floor(n/2);
+      layer.style.setProperty("--splay",offset.toFixed(3));
+      layer.style.setProperty("--depth",(depth/n).toFixed(3));
+    }
+    if(old)old.replaceWith(layers);
+    else preview.appendChild(layers);
+    printProducts(layers);
+  }
+  function inspectSavedPack(picker,entry){
+    const {product:p,carton,locked}=entry,detail=find("packdetail");
+    const preview=find("packmodel");
+    const signature=carton ? carton.stage+":"+carton.contents.join(",") : p.id;
+    // Keep the current angle while locking, or when another free pack arrives.
+    if(picker.preview!==signature){
+      picker.film?.dispose();
+      picker.film=null;
+      picker.preview=signature;
+      detail.dataset.pack=p.id;
+      preview.innerHTML=`<div class="uv-ripper" tabindex="0" role="button" aria-pressed="false" aria-label="Turn ${p.name}">
+        <span class="uv-wrap-turn">${carton?cartonArt(carton.remaining,false,carton.contents):packFace(false)+packFace(true)}</span>
+      </div>`;
+      const wrap=preview.firstElementChild;
+      if(carton)poseCarton(wrap,["wrapped","bare","open"].indexOf(carton.stage));
+      else{
+        describeWrapper(wrap,p);
+        picker.film=fitWrapper(wrap,{phase:"sealed",product:p});
+      }
+      turnWrapper(wrap,picker.film,undefined,true);
+    }
+    const copies=picker.stacks.get(p.id),grouped=!picker.stack && copies.length>1;
+    const stack=grouped && !picker.hasAttribute("data-inspecting");
+    previewStack(preview,entry,grouped?copies:null);
+    const held=stack?copies.filter(e=>e.locked).length:0;
+    find("packname").textContent=stack?p.name+" ×"+copies.length:p.name;
+    const info=find("packcontents");
+    info.textContent=held?held+" locked":"";
+    info.hidden=!held;
+    const open=find("stashtear"),pin=find("stashhold");
+    find("viewstack").hidden=!grouped;
+    pin.hidden=grouped;
+    open.classList.toggle("uv-open",!grouped);
+    open.dataset.chooseOwned=p.id;
+    open.textContent=carton?boxAction(carton):"Open pack";
+    open.disabled=locked;
+    pin.dataset.hold=String(!locked);
+    pin.innerHTML=holdIcon(locked)+(locked?"Unlock":"Lock");
+    pin.title=(locked?"Unlock ":"Lock ")+p.name;
+  }
+  function zoomStash(picker,zoom){
+    const entry=picker.selected;
+    if(!entry || zoom===picker.hasAttribute("data-inspecting"))return;
+    picker.toggleAttribute("data-inspecting",zoom);
+    const close=find("pickerclose"),caption=find("packcaption"),peek=find("stashpeek");
+    const wrap=find("packmodel").firstElementChild;
+    picker.setAttribute("aria-labelledby",zoom?"uv-collect-title":"uv-picker-title");
+    close.setAttribute("aria-label",zoom?"Return to stash":"Close pack stash");
+    peek.hidden=!zoom || !entry.carton;
+    if(zoom){
+      close.before(caption);
+      if(entry.carton)picker.restoreLid=previewLid(wrap,peek,["wrapped","bare","open"].indexOf(entry.carton.stage));
+    }else{
+      picker.restoreLid?.();
+      picker.restoreLid=null;
+      find("stashactions").before(caption);
+    }
+    if(!picker.open)return;
+    inspectSavedPack(picker,entry);
+    if(!zoom)choosePack(snapshot);
+    if(picker.open)(zoom?wrap:find("packinspect")).focus({preventScroll:true});
+  }
+  function viewStack(picker,entry){
+    picker.stack=entry?.product.id || null;
+    if(entry)picker.selected=entry;
+    find("packfeedback").textContent="";
+    paintStash(picker);
+    find("packchoices").querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
+  }
+  function backStash(picker){
+    if(picker.hasAttribute("data-inspecting"))zoomStash(picker,false);
+    else if(picker.stack)viewStack(picker,null);
+    else picker.close();
+  }
+  function paintStash(picker,requested){
+    const entries=picker.entries,choices=find("packchoices");
+    const filter={all:()=>true,packs:e=>!e.carton,boxes:e=>!!e.carton,locked:e=>e.locked};
+    const groups=Object.fromEntries(Object.entries(filter).map(([key,test])=>[key,entries.filter(test)]));
+    if(!groups[picker.filter]?.length)picker.filter="all";
+    picker.stacks=stashStacks(groups[picker.filter]);
+    if(!picker.stacks.has(picker.stack))picker.stack=null;
+    const matching=picker.stacks.get(picker.stack) || Array.from(picker.stacks.values(),
+      copies=>copies.find(e=>!e.locked) || copies[0]);
+    find("stacknav").hidden=!picker.stack;
+    if(picker.stack)find("stacktitle").textContent=matching[0].product.name+" ×"+matching.length;
+    for(const tab of picker.querySelectorAll("[data-stash-group]")){
+      const key=tab.dataset.stashGroup,n=groups[key].length;
+      tab.setAttribute("aria-pressed",String(key===picker.filter));
+      tab.disabled=!n;
+      tab.querySelector("b").textContent=n;
+    }
+    const prior=matching.find(e=>e.receipt===picker.selected?.receipt ||
+      (!picker.stack && e.product===picker.selected?.product));
+    const pages=Math.ceil(matching.length/STASH_PAGE);
+    const page=requested??(prior?Math.floor(matching.indexOf(prior)/STASH_PAGE):Math.min(picker.page||0,pages-1));
+    const visible=matching.slice(page*STASH_PAGE,(page+1)*STASH_PAGE);
+    picker.page=page;
+    picker.selected=visible.includes(prior)?prior:visible[0];
+    const focused=document.activeElement?.closest?.("[data-pack-slot]");
+    const reselect=focused && picker.contains(focused) && entries[Number(focused.dataset.packSlot)];
+    const pin=document.activeElement?.hasAttribute("data-hold");
+    choices.innerHTML=stashTiles(visible,picker.selected,picker.stack?null:picker.stacks);
+    choices.dataset.count=visible.length;
     printProducts(choices);
-    if(picker.open && focused)(choices.querySelector('[data-choose-owned="'+focused+'"]')||choices.firstElementChild).focus();
-    if(!picker.open){
-      hideHint();
-      picker.showModal();
-      choices.firstElementChild.focus({preventScroll:true});
+    find("shelfpage").hidden=pages<=1;
+    find("shelflabel").textContent=(page+1)+" / "+pages;
+    find("shelfprev").disabled=page===0;
+    find("shelfnext").disabled=page===pages-1;
+    inspectSavedPack(picker,picker.selected);
+    if(reselect){
+      const tile=choices.querySelector('[data-pack-slot="'+reselect.index+'"]') || choices.firstElementChild;
+      tile?.querySelector(pin?"[data-hold]":".uv-stash-select")?.focus({preventScroll:true});
     }
   }
-  // A box can supply the next pack only when it is open and that type
-  // is already on top. Never unwrap a new box or skip over its contents.
-  function nextPackId(run,stock){
-    const id=run.product.id,box=stock.queue.get(booster.id);
-    const match=box?.carton?.stage==="open" && packFor(box.next).id===id;
-    if(match && queueFor(run.sealed)===booster.id)return booster.id;
-    if(stock.queue.has(id))return id;
-    if(match)return booster.id;
+  function choosePack(stock) {
+    const picker=find("packpicker");
+    if(!stock.sealed){if(picker.open)picker.close();return;}
+    const entries=stashEntries(stock);
+    if(picker.open && picker.entries?.length===entries.length && entries.every((e,i)=>{
+      const old=picker.entries[i];
+      return e.receipt===old.receipt && e.locked===old.locked && e.carton?.stage===old.carton?.stage &&
+        e.carton?.next===old.carton?.next && e.carton?.remaining===old.carton?.remaining;
+    }))return;
+    picker.entries=entries;
+    if(!picker.open){
+      hideHint();press?.release();
+      picker.filter="all";
+      picker.stack=null;
+      picker.page=0;
+      picker.selected=null;
+      picker.showModal();
+    }
+    paintStash(picker);
+  }
+  function clearStashPreview(picker){
+    if(picker.hasAttribute("data-inspecting"))zoomStash(picker,false);
+    picker.film?.dispose();
+    picker.film=picker.selected=picker.entries=picker.preview=picker.stacks=null;
+    find("packmodel").replaceChildren();
+    find("packchoices").replaceChildren();
+    find("packfeedback").textContent="";
+  }
+  function chooseBoxPack(carton){
+    const run=packRun={phase:"choosing",receipt:carton.receipt},scene=find("pack");
+    find("main").hidden=true;
+    dialog.classList.add("uv-showing");
+    scene.dataset.pack=booster.id;
+    scene.dataset.step="choosing";
+    scene.hidden=false;
+    scene.innerHTML=`<div class="uv-pack-bar">
+      <button type="button" class="uv-back" data-v-packexit>Collection</button>
+      <span class="uv-label">Booster Box</span>
+    </div>
+    <div class="uv-pack-body" data-v-packbody>
+      <div class="uv-box-zone">
+        <svg width="54" height="44" viewBox="0 0 54 44" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <path d="M3 22h33m-8-8 8 8-8 8M18 16V4h29v36H18V28M19 9h27m-27 26h27"/>
+        </svg>
+        <strong>Drag a pack here</strong>
+        <span>Or click one in the box</span>
+      </div>
+    </div>`;
+    find("packexit").onclick=endPack;
+    mountBox(run,carton);
+    run.box.querySelector("button")?.focus({preventScroll:true});
+  }
+  // Keep the physical box outside the replaceable reveal area. Holding
+  // a packet changes only the preview. collectPack commits the tear.
+  function mountBox(run,carton,held){
+    const scene=find("pack"),body=find("packbody"),contents=carton.contents.slice();
+    const available=exposedPacks(carton,held);
+    if(held)delete contents[carton.packets.indexOf(held)];
+    const count=carton.remaining-Number(!!held);
+    scene.setAttribute("data-from-box","");
+    const side=run.box=document.createElement("aside");
+    side.className="uv-box-side";
+    side.setAttribute("aria-label","Booster Box");
+    side.inert=!!held;
+    side.innerHTML=`<div class="uv-box-well">
+      <div class="uv-ripper" aria-hidden="true"><span class="uv-wrap-turn">${cartonArt(count,false,contents)}</span></div>
+      ${count?"":'<strong class="uv-box-empty">Box empty</strong>'}
+    </div>`;
+    scene.appendChild(side);
+    const well=side.firstElementChild, wrap=well.firstElementChild;
+    poseCarton(wrap,2);
+    let grip;
+    // Tilt only the carton. Keep both pickup regions fixed under the pointer.
+    well.onpointermove=e=>{if(!grip)tiltCarton(wrap,e,well);};
+    well.onpointerleave=()=>tiltCarton(wrap);
+    for(const packet of available){
+      const i=carton.packets.indexOf(packet),p=packFor(packet);
+      const button=document.createElement("button");
+      button.type="button";
+      button.dataset.take=i%2;
+      button.setAttribute("aria-label","Take "+p.name+" from the "+(i%2?"right":"left"));
+      button.title="Click or drag the "+p.name+" to the right";
+      button.innerHTML='<span>'+esc(p.name)+'</span>';
+      well.appendChild(button);
+      const print=well.querySelector('[data-box-slot="'+i+'"]');
+      const raise=()=>print.classList.add("raised");
+      const lower=()=>print.classList.remove("raised");
+      button.onpointerenter=button.onfocus=raise;
+      button.onpointerleave=button.onblur=lower;
+      function take(origin){
+        if(run!==packRun || view || shop || side.inert || run.confirmSale)return;
+        endPack();
+        unseal(booster.id,null,carton.receipt,packet,origin);
+      }
+      button.onclick=e=>{if(!e.detail)take();};
+      button.onpointerdown=e=>{
+        if(grip || !e.isPrimary || e.button || run.confirmSale)return;
+        e.preventDefault();
+        button.setPointerCapture(e.pointerId);
+        grip={id:e.pointerId,x:e.clientX,y:e.clientY,scene:scene.getBoundingClientRect()};
+      };
+      const overBody=e=>{
+        const r=body.getBoundingClientRect();
+        return e.clientX>=r.left && e.clientX<=r.right && e.clientY>=r.top && e.clientY<=r.bottom;
+      };
+      button.onpointermove=e=>{
+        if(grip?.id!==e.pointerId)return;
+        if(!grip.image){
+          if(Math.hypot(e.clientX-grip.x,e.clientY-grip.y)<5)return;
+          const moving=grip.image=document.createElement("span");
+          moving.className="uv-taken-pack";
+          moving.dataset.wrap=p.id;
+          moving.setAttribute("aria-hidden","true");
+          moving.innerHTML=boxPrint;
+          tablePrint(moving.firstElementChild,p,true);
+          scene.appendChild(moving);
+          print.classList.add("lifted");
+          tiltCarton(wrap);
+        }
+        const r=grip.scene;
+        grip.image.style.left=(e.clientX-r.left)/r.width*100+"%";
+        grip.image.style.top=(e.clientY-r.top)/r.height*100+"%";
+        if(!instantTurns()){
+          const t=clamp01((e.clientX-grip.x)/(r.width*.52));
+          grip.image.style.setProperty("--reflection",100*(1-t)+"%");
+          grip.image.style.rotate=(6-10*t)+"deg";
+        }
+        body.classList.toggle("uv-drop-ready",overBody(e));
+      };
+      button.onpointerup=button.onpointercancel=button.onlostpointercapture=e=>{
+        if(grip?.id!==e.pointerId)return;
+        const drag=grip.image;
+        grip=null;
+        drag?.remove();
+        print.classList.remove("lifted");
+        body.classList.remove("uv-drop-ready");
+        if(e.type==="pointerup" && (!drag || overBody(e)))take({x:e.clientX,y:e.clientY});
+      };
+    }
+  }
+  // Only the front packet of each column is reachable. The original
+  // opening order breaks ties when both columns show the same type.
+  function exposedPacks(carton,held){
+    if(!carton.packets)return [carton.next];
+    const slots=carton.packets;
+    return [0,1].map(side=>slots.findLast((box,i)=>box && i%2===side && box!==held))
+      .filter(Boolean).sort((a,b)=>slots.indexOf(b)-slots.indexOf(a));
+  }
+  function nextPack(run,stock){
+    // A box stays on the table. Returning to it must not spend a packet,
+    // follow a different box or use a loose copy of the same type.
+    if(run.receipt){
+      const carton=stock.cartons.find(c=>c.receipt===run.receipt);
+      if(carton?.stage==="open" && !carton.receipt.locked)return {id:booster.id,receipt:carton.receipt};
+      return;
+    }
+    const id=run.product.id;
+    function match(c){
+      if(!c || c.stage!=="open" || c.receipt.locked)return;
+      const packet=exposedPacks(c).find(box=>packFor(box).id===id);
+      if(packet)return {id:booster.id,receipt:c.receipt,packet};
+    }
+    if(stock.queue.has(id))return {id};
+    for(const c of stock.cartons){
+      const other=match(c);
+      if(other)return other;
+    }
   }
   function paintNextPack(){
     const more=find("more");
     if(!more || !packRun)return;
+    const rebuy=find("rebuy");
+    if(rebuy){
+      const product=packRun.receipt?booster:packRun.product;
+      rebuy.innerHTML="Buy another "+product.name+" · "+packPrice(product);
+    }
     more.hidden=!snapshot.sealed;
-    const match=nextPackId(packRun,snapshot);
-    more.textContent=match?"Open next pack":"Choose pack";
-    more.title=match?"Open another sealed "+packRun.product.name:"Choose another type from your sealed packs";
+    const match=nextPack(packRun,snapshot);
+    more.textContent=!match?"Pack stash":packRun.receipt?"Next pack":"Open next pack";
+    more.title=!match?"View saved packs and boxes":packRun.receipt?"Clear the table and choose a pack from this box":"Open another sealed "+packRun.product.name;
     more.setAttribute("aria-haspopup",match?"false":"dialog");
-    (find("nextcard")||find("rebuy"))?.classList.toggle("uv-open",more.hidden);
+    const moreCards=packRun.phase==="cards" && packRun.index<packRun.cards.length-1;
+    more.classList.toggle("uv-open",!moreCards);
+    (find("nextcard")||find("rebuy"))?.classList.toggle("uv-open",moreCards || more.hidden);
   }
   function bindNextPack(run){
     paintNextPack();
@@ -1922,21 +2801,27 @@
       unseal(undefined,run);
     };
   }
-  function unseal(id,repeat) {
+  function unseal(id,repeat,receipt,packet,origin) {
     if(packRun || opening || exchange || view || !dialog?.isConnected || activeGame()!=="poe2")return;
     const stock=inventory(collectionReceipts());
     if(repeat){
-      id=nextPackId(repeat,stock);
-      if(!id)return stock.sealed?choosePack(stock):refresh(true);
+      const match=nextPack(repeat,stock);
+      id=match?.id;
+      receipt=match?.receipt;
+      packet=match?.packet;
     }
-    if (!id && stock.queue.size>1) return choosePack(stock);
-    const sealed=id ? stock.queue.get(id)?.next : stock.next;
+    if(!id)return stock.sealed?choosePack(stock):refresh(true);
+    const entry=stock.queue.get(id);
+    const carton=id===booster.id && receipt?stock.cartons.find(c=>c.receipt===receipt && !c.receipt.locked):entry?.carton;
+    const sealed=!receipt ? entry?.next : id===booster.id ? packet || carton?.next :
+      stock.loosePacks.find(box=>box===receipt && !box.locked && queueFor(box)===id);
+    if(!sealed || (packet && (!carton || !exposedPacks(carton).includes(packet))))
+      return stock.sealed?choosePack(stock):refresh(true);
     const product=packFor(sealed);
-    if(!sealed)return refresh();
     hideHint();surface?.clear();
-    const carton=stock.queue.get(queueFor(sealed))?.carton;
     if(carton && carton.stage!=="open")return unpackCarton(sealed,carton);
-    const run=packRun={sealed,product,index:-1,phase:"sealed"};
+    if(carton && !packet)return chooseBoxPack(carton);
+    const run=packRun={sealed,product,receipt:carton?.receipt,chosenReceipt:packet||receipt,index:-1,phase:"sealed"};
     const scene=find("pack");
     find("main").hidden=true;
     dialog.classList.add("uv-showing");
@@ -1976,7 +2861,6 @@
         </dialog>
       </div>
       <div class="uv-pack-body" data-v-packbody>
-        ${priceMeter("wrapprices")}
         <div class="uv-pack-follow" data-v-packfollow aria-live="polite"></div>
         <div class="uv-stackspace" data-v-stackspace>
           <div class="uv-ripper" data-v-ripper tabindex="0" role="button" aria-pressed="false" aria-label="Turn sealed pack. Drag the body or press Enter.">
@@ -1987,11 +2871,20 @@
         <div class="uv-pack-instructions" data-v-instructions>
           <p role="status" data-v-ripnote>${tearHint}</p>
           <div class="uv-open-actions">
+            ${carton?'<button type="button" class="uv-button" data-v-putback>Put back</button>':""}
             <button type="button" class="uv-button uv-open" data-v-tear>Tear open</button>
           </div>
         </div>
       </div>`;
     find("packexit").onclick=endPack;
+    if(carton){
+      mountBox(run,carton,packet);
+      find("putback").onclick=()=>{
+        if(run!==packRun || run.phase!=="sealed")return;
+        endPack();
+        unseal(booster.id,null,carton.receipt);
+      };
+    }
     run.alerts=packAlerts(run);
     find("skipcards").onclick=()=>packSummary(run);
     find("tear").onclick=()=>tearPack(run);
@@ -1999,6 +2892,8 @@
     const wrap=find("ripper");
     describeWrapper(wrap,product);
     run.sleeve=fitWrapper(wrap,run);
+    // Prepare the back of the first card before the player tears the seam.
+    if(press===undefined)queuePrints();
     let drag;
     const onSeam=(e,r)=>e.clientY<=r.top+r.height*.16;
     turnWrapper(wrap,run.sleeve,(e,r)=>run.phase==="sealed" && !drag && !onSeam(e,r));
@@ -2030,6 +2925,11 @@
       wrap.classList.remove("tearing");
       wrap.style.removeProperty("--rip");
     };
+    if(origin && !reduced()){
+      const slot=find("stackspace"),r=slot.getBoundingClientRect();
+      slot.animate([{transform:`translate(${origin.x-r.left-r.width/2}px,${origin.y-r.top-r.height/2}px) scale(.52) rotate(-5deg)`},
+        {transform:"none"}],{duration:310,easing:"cubic-bezier(.2,.75,.22,1)"});
+    }
     if(repeat)tearPack(run);
   }
 
@@ -2045,7 +2945,7 @@
     run.phase="saving";
     const before=inventory(collectionReceipts());
     run.chances=[];
-    try { run.cards=collectPack(run.sealed,before,run.chances); }
+    try { run.cards=collectPack(run.sealed,before,run.chances,run.chosenReceipt); }
     catch {
       run.phase="sealed";
       run.sleeve.pull(0);
@@ -2069,7 +2969,6 @@
     });
     run.alerts.prime();
     run.phase="tearing";
-    find("wrapprices").hidden=true;
     refresh(true);
     paintPackCount();
     find("pack").querySelector(".uv-label").textContent=run.product===jesterPack?"The Double Resin + 1 Holofoil added":run.product===currencyPack?"11 currency cards added":"1 currency + "+run.product.items+" items added";
@@ -2096,11 +2995,14 @@
   function pullChanceLine(run,index){
     const p=run.chances[index],final=index===run.cards.length-1;
     const scope=run.product===jesterPack?(index?"Per 67 Pack · guaranteed Holofoil":"Guaranteed in the 67 Pack"):run.product===currencyPack?"Per Currency Pack slot":index===0?"Currency bonus · once per pack":run.product===mirrorPack?"Per Mirror Pack item · including finish":
-      final?"Final slot · item and finish":"Per Standard item slot";
-    const percent=p<.00001?"&lt;0.001%":Number((100*p).toFixed(p>=.01?2:3))+"%";
-    const ratio=p<=.1?"≈ 1 in "+Math.round(1/p).toLocaleString("en-US"):(index || run.product===currencyPack?"Per slot":"Per pack");
-    return `<span class="uv-value-quote" title="${scope}">
-      <span class="uv-value-label">Pull chance</span>${percent}
+      final?"Final slot · item and finish":index===run.product.foilSlot?"Guaranteed Holofoil slot":"Per Standard item slot";
+    const percent=p>0 && p<.0001?"&lt;0.01%":chanceText(p);
+    const rolls=run.cards[index].finish==="gold"?1:rollsFor(run.product,index);
+    const description=rolls===3?"Highest-value item of three rolls":rolls===2?
+      (run.product===currencyPack?"Higher-value currency of two rolls":"Higher-value item of two rolls"):scope;
+    const ratio=p>0 && p<=.1?oneInText(p):(index || run.product===currencyPack?"Per slot":"Per pack");
+    return `<span class="uv-value-quote" title="${description}">
+      <span class="uv-value-label">${rolls>1?"Best of "+rolls:"Pull chance"}</span>${percent}
       <span class="uv-pull-ratio">${ratio}</span></span>`;
   }
   function showPackCard(run,index) {
@@ -2110,6 +3012,7 @@
     const last=index===run.cards.length-1,item=collectible(c.item),rank=faceRank(item,savedFinish(c));
     surface?.clear();
     run.index=index;run.phase="cards";run.confirmSale=null;
+    if(run.box)run.box.inert=false;
     syncMarket();
     checkCardPrice(item);
     scene.dataset.step="cards";
@@ -2164,9 +3067,9 @@
       </div>
       <div class="uv-open-actions">
         <button type="button" class="uv-button uv-open" data-v-nextcard>${last?(run.product===jesterPack?"Pack summary":"See all "+run.cards.length):"Next card  ›"}</button>
-        ${last?'<button type="button" class="uv-button uv-open" data-v-more></button>':""}
+        <button type="button" class="uv-button" data-v-more></button>
       </div>`;
-    if(last)bindNextPack(run);
+    bindNextPack(run);
     slot.querySelector("#uv-pull-odds").innerHTML=pullChanceLine(run,index);
     button.setAttribute("aria-describedby","uv-pull-odds uv-pull-value");
     paintPullPrices();
@@ -2265,6 +3168,7 @@
     const jackpot=highDrop(group);
     if(group)run.alerts.cue(group.key);
     run.phase="summary";run.confirmSale=null;
+    if(run.box)run.box.inert=false;
     const scene=find("pack");
     scene.dataset.step="summary";
     find("skipcards").hidden=true;
@@ -2283,24 +3187,28 @@
         <span class="uv-card-value" id="uv-pick-value-${i}" data-pull-price="${i}"></span>
       </button>`;
     }).join("");
-    const body=find("packbody");
+    const body=find("packbody"),repeatProduct=run.receipt?booster:run.product;
     body.innerHTML=`<div class="uv-pack-tally"><h3>Pack opened</h3>
       <p>${count} new · ${duplicates} ${duplicates===1?"duplicate":"duplicates"} · ${run.product===currencyPack?"Currency Pack":finishesWon || "No foil"}</p></div>
       <div class="uv-pack-spread">${pulls}</div>
       <div class="uv-pack-peek" data-v-packpeek aria-hidden="true" hidden></div>
       <div class="uv-pack-done">
-        <button type="button" class="uv-button" data-v-done>Collection</button>
-        ${run.product===jesterPack?"":`<button type="button" class="uv-button${snapshot.sealed?"":" uv-open"}" data-v-rebuy>Buy another ${run.product.name} · ${packPrice(run.product)}</button>`}
+        ${repeatProduct===jesterPack?"":`<button type="button" class="uv-button${snapshot.sealed?"":" uv-open"}" data-v-rebuy></button>`}
         <button type="button" class="uv-button uv-open" data-v-more></button>
       </div>`;
+    const done=find("packexit");
+    done.classList.add("uv-button");
+    done.setAttribute("data-v-done","");
+    body.querySelector(".uv-pack-done").prepend(done);
     paintPullPrices();
     applyPrints(scene);
-    find("done").onclick=endPack;
-    if(find("rebuy"))find("rebuy").onclick=()=>openShop({repeatPack:run.product});
+    if(find("rebuy"))find("rebuy").onclick=()=>openShop({repeatPack:repeatProduct});
     bindNextPack(run);
-    const peek=find("packpeek");
+    const peek=find("packpeek"),bursts=new Map();
     for(const button of body.querySelectorAll("[data-pick]")){
       const c=run.cards[Number(button.dataset.pick)];
+      const item=collectible(c.item),rank=faceRank(item,savedFinish(c));
+      if(!c.sale)summaryBurst(button,item,rank,bursts);
       const preview=()=>{
         hideHint();
         // Share the stash's single large print and foil renderer. Skip cards
@@ -2308,9 +3216,9 @@
         hoverTimer=setTimeout(()=>{
           if(run!==packRun || view || shop || !button.isConnected || scene.hidden ||
              !button.matches(":hover,:focus-visible") || cardHidden())return;
-          const item=collectible(c.item),box=button.getBoundingClientRect();
+          const box=button.getBoundingClientRect();
           peek.dataset.side=box.left+box.width/2<innerWidth/2?"right":"left";
-          showPrintPreview(peek,item,faceRank(item,savedFinish(c)));
+          showPrintPreview(peek,item,rank);
         },110);
       };
       button.onpointerenter=e=>{if(e.pointerType!=="touch")preview();};
@@ -2328,7 +3236,7 @@
         if(!peek.hidden && button.dataset.print!=="standard")press?.aim(button,e);
       };
     }
-    find("done").focus({preventScroll:true});
+    done.focus({preventScroll:true});
   }
 
   // A sealed sleeve is two continuous sheets stretched over a stack. Both
@@ -2646,8 +3554,32 @@
     return marks?[...prints,extra,marks.tile]:[...prints,extra];
   }
 
-  function foilSleeve(canvas) {
-    const gl=canvas.getContext("webgl2",{alpha:true,antialias:true,depth:true,premultipliedAlpha:true});
+  // Prefer the performance adapter for real-time effects. The host still
+  // selects the device and each effect keeps its non-WebGL fallback.
+  function cardGraphics(canvas,options){
+    return canvas.getContext("webgl2",{powerPreference:"high-performance",...options});
+  }
+  // Submit both shaders together. Leave the static artwork interactive while
+  // the driver links the program instead of stalling a pack tear on first use.
+  async function foilProgram(gl,vertex,fragment){
+    const parallel=gl.getExtension("KHR_parallel_shader_compile");
+    const program=gl.createProgram();
+    for(const [type,src] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]){
+      const shader=gl.createShader(type);
+      gl.shaderSource(shader,src);gl.compileShader(shader);
+      gl.attachShader(program,shader);gl.deleteShader(shader);
+    }
+    gl.linkProgram(program);
+    if(parallel){
+      while(!gl.isContextLost() && !gl.getProgramParameter(program,parallel.COMPLETION_STATUS_KHR)){
+        await new Promise(resolve=>setTimeout(resolve,16));
+      }
+    }
+    if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+    return program;
+  }
+  async function foilSleeve(canvas) {
+    const gl=cardGraphics(canvas,{alpha:true,antialias:true,depth:true,premultipliedAlpha:true});
     if(!gl)return;
     const vertex=`#version 300 es
 precision highp float;
@@ -2868,15 +3800,7 @@ void main(){
   float alpha=1.-smoothstep(.5,1.,tear.z);
   colour=vec4(clamp(result,0.,1.)*alpha,alpha);
 }`;
-    const program=gl.createProgram();
-    for(const [type,src] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]){
-      const shader=gl.createShader(type);
-      gl.shaderSource(shader,src);gl.compileShader(shader);
-      if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(shader));
-      gl.attachShader(program,shader);gl.deleteShader(shader);
-    }
-    gl.linkProgram(program);
-    if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+    const program=await foilProgram(gl,vertex,fragment);
     gl.useProgram(program);gl.enable(gl.DEPTH_TEST);
     const {points,faces}=packMesh??=sleeveMesh();
     gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
@@ -2928,12 +3852,12 @@ void main(){
 
   // Small pack views use the original foil renderer's preprinted fronts.
   // Only a pack being turned or opened needs a live mesh and full-size art.
-  function tablePrint(node,product){
+  function tablePrint(node,product,exposed=false){
     const src="rank-coins/shop-"+product.id;
     const face=new Image();
     face.className="uv-table-print";
     face.alt="";
-    face.decoding="async";
+    face.decoding=exposed?"sync":"async";
     if(product.orb)node.style.setProperty("--marks",'url("'+src+'-marks.png")');
     face.onerror=()=>{
       // Unpackaged previews can still build the wrapper with CSS.
@@ -2941,6 +3865,10 @@ void main(){
       if(!node.isConnected)return;
       node.style.removeProperty("--marks");
       preparePlate(product);
+      if(exposed){
+        node.dataset.pack=product.id;
+        node.innerHTML=wrapArt(false);
+      }
       if(product===jesterPack)loadJesterArt().catch(()=>{});
     };
     face.src=src+".png";
@@ -2964,11 +3892,23 @@ void main(){
 
   // Reuse a single detached renderer for rapid pack browsing. There is no
   // idle animation. Release its GPU memory on timeout or on leaving Cards.
-  let spareFilm,filmTimer;
+  let spareFilm,filmTimer,loadingFilm;
   function discardFilm(){
     clearTimeout(filmTimer);
     spareFilm?.gl.getExtension("WEBGL_lose_context")?.loseContext();
-    spareFilm=null;
+    spareFilm=loadingFilm=null;
+  }
+  function prepareFilm(){
+    if(loadingFilm)return loadingFilm;
+    const pending=loadingFilm=foilSleeve(document.createElement("canvas")).then(next=>{
+      if(loadingFilm!==pending){
+        next?.gl.getExtension("WEBGL_lose_context")?.loseContext();
+        return;
+      }
+      spareFilm=next;
+      if(next)filmTimer=setTimeout(discardFilm,12000);
+    }).finally(()=>{if(loadingFilm===pending)loadingFilm=null;});
+    return pending;
   }
   function fitWrapper(wrap,run) {
     let frame=0,previous=0,draw=null,observer=null,exited=false;
@@ -3009,10 +3949,12 @@ void main(){
     }
     wrapperPrints(wrap,preparePlate(run.product)).then(async images=>{
       if(exited || !wrap.isConnected || run.phase!=="sealed")return;
+      // Fast switches between previews can share one in-flight compilation.
+      if(!spareFilm || spareFilm.gl.isContextLost())await prepareFilm();
+      if(exited || !wrap.isConnected || run.phase!=="sealed")return;
       clearTimeout(filmTimer);
       film=spareFilm;
       spareFilm=null;
-      if(!film || film.gl.isContextLost())film=foilSleeve(document.createElement("canvas"));
       if(!film)return dispose();
       const {canvas,sources}=film;
       canvas.className="uv-sleeve";canvas.setAttribute("aria-hidden","true");
@@ -3375,7 +4317,7 @@ void main(){
     const art=icon?' class="uv-money" data-orb="'+unit+'"':"";
     return '<span'+art+'>'+esc(label)+'</span>';
   }
-  const payout=(funds,n=1)=>walletOrder.filter(u=>funds[u]).map(u=>money(u,funds[u]*n/SCALE)).join(" + ");
+  const payout=(funds,n=1,style)=>walletOrder.filter(u=>funds[u]).map(u=>money(u,funds[u]*n/SCALE,style)).join(" + ");
   function currencyArt(item) {
     if(pendingArt.has(item.id))return;
     pendingArt.add(item.id);
@@ -3432,7 +4374,7 @@ void main(){
         <hr>${observed ? lines.shift()+"<hr>" : ""}
         <div>${lines.join("")}</div>
         ${typeof lore==="string" ? `<div class="uv-lore">${esc(lore)}</div>` : ""}
-        <small>${observed ? "Observed roll" : "Catalogue highlights"}  ·  ${stateText}<br>${esc(dropInfo(item))}</small>
+        <small>${observed ? "Observed roll" : "Catalogue highlights"}  ·  ${stateText}<br><span data-v-dropinfo>${esc(dropInfo(item))}</span></small>
       </div>`;
   }
   function hideHint() {
@@ -3589,7 +4531,7 @@ void main(){
 
   // One offscreen context serves every printed front. Binder thumbnails
   // use one static impression each until the pointer is over a card.
-  let press;
+  let press,pendingPrints;
   const bitmaps=new Map();
   // A reusable light map behind the raised currency. Tilt steers existing
   // streaks with inertia. Positions wrap beyond the window, never on the art.
@@ -3695,10 +4637,10 @@ void main(){
     }
     return {backdrop,paint};
   }
-  function foilPress() {
+  async function foilPress() {
     const work=document.createElement("canvas");
     work.width=504;work.height=756;
-    const gl=work.getContext("webgl2",{alpha:false,antialias:false,depth:false,stencil:false});
+    const gl=cardGraphics(work,{alpha:false,antialias:false,depth:false,stencil:false});
     if(!gl) return null;
     // One extra ring of vertices covers the rest of the sheet. The foil grain
     // stays in card space while the inventory art turns in its own plane.
@@ -4087,15 +5029,7 @@ void main(){
   printInk+=(1.-printInk)*glossBand*(.68+.32*ink.a);
   pixel=vec4(printInk,1.);
 }`;
-    const program=gl.createProgram();
-    for(const [kind,src] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]){
-      const shader=gl.createShader(kind);
-      gl.shaderSource(shader,src);gl.compileShader(shader);
-      if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(shader));
-      gl.attachShader(program,shader);gl.deleteShader(shader);
-    }
-    gl.linkProgram(program);
-    if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+    const program=await foilProgram(gl,vertex,fragment);
     gl.useProgram(program);
     const loc=k=>gl.getUniformLocation(program,k);
     const un={time:loc("fireTime"),verso:loc("verso"),kind:loc("kind"),lean:loc("lean"),fit:loc("fit"),size:loc("size"),gesture:loc("gesture"),artBox:loc("artBox"),ripple:loc("ripple"),glass:loc("mirrorGlass")};
@@ -4436,6 +5370,26 @@ void main(){
     };
   }
 
+  function queuePrints(container){
+    if(!pendingPrints){
+      const pending=pendingPrints=new Set();
+      const prepare=async()=>{
+        if(pending!==pendingPrints)return;
+        let renderer;
+        try{renderer=await foilPress();}
+        catch(e){renderer=null;console.warn("Using static foil prints",e);}
+        if(pending!==pendingPrints){renderer?.dispose();return;}
+        press=renderer;
+        pendingPrints=undefined;
+        // Only mount the current cards. The player may have flipped pages
+        // or finished the pack while the driver prepared the first print.
+        for(const host of pending)if(host.isConnected)applyPrints(host);
+      };
+      if(window.requestIdleCallback)window.requestIdleCallback(prepare,{timeout:250});
+      else setTimeout(prepare,0);
+    }
+    if(container)pendingPrints.add(container);
+  }
   function applyPrints(container,scrolling=false) {
     // Only fresh stacks need new ink. Keep the existing surfaces and decoded
     // images for cards that are still visible after a scroll.
@@ -4481,9 +5435,7 @@ void main(){
       rows.push({plate,layer,ctx,index,ink,verso,mirror,x:0,y:0,depth:0,
         src:plate.querySelector("img")?.getAttribute("src")});
     }
-    if(rows.length && press===undefined){
-      try{press=foilPress();}catch(e){press=null;console.warn("Using static foil prints",e);}
-    }
+    if(rows.length && press===undefined)return queuePrints(container);
     if(press)press.mount(container,rows);
     else for(const {src,plate,verso} of rows){
       if(verso||!src)continue;
@@ -4521,13 +5473,34 @@ void main(){
     return strength===1?["#fff6d9","#ffffff"]:strength>.5?["#ffa221","#ffe5a3"]:["#f4a456","#ffce93"];
   }
 
+  // Hold one frame of each reveal colour for this spread only. Matching
+  // pulls reuse the first painting without extra particle loops or sounds.
+  function summaryBurst(button,item,rank,frames){
+    const strength=burstStrength(item,rank);
+    if(!strength)return;
+    const key=[strength,...burstColours(item,rank,strength)].join("/");
+    const canvas=document.createElement("canvas"),first=frames.get(key);
+    if(first){
+      canvas.width=first.width;canvas.height=first.height;
+      canvas.getContext("2d")?.drawImage(first,0,0);
+    }else{
+      const paint=starburst(canvas,item,rank,strength,.75);
+      if(!paint)return;
+      paint(.31);
+      frames.set(key,canvas);
+    }
+    canvas.className="uv-summary-burst";
+    canvas.setAttribute("aria-hidden","true");
+    button.querySelector(".uv-pack-thumb").prepend(canvas);
+  }
+
   // The card occupies the central 320 × 480 units. Precompute the light
   // sprites and the direction of each spark once per pull.
-  function starburst(canvas,item,rank,strength){
+  function starburst(canvas,item,rank,strength,scale){
     const g=canvas.getContext("2d");
     if(!g)return;
     const [ink,bright,core="#fff"]=burstColours(item,rank,strength);
-    const scale=Math.min(1.5,Math.max(.5,canvas.clientWidth*(devicePixelRatio||1)/720));
+    scale??=Math.min(1.5,Math.max(.5,canvas.clientWidth*(devicePixelRatio||1)/720));
     canvas.width=Math.round(720*scale);canvas.height=Math.round(640*scale);
     g.setTransform(canvas.width/720,0,0,canvas.height/640,canvas.width/2,canvas.height/2);
     g.globalCompositeOperation="lighter";
@@ -4911,13 +5884,12 @@ void main(){
   function paintInspectPrice(){
     const {item,index}=view;
     const sell=find("sellprint"),check=find("checkunid"),price=find("printvalue");
-    const pending=usesTrade(item) && cardTradePending(item);
     const offer=offerFor(item,index);
-    const quote=cachedTrade(item);
-    check.hidden=!needsCardLookup(item) || pending || !cardTradeDue(item);
+    const gap=needsCardLookup(item) && packTradeState(item);
+    check.hidden=!gap?.blocked || gap.pending || Math.max(gap.retryAt,cardTradeStart())>Date.now();
     check.title="Check "+label(item)+" price";
     const quantity=view.sellCount??1;
-    sell.disabled=!quantity || !!offer.unavailable || (pending && !quote?.at);
+    sell.disabled=!quantity || !!offer.unavailable;
     sell.textContent=quantity>1?"Sell "+quantity+" cards":"Sell now";
     sell.title=sell.disabled?"":"Sell for "+(item.bonus?amountText(item.art,quantity):fundsText(offer.credit));
     const html=quantity?cardPriceLine(item,index,"inspect",offer,quantity):'<span class="uv-value-empty">—</span>';
@@ -4925,8 +5897,8 @@ void main(){
   }
   async function checkPriceManually(){
     const item=view?.item;
-    if(!item || !needsCardLookup(item) || !cardTradeDue(item))return;
-    const check=checkUniqueTrade(item,false,true);
+    if(!item || !needsCardLookup(item) || !cardTradeDue(item,true))return;
+    const check=checkUniqueTrade(item,false,true,true);
     paintInspectPrice();
     await check;
     if(view?.item===item)paintInspectPrice();
@@ -4998,7 +5970,7 @@ void main(){
     const original=index===view.original;
     const key=printKey(view.item.id,index);
     if(sleeveDrag && (!owned || sleeveDrag.key!==key || sleeveFor(key).id!==sleeveDrag.current ||
-      sleeveFitFor(key)!==sleeveDrag.originalFit))releaseSleeve();
+      sleeveFitFor(key)!==sleeveDrag.originalFit || loaderFor(key)!==sleeveDrag.originalLoader))releaseSleeve();
     const result=original && (view.mode==="earned" || view.mode==="trade");
     const status=owned ? (result?"Collected":"Owned") : (result?"Sold":"Missing");
     const copies=count?.byFinish[index]?.length || 0;
@@ -5020,7 +5992,7 @@ void main(){
     paintInspectPrice();
     paintCardTabs(owned);
     const sleeve=owned?sleeveFor(key).id:"bare";
-    const fit=sleeveFitFor(key);
+    const fit=sleeveFitFor(key),loader=loaderFor(key,fit);
     const newCard=stage.firstElementChild?.dataset.print!==finish.id || stage.dataset.uvId!==view.item.id;
     if (newCard) {
       stage.dataset.uvId=view.item.id;
@@ -5028,9 +6000,10 @@ void main(){
       applyPrints(stage);
     }
     // Changing plastic leaves the same card, canvas and visible side in place.
-    if(newCard || stage.dataset.sleeve!==sleeve || stage.dataset.fit!==fit){
+    if(newCard || stage.dataset.sleeve!==sleeve || stage.dataset.fit!==fit || stage.dataset.loader!==loader){
       stage.dataset.sleeve=sleeve;
       stage.dataset.fit=fit;
+      stage.dataset.loader=loader;
       for(const sheet of stage.querySelectorAll(".uv-jacket"))sheet.remove();
       if(owned)wearSleeve(stage,key);
     }
@@ -5116,7 +6089,7 @@ void main(){
   function makeSurface() {
     const canvas = document.createElement("canvas");
     canvas.setAttribute("aria-hidden","true");
-    const gl = canvas.getContext("webgl2",{alpha:true,antialias:true,premultipliedAlpha:false});
+    const gl = cardGraphics(canvas,{alpha:true,antialias:true,premultipliedAlpha:false});
     let pipeline, host, frame=0, job=0, last=0, targetX=0, targetY=0, x=0, y=0, foil=false;
     let image, ready=false, failed=false;
     const motion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -5298,7 +6271,7 @@ void main(){
     if (shop || sleeveDrag || exchange || opening || activeGame()!=="poe2")return;
     hideHint();surface?.clear();press?.release();
     refresh();
-    shop={swapping:false,selling:!!key,quantities:restore?.quantities || new Map(),cart:new Map(),rows:[],confirm:null,direct:!!key || !!repeatPack || !!restore?.direct};
+    shop={swapping:false,mode:key?"sellmode":restore?.mode || "buymode",quantities:restore?.quantities || new Map(),cart:new Map(),rows:[],confirm:null,direct:!!key || !!repeatPack || !!restore?.direct};
     find("salequery").value="";
     find("salegroup").value=key?"all":"stash";
     find("shopnote").textContent="";
@@ -5315,11 +6288,7 @@ void main(){
     if(shop || sleeveDrag || exchange || opening || activeGame()!=="poe2")return;
     hideHint();surface?.clear();press?.release();
     refresh();
-    shop={swapping:true,search:"",restore};
-    if(restore){
-      shop.from=units.find(u=>u!=="divine" && snapshot.funds[u]>0) || "exalted";
-      shop.to="divine";
-    }
+    shop={swapping:true,restore};
     find("shopreturn").hidden=!restore;
     paintExchange();
     find("walletpanel").showModal();
@@ -5329,9 +6298,10 @@ void main(){
     clearProduct();
     const panel=find(shop.swapping?"walletpanel":"shop");
     shop.saleObserver?.disconnect();
+    shop.spinning?.cancel();
     shop=null;
     panel.close();
-    for(const name of ["salelist","stock","reviewshop","swap"])find(name).replaceChildren();
+    for(const name of ["salelist","stock","reviewshop","swap","wanted"])find(name).replaceChildren();
     if(view && !view.back)light(find("stage"),false);
     press?.wake();
   }
@@ -5352,12 +6322,13 @@ void main(){
       find("stock").querySelector('[data-inspect-pack="'+id+'"]')?.focus();
       return;
     }
+    if(shop.wheel)return toggleWheel(false);
     if(!shop.confirm || shop.direct)return closeShop();
-    const {id,fromPreview,payment}=shop.confirm;
+    const {id,fromPreview,payment,quote}=shop.confirm;
     shop.confirm=null;
     refresh(true);
     if(fromPreview)return inspectProduct(fromPreview,payment?.quantity);
-    const target=id ? find("stock").querySelector('[data-buy="'+id+'"]') : find("checksale");
+    const target=quote?.bounty?find("bountymode"):id ? find("stock").querySelector('[data-buy="'+id+'"]') : find("checksale");
     target?.focus({preventScroll:true});
   }
   function shopNote(text="") {
@@ -5365,255 +6336,164 @@ void main(){
     find(shop?.swapping?"walletnote":"shopnote").textContent=debt ?
       "Reversed sale · Cover "+amountText(debt,-snapshot.funds[debt]/SCALE,"needed")+" before buying packs." : text;
   }
-  function currencyOptions(selected){
-    return units.map(u=>`<option value="${u}" ${selected===u?"selected":""}>${currency(u).name}</option>`).join("");
-  }
-  function bulkExchange(grid,balances,rates){
-    const bulk=shop.bulk,target=find("bulkto"),total=find("bulktotal");
-    const action=find("bulkapply"),cancel=find("bulkcancel"),select=find("bulkselect");
-    const defaults=()=>new Set(balances.map(b=>b.dataset.balance).filter(u=>u!=="divine" && !mirrorSeries.has(u)));
-    let lines=[],review=false;
-    function update(){
-      const to=bulk.to;
-      lines=[];
-      let credit=0;
-      for(const entry of balances){
-        const from=entry.dataset.balance;
-        const quote=quoteAll(from,to,snapshot,rates);
-        if(!quote)bulk.selected.delete(from);
-        const chosen=bulk.selected.has(from);
-        if(chosen){
-          lines.push(quote);
-          credit+=quote.credit;
-        }
-        entry.disabled=review || !quote;
-        entry.setAttribute("aria-pressed",String(chosen));
-        entry.title=from===to?"Receiving currency":!quote?"No balance or current rate":
-          (chosen?"Remove ":"Include ")+currency(from).name;
-      }
-      const fits=Number.isSafeInteger(snapshot.funds[to]+credit);
-      find("bulkcount").textContent=review?"Review "+lines.length+(lines.length===1?" balance":" balances"):lines.length+" selected";
-      select.textContent=lines.length?"Clear":"Select balances";
-      select.hidden=review;
-      target.disabled=review;
-      const premium=lines.filter(line=>mirrorSeries.has(line.from));
-      const note=find("bulkinfo");
-      note.textContent=premium.length ? "Includes "+premium.map(line=>amountText(line.from,line.debit/SCALE,"balance")).join(" and ")+"."
-        : "Full balances only. Select Mirrors and Locks individually.";
-      note.classList.toggle("uv-premium",!!premium.length);
-      find("bulklines").innerHTML=lines.map(line=>
-        `<div ${mirrorSeries.has(line.from)?'class="uv-premium"':""}>
-          ${money(line.from,line.debit/SCALE,"balance")}<span>→</span>${money(to,line.credit/SCALE,"balance")}
-        </div>`).join("") || "<p>Select balances to exchange.</p>";
-      total.innerHTML=fits?"You receive "+money(to,credit/SCALE,"balance"):"Balance outside the exchange range.";
-      action.disabled=!lines.length || !fits;
-      action.textContent=review?"Confirm exchange":"Review exchange";
-      cancel.hidden=!review;
-    }
-    target.onchange=()=>{
-      bulk.to=target.value;
-      update();
-    };
-    select.onclick=()=>{
-      if(lines.length)bulk.selected.clear();
-      else bulk.selected=defaults();
-      update();
-    };
-    grid.onclick=event=>{
-      const entry=event.target.closest("[data-balance]");
-      if(!entry || entry.disabled || review)return;
-      const u=entry.dataset.balance;
-      if(bulk.selected.has(u))bulk.selected.delete(u);
-      else bulk.selected.add(u);
-      update();
-    };
-    cancel.onclick=()=>{review=false;update();action.focus();};
-    action.onclick=()=>{
-      if(action.disabled)return;
-      if(!review){
-        review=true;update();cancel.focus();
-        return;
-      }
-      let ok;
-      try {ok=commitExchange(lines);}
-      catch {shopNote("Couldn’t save. Your wallet is unchanged.");return;}
-      const received=lines.reduce((sum,q)=>sum+q.credit,0);
-      if(ok)shop.bulk=null;
-      refresh(true);
-      shopNote(ok?"Converted "+lines.length+(lines.length===1?" balance":" balances")+" to "+
-        amountText(bulk.to,received/SCALE,"balance")+".":"Balance or rates changed. Review the updated amounts.");
-    };
-    bulk.selected??=defaults();
-    shopNote();
-    update();
-  }
+  // One selection feeds the same checked exchange receipts for one or many balances.
   function paintExchange(){
-    const host=find("swap"),rates=currencyRates();
-    if(!shop.from){
-      // Prefer a usable whole bundle when the wallet opens from the binder.
-      const funded=units.filter(u=>snapshot.funds[u]>=SCALE && rates[u]);
-      const pairs=funded.flatMap(a=>units.map(b=>[a,b]));
-      const available=pairs.find(([a,b])=>maxBundles(exchangeBundle(a,b,rates),a,b,snapshot)>0);
-      shop.from=available?.[0] || funded[0] || units.find(u=>snapshot.funds[u]>0 && rates[u]) || "exalted";
-      shop.to=available?.[1] || (shop.from==="exalted"?"chaos":"exalted");
-    }
-    shop.input??="1";
-    // Keep the normal selector stable. Bulk exchange only lists held balances.
-    const order=units.filter(u=>!shop.bulk || snapshot.funds[u]>0).sort((a,b)=>Number(!!snapshot.funds[b])-Number(!!snapshot.funds[a]));
-    const scroll=host.querySelector(".uv-currency-grid")?.scrollTop || 0;
+    const host=find("swap"),rates=currencyRates(),stock=snapshot,funds=stock.funds;
+    const model=shop.wallet??={to:shop.restore?.receive || "divine",selected:new Set(),search:"",showEmpty:false,count:0};
+    const picked=model.selected,rare=u=>mirrorSeries.has(u);
+    const coin=u=>artwork(currency(u),true);
+    const name=u=>esc(currency(u).name),short=u=>esc(currency(u).short);
+    const full=n=>n===0?"0":(n/SCALE).toLocaleString("en-US",{maximumFractionDigits:8});
+    const amount=n=>Math.abs(n)<SCALE/100?full(n):numberText(n/SCALE,"balance");
+    const options=receiveUnits.map(u=>`<option value="${u}">${name(u)}</option>`).join("");
+    const check=on=>`<span class="wx-check${on?" on":""}" aria-hidden="true">${on?"✓":""}</span>`;
+    const lock='<svg aria-hidden="true" viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="9" width="12" height="9" rx="1"/><path d="M6 9V6a4 4 0 018 0v3m-4 3v3"/></svg>';
+    const order=[...units].sort((a,b)=>Number(!!funds[b])-Number(!!funds[a]) || +rare(a)-rare(b) || (a==="divine")-(b==="divine"));
+    const $=sel=>host.querySelector(sel);
+    const oldScroll=$(".wx-list")?.scrollTop||0;
     find("wallettotal").innerHTML=find("wallet").innerHTML;
-    host.innerHTML=`<section class="uv-holdings">
-      <div class="uv-wallet-tools"><h4>Balances</h4>
-        <input type="search" data-v-walletsearch placeholder="Find a currency…" aria-label="Find a currency" autocomplete="off">
-      </div>
-      <div class="uv-currency-grid" ${shop.bulk?"data-bulk":""}>${order.map(u=>`<button type="button" data-balance="${u}" title="Exchange from ${esc(currency(u).name)}">
-        ${artwork(currency(u),true)}
-        <strong>${esc(currency(u).name)}</strong>
-        <b>${esc(numberText(snapshot.funds[u]/SCALE,"balance"))}</b>
-        <small>${esc(exchangeRateText(u,rates))}</small>
-      </button>`).join("")}<p data-v-walletblank hidden>No matching currencies.</p></div>
-      </section>
-      <section class="uv-wallet-exchange">
-      <div class="uv-wallet-tools">
-        <h4>${shop.bulk?"Bulk exchange":"Exchange"}</h4>
-        <button class="uv-button" type="button" data-v-bulktoggle>${shop.bulk?"Single exchange":"Bulk exchange"}</button>
-      </div>
-      ${shop.bulk?`<div class="uv-bulk">
-        <label>Convert to<select data-v-bulkto>${currencyOptions(shop.bulk.to)}</select></label>
-        <div class="uv-wallet-tools"><strong data-v-bulkcount></strong><button type="button" class="uv-tool" data-v-bulkselect></button></div>
-        <div data-v-bulklines></div>
-        <small data-v-bulkinfo></small>
-        <output data-v-bulktotal aria-live="polite"></output>
-        <div class="uv-confirm-buttons">
-          <button type="button" class="uv-button" data-v-bulkcancel hidden>Cancel</button>
-          <button type="button" class="uv-button uv-open" data-v-bulkapply>Review exchange</button>
-        </div>
-      </div>`:`<form class="uv-convert">
-        <label>From<select data-v-from>${currencyOptions(shop.from)}</select></label>
-        <label>Bundles<span><input data-v-amount type="text" inputmode="numeric" maxlength="8" autocomplete="off"><button class="uv-tool" type="button" data-v-max>Max</button></span></label>
-        <label>To<select data-v-to>${currencyOptions(shop.to)}</select></label>
-        <button class="uv-button uv-open" data-v-reviewswap type="submit">Review exchange</button>
-        <output data-v-preview aria-live="polite"></output>
-        <small data-v-lotinfo></small>
-        <div class="uv-all-funds">
-          <span data-v-fullbalance></span>
-          <button type="button" class="uv-button" data-v-convertall>Convert all</button>
-        </div>
-      </form>
-      <div class="uv-fx-details" data-v-fxdetails></div>`}
-      <p>${rates.divine?esc(market?.league||leagueId())+" · poe.ninja · "+new Date(prices.fetchedAt).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}).replace(" ","&nbsp;"):window.sseStartup?.standalone?"Waiting for current league prices.":"Refresh Economy for current league prices."}
-      </p></section>`;
-    const search=find("walletsearch"),grid=host.querySelector(".uv-currency-grid");
-    const balances=[...grid.querySelectorAll("[data-balance]")];
-    search.value=shop.search;
-    function filterWallet(){
-      shop.search=search.value;
-      const query=marketKey(shop.search);
-      for(const button of balances){
-        const coin=currency(button.dataset.balance);
-        button.hidden=!marketKey(coin.name+" "+coin.short).includes(query);
+    shopNote(rates.divine?(market?.league||leagueId())+" · poe.ninja · "+new Date(prices.fetchedAt).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}):
+      window.sseStartup?.standalone?"Waiting for current league prices.":"Refresh Economy for current league prices.");
+    host.innerHTML=`<section class="wx-left">
+      <div class="wx-title"><h4>Balances</h4><label class="wx-find">
+        <svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.9" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="6.8"/><path d="m15 15 6 6"/></svg>
+        <input type="search" aria-label="Find a currency" placeholder="Find a currency…" autocomplete="off"></label></div>
+      <div class="wx-list-head"><button class="wx-select" type="button"></button><span>Owned</span><span class="wx-in"></span></div>
+      <div class="wx-list" aria-label="Currency balances"></div>
+      <div class="wx-list-foot"><label><input type="checkbox" class="wx-empty"> Show empty balances</label>
+        <button type="button" data-clear>Clear selection</button></div></section>
+      <section class="wx-right"><div class="wx-title"><h4>Exchange</h4><span class="wx-count"></span>
+        <button class="uv-tool wx-select-all" type="button"></button></div>
+        <div class="wx-body"></div></section>`;
+    const list=$(".wx-list"),input=$(".wx-find input"),all=$(".wx-select"),empty=$(".wx-empty"),side=$(".wx-body");
+    const selectAll=$(".wx-select-all");
+    input.value=model.search;
+    empty.checked=model.showEmpty;
+    let pending;
+    function draw(focus){
+      const to=model.to,query=marketKey(model.search);
+      const visible=order.filter(u=>(model.showEmpty || funds[u] || query) && marketKey(currency(u).name+" "+currency(u).short).includes(query));
+      const quotes=new Map(units.map(u=>[u,quoteAll(u,to,stock,rates)]));
+      for(const u of picked)if(!quotes.get(u))picked.delete(u);
+      const eligible=visible.filter(u=>u!=="divine" && !rare(u) && quotes.get(u));
+      const checked=eligible.length>0 && eligible.every(u=>picked.has(u));
+      const rows=Array.from(picked,u=>quotes.get(u));
+      const from=rows.length===1?rows[0].from:null;
+      const pair=from && exchangeBundle(from,to,rates);
+      const max=pair && maxBundles(pair,from,to,stock);
+      const canAdjust=max>0 && pair.spend*SCALE<funds[from];
+      if(!canAdjust || model.count>max)model.count=0;
+      if(model.count)rows[0]=exchangeQuote(from,to,model.count*pair.spend*SCALE,stock);
+      if(model.count && !rows[0]){
+        model.count=0;refresh(true);shopNote("Rates changed. Review the new total.");return;
       }
-      find("walletblank").hidden=balances.some(button=>!button.hidden);
-    }
-    search.oninput=()=>{grid.scrollTop=0;filterWallet();};
-    filterWallet();
-    if(scroll)grid.scrollTop=scroll;
-    find("bulktoggle").onclick=()=>{
-      shop.bulk=shop.bulk?null:{to:"divine"};
-      shop.search="";
-      paintExchange();
-      find(shop.bulk?"bulkto":"from").focus({preventScroll:true});
-    };
-    if(shop.bulk)return bulkExchange(grid,balances,rates);
-    grid.onclick=event=>{
-      const button=event.target.closest("[data-balance]");
-      if(!button)return;
-      const from=find("from");
-      from.value=button.dataset.balance;
-      from.dispatchEvent(new Event("change"));
-    };
-    const input=find("amount");
-    input.value=shop.input;
-    const preview=find("preview"),button=find("reviewswap"),details=find("fxdetails");
-    const all=find("convertall");
-    let quote,full;
-    function update(){
-      details.replaceChildren();
-      shop.from=find("from").value;
-      shop.to=find("to").value;
-      shop.input=input.value;
-      const {from,to}=shop,count=bundleCount(input.value);
-      for(const entry of balances)entry.setAttribute("aria-pressed",String(entry.dataset.balance===from));
-      const pair=exchangeBundle(from,to,rates),limit=maxBundles(pair,from,to,snapshot);
-      quote=pair && count<=limit ? exchangeQuote(from,to,count*pair.spend*SCALE,snapshot) : null;
-      full=quoteAll(from,to,snapshot);
-      all.disabled=!full;
-      find("fullbalance").innerHTML=full ? "Full balance &nbsp; "+money(from,full.debit/SCALE,"balance")+" → "+money(to,full.credit/SCALE,"balance") :
-        !snapshot.funds[from] ? "No "+currency(from).short+" to convert." : !pair ? "No rate available." : "Balance outside the exchange range.";
-      button.disabled=!quote;
-      find("max").disabled=!limit;
-      for(const u of [from,to])if(!orbIcons.has(u))currencyArt(currency(u));
-      find("from").dataset.orb=from;
-      find("to").dataset.orb=to;
-      const total=count || 1;
-      const render=(a,b)=>money(from,a)+" → "+money(to,b);
-      preview.innerHTML=!pair ? (from===to?"Choose two different currencies.":"A current rate is missing for this pair.") :
-        !count ? "Enter a whole number of bundles." : !limit ? "No exact bundle fits your balance." :
-        count>limit ? "Choose up to "+numberText(limit)+(limit===1?" bundle.":" bundles.") :
-        render(total*pair.spend,total*pair.receive);
-      find("lotinfo").textContent=!pair ? "" : !limit ? (full ? "Use Convert all to include fractional orbs." : "") :
-        "Each bundle costs "+amountText(from,pair.spend)+" and gives "+amountText(to,pair.receive)+" · Max "+numberText(limit);
-    }
-    input.oninput=update;
-    find("from").onchange=find("to").onchange=event=>{
-      const a=find("from"),b=find("to");
-      if(a.value===b.value){
-        if(event.target===a)b.value=shop.from;
-        else a.value=shop.to;
-      }
-      input.value="1";
-      update();
-    };
-    find("max").onclick=()=>{
-      const {from,to}=shop;
-      input.value=String(maxBundles(exchangeBundle(from,to,rates),from,to,snapshot));
-      update();
-    };
-    host.querySelector("form").onsubmit=event=>{
-      event.preventDefault();
-      if(quote && !button.disabled)review(quote);
-    };
-    all.onclick=()=>{if(full && !all.disabled)review(full);};
-    function review(pending){
-      all.disabled=button.disabled=true;
-      details.innerHTML=`<p>${pending.all?"Convert all":"Exchange"} ${money(pending.from,pending.debit/SCALE,"balance")} for ${money(pending.to,pending.credit/SCALE,"balance")}?</p>
-        <button class="uv-button" type="button" data-v-cancelconvert>Cancel</button>
-        <button class="uv-button uv-open" type="button" data-v-convert>Confirm exchange</button>`;
-      find("cancelconvert").onclick=()=>{
-        update();(pending.all?all:button).focus({preventScroll:true});
+      const total=rows.reduce((n,line)=>n+line.credit,0),after=funds[to]+total;
+      const review=!!pending,high=rows.filter(line=>rare(line.from));
+      const overflow=!Number.isSafeInteger(total) || !Number.isSafeInteger(after);
+      const selectLabel=checked?"Deselect all":"Select all";
+      all.innerHTML=check(checked)+selectLabel;
+      selectAll.textContent=selectLabel;
+      selectAll.hidden=review;
+      all.disabled=selectAll.disabled=review || !eligible.length;
+      all.title=selectAll.title=selectLabel+" visible balances except Divines, Mirrors and Locks";
+      all.onclick=selectAll.onclick=()=>{
+        for(const u of eligible)checked?picked.delete(u):picked.add(u);
+        model.count=0;draw();
       };
-      find("convert").onclick=()=>{
+      input.disabled=empty.disabled=review;
+      $("[data-clear]").disabled=review || !rows.length;
+      $(".wx-in").textContent="Value in "+currency(to).short;
+      const scroll=list.scrollTop;
+      list.innerHTML=visible.map(u=>{
+        const chosen=picked.has(u),line=u===from?rows[0]:quotes.get(u),receiving=u===to;
+        const label=receiving?"Receiving currency":(rare(u)?"Select individually · ":"")+exchangeRateText(u,rates);
+        return `<button class="wx-row" data-unit="${u}" type="button" aria-pressed="${chosen}" ${review||!line?"disabled":""} title="${esc(label)}">
+          ${receiving?'<span class="wx-check" aria-hidden="true">←</span>':check(chosen)}${coin(u)}
+          <span class="wx-name">${name(u)}${rare(u)?lock:""}</span><b title="${full(funds[u])}">${amount(funds[u])}</b>
+          <span class="wx-value">${receiving?"Receiving":line?amount(line.credit):funds[u]?"No rate":"—"}</span></button>`;
+      }).join("")+(!visible.length?`<p class="wx-none">${query?"No matching currencies.":"Sell cards to add currency to your wallet."}</p>`:"");
+      list.scrollTop=scroll;
+      $(".wx-count").textContent=rows.length+" selected";
+      $(".wx-right h4").textContent=review?"Review exchange":"Exchange";
+      const items=rows.map(line=>`<div class="wx-line">${coin(line.from)}<span>${name(line.from)}</span>
+        <b title="${full(line.debit)}">${review?full(line.debit):amount(line.debit)}</b></div>`).join("");
+      const adjust=canAdjust && !review?`<div class="wx-adjust">
+        <span>${pair.spend} ${short(from)} ×</span>
+        <button data-less ${model.count===1?"disabled":""} aria-label="Decrease amount">−</button>
+        <input type="text" data-count inputmode="numeric" aria-label="Exact bundles" title="Bundles of ${pair.spend} ${short(from)}" value="${model.count||""}" placeholder="Max" maxlength="8">
+        <button data-more ${!model.count?"disabled":""} aria-label="Increase amount">+</button>
+        <button data-max ${!model.count?"disabled":""}>Max</button></div>`:"";
+      const caution=overflow?"Total exceeds the wallet limit.":high.length?"Includes "+high.map(line=>name(line.from)).join(" and ")+".":"";
+      side.innerHTML=`<div class="wx-pay"><h5>You give</h5><div class="wx-items">${items||'<p class="wx-none">Select balances on the left.</p>'}</div>${adjust}</div>
+        <div class="wx-arrow" aria-hidden="true"><svg width="25" height="25" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.65" fill="none"><path d="M12 2v17m-6-6 6 6 6-6"/></svg></div>
+        <div class="wx-result"><h5>You receive</h5><label title="${full(total)} ${short(to)}" class="wx-target ${review?"fixed":""}">${coin(to)}
+          <span><strong aria-live="polite">${review?full(total):amount(total)} ${short(to)}</strong><span>${name(to)}</span></span>
+          ${review?"":'<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="m4 7 6 6 6-6"/></svg><select aria-label="Receive currency">'+options+'</select>'}</label>
+          <div class="wx-after"><span>New balance</span><b title="${full(after)}">${amount(after)} ${short(to)}</b></div>
+        </div>
+        <div class="wx-action"><div class="wx-warning" role="status">${caution}</div>
+          <div>${review?'<button class="uv-button" data-edit>Edit</button>':""}
+          <button type="button" class="uv-button uv-open wx-submit" ${!rows.length||overflow?"disabled":""}>${review?"Confirm exchange":"Review exchange"}</button></div>
+        </div>`;
+      if(!review){
+        const sel=$("select");
+        sel.value=to;
+        sel.onchange=()=>{model.to=sel.value;model.count=0;draw("select");};
+        if(canAdjust){
+          const count=$("[data-count]");
+          count.oninput=()=>{
+            const n=bundleCount(count.value);
+            const bad=count.value!=="" && (!n || n>max);
+            if(bad){
+              $(".wx-submit").disabled=true;
+              $(".wx-warning").textContent="Enter 1 to "+max+" bundles.";
+              return;
+            }
+            const caret=count.selectionStart;
+            model.count=n;
+            draw("[data-count]");
+            $("[data-count]")?.setSelectionRange(caret,caret);
+          };
+          count.onkeydown=e=>{if(e.key==="Enter")count.blur();};
+          $("[data-less]").onclick=()=>{model.count=model.count?model.count-1:max-Number(max*pair.spend*SCALE===funds[from]);draw("[data-less]");};
+          $("[data-more]").onclick=()=>{model.count++;if(model.count>max || model.count*pair.spend*SCALE>=funds[from])model.count=0;draw("[data-more]");};
+          $("[data-max]").onclick=()=>{model.count=0;draw();};
+        }
+      }else $("[data-edit]").onclick=()=>{pending=null;draw(".wx-submit");};
+      $(".wx-submit").onclick=()=>{
+        if(!rows.length || overflow)return;
+        if(!pending){pending=rows;draw("[data-edit]");return;}
         let ok;
-        try {ok=commitExchange(pending);}
-        catch {shopNote("Couldn’t save. Your wallet is unchanged.");return;}
+        try{ok=commitExchange(pending);}
+        catch{shopNote("Couldn’t save. Your wallet is unchanged.");return;}
+        pending=null;
+        if(ok){picked.clear();model.count=0;}
         refresh(true);
-        shopNote(ok?"Exchanged "+amountText(pending.from,pending.debit/SCALE,"balance")+" for "+amountText(pending.to,pending.credit/SCALE,"balance")+".":
-          "Balance or rates changed. Please check the new quote.");
+        shopNote(ok?"Received "+full(total)+" "+currency(to).short+".":"Balance or rates changed. Review the new total.");
       };
-      find("cancelconvert").focus({preventScroll:true});
-      details.scrollIntoView({block:"nearest"});
+      if(focus)$(focus)?.focus({preventScroll:true});
     }
-    shopNote();
-    update();
+    input.oninput=()=>{model.search=input.value;list.scrollTop=0;draw();};
+    empty.onchange=()=>{model.showEmpty=empty.checked;draw();};
+    list.onclick=e=>{
+      const row=e.target.closest("[data-unit]");
+      if(!row || row.disabled)return;
+      const u=row.dataset.unit;
+      picked.has(u)?picked.delete(u):picked.add(u);
+      model.count=0;draw('[data-unit="'+u+'"]');
+    };
+    $("[data-clear]").onclick=()=>{picked.clear();model.count=0;draw();};
+    draw();
+    list.scrollTop=oldScroll;
   }
   const boxLabel=count=>'<b>'+count+(count===1?" pack":" packs")+'</b>'+setImprint;
   function displayBox(remaining,stage="wrapped",contents=boxContents) {
     if(stage!=="open")return `<span aria-hidden="true" class="uv-carton-mini" data-carton="${stage}">
       <span class="uv-wrap-turn">${cartonArt(remaining,true)}</span></span>`;
-    const visible=Math.min(booster.size,remaining);
+    const visible=contents===boxContents?remaining:contents.length;
     const stacks=[0,1].map(i=>{
       const count=Math.ceil((visible-i)/2);
-      const packets=Array.from({length:count},(_,j)=>'<i data-wrap="'+contents[i+j*2]+'" style="--row:'+j+'"></i>').join("");
+      const packets=Array.from({length:count},(_,j)=>contents[i+j*2]?'<i data-wrap="'+contents[i+j*2]+'" style="--row:'+j+'"></i>':"").join("");
       return '<span class="uv-carton-stack">'+packets+'</span>';
     });
     return `<span class="uv-carton" aria-hidden="true">
@@ -5630,7 +6510,21 @@ void main(){
       </button>` :
       '<div class="uv-product-art" aria-hidden="true">'+art+'</div>';
   }
-  const boxSavings=boxContents.reduce((sum,id)=>sum+packs.find(p=>p.id===id).divines,0)-booster.divines;
+  // Compare the contents at the same exchange rate used in the wallet.
+  function boxSavings(rates=currencyRates(),stock=snapshot){
+    if(!rates.divine)return;
+    // Buying the same mix loose would apply today's deal to at most one pack.
+    let total=0;
+    for(const p of packs){
+      const count=boxContents.filter(id=>id===p.id).length;
+      if(count)total+=orderAmount(p,stock,count)*rates[p.unit];
+    }
+    return Math.max(0,Math.floor((total-booster.price*rates.divine)*100/rates.divine)/100);
+  }
+  function boxOffer(){
+    const saving=boxSavings();
+    return saving?" · Save ≈"+amountText("divine",saving):"";
+  }
   function printProducts(container){
     for(const node of container.querySelectorAll(".uv-product-art")){
       const product=packs.find(p=>p.id===node.closest("[data-pack]")?.dataset.pack);
@@ -5644,15 +6538,18 @@ void main(){
     find("product").hidden=true;
     find("product").replaceChildren();
   }
+  // Keep a real shop image over the face of each exposed packet. The
+  // wrapper underneath stays visible while the next image is decoded.
+  const boxPrint='<span class="uv-box-print"></span><span class="uv-packet-light"></span>';
   // An upright pair of packs per row. Only the inspect and opening views
   // need the individual wrappers inside the carton.
-  function prepareBoxPrints(contents){
-    for(const p of packs)if(p.orb && contents.includes(p.id))preparePlate(p);
-  }
   function cartonArt(size,compact=false,contents=boxContents){
-    const pack=i=>'<span class="uv-box-pack" data-wrap="'+contents[i]+'"><i></i><b></b><em></em></span>';
-    const rows=compact?"":Array.from({length:Math.ceil(size/2)},(_,i)=>
-      `<span class="uv-box-row" style="--row:${i}">${pack(i*2)}${i*2+1<size?pack(i*2+1):""}</span>`).join("");
+    const limit=contents===boxContents?size:contents.length;
+    // Light just the two exposed wrappers, including uneven columns.
+    const front=compact?[]:[0,1].map(side=>contents.findLastIndex((id,i)=>id && i<limit && i%2===side));
+    const pack=i=>i<limit && contents[i]?`<span class="uv-box-pack" data-box-slot="${i}"${i%2?" data-right":""} data-wrap="${contents[i]}"><i>${front.includes(i)?boxPrint:""}</i><b></b><em></em></span>`:"";
+    const rows=compact?"":Array.from({length:Math.ceil(limit/2)},(_,i)=>
+      `<span class="uv-box-row" style="--row:${i}">${pack(i*2)}${pack(i*2+1)}</span>`).join("");
     return `<span class="uv-wrap-side uv-wrap-reverse uv-box-back"></span>
       <span class="uv-box-lining"></span><span class="uv-box-slot"></span>
       <span class="uv-box-base"></span>${rows}
@@ -5703,38 +6600,103 @@ void main(){
   function quantityControl(product,quantity){
     if(product===booster)return '<div class="uv-unit-price"><span>'+packPrice(product)+'</span><b class="uv-weekly" title="Resets Monday at midnight, local time">1 per week</b></div>';
     return `<div class="uv-unit-price">
-      <span>${packPrice(product)} each</span>
+      <span data-unit-cost>${packPrice(product)} each</span>
       ${quantityPicker(product.name,quantity)}
     </div>`;
   }
+  function packCaption(p){
+    if(p===booster)return p.size+" packs"+boxOffer();
+    if(p===mirrorPack)return "1 currency + 4 foils";
+    if(p===currencyPack)return "11 draws · 2 boosted";
+    if(p.foilSlot)return "Best of 3 · 2 foils";
+    return (p.bestSlots?p.bestSlots.length+" boosted":(p.items+1)+" cards")+" · "+chanceText((p.holo+p.special)/100)+" foil";
+  }
+  function packDescription(p){
+    if(p===jesterPack)return "The Double Resin (67 Series 1/1, cannot be sold) and one random Holofoil. Tilt the pack to move the skeleton.";
+    if(p===booster)return boxMix+'<span data-box-offer></span>. Resets Monday at midnight.';
+    if(p===mirrorPack)return "1 currency + 4 Holofoil or better. Each item starts at 5 Div before foil bonuses.";
+    if(p===currencyPack)return "11 currency cards. The last 2 draws each keep the higher-value currency from two rolls.";
+    if(p.foilSlot)return "1 currency + 10 items. Each item takes the best of three rolls. The last two are guaranteed foils. Only the last can be Special.";
+    if(p.bestSlots)return "1 currency + 10 items. The first 7 items each get the better of two rolls. The last item has a "+chanceText((p.holo+p.special)/100)+" foil chance.";
+    return packCaption(p)+". Turn the pack over for odds.";
+  }
   function bindOrder(host,product,render){
+    const unit=host.querySelector("[data-unit-cost]"),caption=host.querySelector("[data-pack-caption]");
+    const savings=host.querySelector("[data-box-offer]");
     return bindQuantity(host,MAX_ORDER,n=>{
       if(n)shop.quantities.set(product.id,n);
+      if(product.dailyPrice){
+        const first=!snapshot.standardBought,regular=amountText(product.unit,product.price);
+        if(caption){
+          const deal=n>1?product.dailyPrice+" + "+(n-1)+" × "+regular:"First today · "+amountText(product.unit,product.dailyPrice);
+          caption.textContent=first?deal:packCaption(product);
+        }
+        unit.innerHTML=first?"First today "+packPrice(product)+" · Then "+regular+" each":
+          packPrice(product)+" each · "+amountText(product.unit,product.dailyPrice)+" deal resets at midnight";
+      }
+      if(savings)savings.textContent=boxOffer();
       const bill=n?paymentFor(product,snapshot,n):null;
       const note=!n?"Enter 1–"+MAX_ORDER+" whole packs.":
         packUnavailable(product,snapshot) || (!bill?"Balance unavailable.":!bill.needed?"":
-        amountText("divine",bill.needed/SCALE,"needed")+" more needed.");
+        amountText(bill.unit,bill.needed/SCALE,"needed")+" more needed.");
       render(bill,note);
     });
   }
+  function shopWallet(receive){
+    const restore={mode:shop.mode,quantities:shop.quantities,direct:shop.direct,review:shop.confirm?.id,
+      product:shop.confirm?.fromPreview || shopProducts(snapshot).find(p=>p.id===shop.product?.id)};
+    restore.receive=receive || offers.find(p=>p.id===(restore.review || restore.product?.id))?.unit;
+    closeShop();
+    openWallet(restore);
+  }
+  function orderHint(el,bill,note){
+    el.hidden=!note;
+    el.textContent=note;
+    if(bill?.unit!=="exalted" || !bill.needed)return;
+    const link=document.createElement("button");
+    link.type="button";
+    link.className="uv-get-exalts";
+    link.textContent="Need "+amountText(bill.unit,bill.needed/SCALE,"needed")+" · Exchange";
+    link.onclick=()=>shopWallet(bill.unit);
+    el.replaceChildren(link);
+  }
   function takeJesterPack(){
-    if(!shop || shop.selling || shop.swapping || shop.confirm)return;
+    if(!shop || shop.mode!=="buymode" || shop.confirm)return;
     try {
       if(!claimJesterPack())return;
     } catch {
       shopNote("Couldn’t save the 67 Pack. Try again.");
       return;
     }
-    closeShop();
-    paintPackCount();
+    clearProduct();
+    finishPackOrder(jesterPack,1);
+  }
+  // The receipt is already in the collection. Only an explicit Open action
+  // may leave the shop or the previous pack's results for an opening.
+  function finishPackOrder(product,quantity){
+    const repeat=shop.direct;
+    if(repeat)closeShop();
+    else{
+      shop.confirm=null;
+      shop.quantities.delete(product.id);
+    }
     refresh(true);
-    unseal(jesterPack.id);
+    paintPackCount();
+    const label=quantity===1?product.name:quantity+" "+product.name+"s";
+    const message=label+" added to your pack & box stash.";
+    if(repeat){
+      showToast(message);
+      find("more")?.focus({preventScroll:true});
+    }else{
+      shopNote(message);
+      find("stock").querySelector('[data-inspect-pack="'+product.id+'"]')?.focus({preventScroll:true});
+      if(product===jesterPack)find("buymode").focus({preventScroll:true});
+    }
   }
   function inspectProduct(p,quantity=shop?.quantities.get(p?.id)||1){
-    if(!shop || shop.confirm || shop.selling || shop.swapping || !p)return;
+    if(!shop || shop.confirm || shop.mode!=="buymode" || !p)return;
     clearProduct();
     const host=find("product"),box=p===booster;
-    if(box)prepareBoxPrints(boxContents);
     const products=shopProducts(snapshot),index=products.indexOf(p);
     if(index<0)return paintShop();
     shop.product={id:p.id};
@@ -5751,7 +6713,7 @@ void main(){
         <button type="button" class="uv-back" data-v-productback>Back to packs</button>
         <h4>${p.name}</h4>
         ${p===jesterPack?'<strong>Free · One per collection</strong>':quantityControl(p,quantity)}
-        <p>${p===jesterPack?"The Double Resin (67 Series 1/1, cannot be sold) and one random Holofoil. Tilt the pack to move the skeleton.":box?boxMix+". Save "+boxSavings+" Div. Resets Monday at midnight.":p===mirrorPack?"1 currency + 4 Holofoil or better. Each item starts at 5 Div before foil bonuses.":p===currencyPack?"11 currency draws from "+units.length+" currencies. Higher values are rarer.":"Turn the pack over for contents and odds."}</p>
+        <p>${packDescription(p)}</p>
         ${box?'<button type="button" class="uv-button" data-v-lookinside>Inspect inside</button>':""}
         <button type="button" class="uv-button uv-open" data-v-productbuy></button>
         <small data-v-orderhint role="status"></small>
@@ -5767,18 +6729,8 @@ void main(){
     shop.product.film=film;
     turnWrapper(wrap,film);
     if(box){
-      const look=find("lookinside");
       poseCarton(wrap,0);
-      look.onclick=()=>{
-        const open=wrap.dataset.carton==="open";
-        look.disabled=true;
-        const finish=()=>{
-          look.disabled=false;
-          look.textContent=open?"Inspect inside":"Show sealed box";
-        };
-        moveCarton(wrap,open?2:0,1,open?1150:670,()=>
-          moveCarton(wrap,1,open?0:2,open?670:1150,finish));
-      };
+      previewLid(wrap,find("lookinside"));
     }
     const buy=find("productbuy");
     if(p===jesterPack){
@@ -5787,8 +6739,8 @@ void main(){
       shop.product.update=()=>{buy.disabled=snapshot.jesterClaimed;};
     }else shop.product.update=bindOrder(host,p,(bill,note)=>{
       buy.disabled=!!note;
-      buy.innerHTML=bill?"Buy · "+money("divine",bill.cost/SCALE):p===booster && snapshot.boxReset>Date.now()?"Sold out":"Buy";
-      find("orderhint").textContent=note;
+      buy.innerHTML=bill?"Buy · "+orderTotal(bill):p===booster && snapshot.boxReset>Date.now()?"Sold out":"Buy";
+      orderHint(find("orderhint"),bill,note);
       buy.onclick=()=>reviewShop(p.id,bill?.quantity);
     });
     find("productback").onclick=backShop;
@@ -5798,20 +6750,117 @@ void main(){
     shopNote("Drag to turn it over. Press Esc to return to packs.");
     wrap.focus({preventScroll:true});
   }
+  function paintWheel(prize){
+    const disc=find("spindisc"),button=find("spinbutton"),status=find("spinstatus");
+    const selected=wheelPrizes.find(p=>p.id===prize?.type);
+    const stop=wheelSlices[prize?.slice];
+    disc.style.transform="rotate("+(stop?-stop.angle:-27)+"deg)";
+    for(const row of find("prizeodds").children)row.classList.toggle("uv-won",row.dataset.prize===selected?.id);
+    status.textContent=selected?selected.name+" won · Sent to your stash":"One free spin per day. Every spin wins a sealed pack.";
+    button.disabled=!!prize;
+    button.textContent=prize?"Spin used today":"Spin for free";
+    shopNote("Daily spins reset at local midnight. Find your prize in the pack & box stash.");
+  }
+  function spinDaily(){
+    const button=find("spinbutton");
+    if(!shop?.wheel || shop.mode!=="bountymode" || shop.spinning || button.disabled)return;
+    let prize;
+    try {prize=claimSpin();}
+    catch {return shopNote("Couldn’t save the prize. Your free spin is still available.");}
+    if(!prize)return paintWheel(dailyPrize());
+    button.disabled=true;
+    button.textContent="Spinning…";
+    find("spinstatus").textContent="Picking your pack…";
+    const disc=find("spindisc"),end=360*5-wheelSlices[prize.slice].angle;
+    const animation=disc.animate([{transform:disc.style.transform},{transform:"rotate("+end+"deg)"}],
+      {duration:instantTurns()?0:3400,easing:"cubic-bezier(.14,.56,.09,1)"});
+    shop.spinning=animation;
+    animation.onfinish=()=>{
+      if(shop?.spinning!==animation)return;
+      shop.spinning=null;
+      if(shop.wheel && shop.mode==="bountymode")paintBounties();
+    };
+    refresh(true);
+    paintPackCount();
+  }
+  function toggleWheel(show){
+    shop.spinning?.cancel();
+    shop.spinning=null;
+    shop.wheel=show;
+    paintBounties();
+    find("wheeltoggle").focus({preventScroll:true});
+  }
+
+  function bountyClock(){
+    const midnight=new Date(snapshot.bountyDay).setHours(24,0,0,0);
+    find("bountytime").textContent="Resets in "+hoursLabel(Math.max(1,Math.ceil((midnight-Date.now())/60000)));
+  }
+  function paintBounties(){
+    if(snapshot.bountyDay!==bountyDay())return refresh(true);
+    bountyClock();
+    if(shop.spinning)return;
+    const prize=dailyPrize();
+    find("wheeltitle").textContent=shop.wheel?"Daily spin":"Wanted today";
+    find("wheeltoggle").textContent=shop.wheel?"‹ Bounties":prize?"Daily spin ✓":"Daily spin · Free";
+    find("wheeltoggle").classList.toggle("uv-open",!shop.wheel && !prize);
+    find("wheeltoggle").setAttribute("aria-expanded",String(!!shop.wheel));
+    find("spinpanel").hidden=!shop.wheel;
+    find("wanted").hidden=find("bountyrule").hidden=find("bountycount").hidden=!!shop.wheel;
+    if(shop.wheel)return paintWheel(prize);
+    const list=find("wanted"),book=readBinder(snapshot.counts);
+    shopNote();
+    let board;
+    try {board=dailyBounties(snapshot,book);}
+    catch {
+      find("bountycount").textContent="";
+      list.textContent="Couldn’t save today’s requests. Reopen the board to try again.";
+      return;
+    }
+    shop.waitingForPrices=!cardCacheReady();
+    if(!board){
+      find("bountycount").textContent="";
+      list.textContent="Waiting for card prices. Bounties will appear after the price check.";
+      return;
+    }
+    const claimed=snapshot.claimedBounties;
+    find("bountycount").textContent=board.ids.filter(id=>claimed.has(id)).length+" / "+board.ids.length+" claimed";
+    list.innerHTML=board.ids.map((id,i)=>{
+      const item=pool.get(id),paid=claimed.get(id);
+      const reward=paid||bountyReward(id,offerFor(item,0));
+      const {owned,loose}=bountyCopies(snapshot,book,id);
+      const ready=!paid && loose>0 && reward;
+      const note=paid?"Paid to wallet":!reward?"Awaiting price":loose?loose+" in stash"+(owned===1?" · Last copy":""):
+        owned?"In binder":snapshot.counts.has(id)?"Foil only":"Not owned";
+      const action=paid?"✓ Claimed":!reward?"Unavailable":loose?"Turn in":owned?"Stash it first":"Need Standard copy";
+      return `<article aria-label="${esc(item.name)}" class="${paid?"uv-paid":ready?"uv-ready":""}">
+        <div class="uv-wanted-card">${card(item,0)}</div>
+        <strong>${reward?money(reward.unit,reward.ticks/SCALE,"exact"):"—"}</strong>
+        <span>${note}</span>
+        <button type="button" class="uv-button ${ready?"uv-open":""}" data-wanted="${i}"
+          aria-label="${action} · ${esc(item.name)}" ${ready?"":"disabled"}>${action}</button>
+      </article>`;
+    }).join("");
+    list.querySelectorAll("[data-wanted]:enabled").forEach(button=>{
+      button.onclick=()=>reviewShop(undefined,1,board.ids[button.dataset.wanted]);
+    });
+    shopNote("Each request pays once per day. Binder cards and foils stay in your collection.");
+  }
   function paintShop() {
     if(shop.swapping)return paintExchange();
-    const {selling,confirm}=shop;
+    const {mode,confirm}=shop;
+    const selling=mode==="sellmode",bounties=mode==="bountymode";
     if(!shop.product && find("shop").open)find("shopinner").scrollTop=0;
-    find("bank").innerHTML=find("wallet").innerHTML;
+    find("bank").innerHTML=money("exalted",snapshot.funds.exalted/SCALE,"balance")+find("wallet").innerHTML;
     find("shopwallet").hidden=selling;
     if(shop.product)return shop.product.update();
-    find("buymode").setAttribute("aria-pressed",String(!selling));
-    find("sellmode").setAttribute("aria-pressed",String(selling));
+    for(const id of shopModes)find(id).setAttribute("aria-pressed",String(mode===id));
+    find("bounties").hidden=!bounties || !!confirm;
     find("shopnav").hidden=!!confirm;
     find("sell").hidden=!selling || !!confirm;
-    find("shoptools").hidden=find("stock").hidden=selling || !!confirm;
+    find("shoptools").hidden=find("stock").hidden=selling || bounties || !!confirm;
     find("reviewshop").hidden=!confirm;
     if (confirm) return;
+    if (bounties) return paintBounties();
     if (selling) return paintSales();
     find("stock").innerHTML=`<div class="uv-offers">${shopProducts(snapshot).map(p=>{
         if(p===jesterPack)return `<article data-pack="${p.id}">
@@ -5825,7 +6874,7 @@ void main(){
         return `<article data-pack="${p.id}">
           ${productArt(p,true)}
           <h4>${p.name}</h4>
-          <strong>${p===booster?p.size+" packs · Save "+boxSavings+" Div":p===mirrorPack?"1 currency + 4 foils":p===currencyPack?"11 currency cards":(p.items+1)+" cards"}</strong>
+          <strong data-pack-caption>${packCaption(p)}</strong>
           ${quantityControl(p,shop.quantities.get(p.id)||1)}
           <button type="button" class="uv-button uv-open" data-buy="${p.id}"></button>
           <div class="uv-pack-options">${n?`<button type="button" class="uv-tool uv-unseal" data-ownedpack="${p.id}">${p===booster?boxAction(snapshot.queue.get(p.id).carton):"Open sealed"} · ${n} ›</button>`:""}
@@ -5837,9 +6886,8 @@ void main(){
       const buy=tile.querySelector("[data-buy]"),hint=tile.querySelector("[data-cost-note]");
       bindOrder(tile,p,(bill,note)=>{
         buy.disabled=!!note;
-        buy.innerHTML=bill?"Buy · "+money("divine",bill.cost/SCALE):p===booster && snapshot.boxReset>Date.now()?"Sold out":"Buy";
-        hint.hidden=!note;
-        hint.textContent=note;
+        buy.innerHTML=bill?"Buy · "+orderTotal(bill):p===booster && snapshot.boxReset>Date.now()?"Sold out":"Buy";
+        orderHint(hint,bill,note);
       });
     }
     printProducts(find("stock"));
@@ -5848,8 +6896,8 @@ void main(){
   function paintSales() {
     const book=readBinder(snapshot.counts);
     shop.rows=Array.from(book.prints).filter(([,row])=>row.item!==doubleResin).map(([key,{item,rank}])=>{
-      const count=snapshot.counts.get(item.id).byFinish[rank].length;
-      return {key,item,rank,count,slot:book.positions.get(key),filed:book.locations.get(key)?.length||0,...offerFor(item,rank)};
+      const owned=snapshot.counts.get(item.id),count=owned.byFinish[rank].length;
+      return {key,item,rank,count,hasFoil:owned.best>0,slot:book.positions.get(key),filed:book.locations.get(key)?.length||0,...offerFor(item,rank)};
     }).sort((a,b)=>b.amount-a.amount || a.item.name.localeCompare(b.item.name));
     const byKey=new Map(shop.rows.map(row=>[row.key,row]));
     for(const [key,n] of shop.cart) {
@@ -5859,10 +6907,11 @@ void main(){
     renderSales();
   }
   // Leave filed copies alone unless the user includes binder cards.
-  function saleLimit({count,filed},group) {
+  function saleLimit({count,filed,rank,hasFoil},group) {
     if(group==="stash")return count-filed;
     if(group==="binder")return filed;
-    if(group==="spare")return count-Math.max(1,filed);
+    // A foil covers the Standard copy. Preserve each foil finish and all filed copies.
+    if(group==="spare")return count-Math.max(rank===0 && hasFoil?0:1,filed);
     return count;
   }
   function saleLocation(row) {
@@ -5972,7 +7021,7 @@ void main(){
       node.querySelector("output").value=n;
       node.querySelector('[data-adjust="-1"]').disabled=n===0;
       node.querySelector('[data-adjust="1"]').disabled=!!row.unavailable || n>=limit;
-      node.querySelector(".uv-lot small").textContent=n===row.count?"Last copy":saleLocation(row);
+      node.querySelector(".uv-lot small").textContent=n===row.count?"Last "+faceName(row.item,row.rank):saleLocation(row);
     }
     if(units.some(u=>!Number.isSafeInteger(snapshot.funds[u]+credits[u])))tooLarge=true;
     const types=units.filter(u=>credits[u]).length;
@@ -5980,18 +7029,18 @@ void main(){
     find("estimate").innerHTML=tooLarge?"Select fewer cards":qty?qty+(qty===1?" card":" cards")+" · "+estimate:"Choose cards to sell";
     find("clearsale").disabled=!qty;
     find("checksale").disabled=!qty || tooLarge;
-    shopNote(last?last+" last "+(last===1?"copy":"copies")+" selected. Review before selling.":
-      group==="stash"?"Cards in binder pockets stay in your binder.":"Select spares keeps one of each finish.");
+    shopNote(last?"Last copy of "+last+(last===1?" finish":" finishes")+" selected. Review before selling.":
+      group==="stash"?"Cards in binder pockets stay in your binder.":"Select spares keeps filed cards and one of each foil. A foil covers the Standard copy.");
   }
-  function walletChanges(credits){
+  function walletChanges(credits,style="balance"){
     return walletOrder.map(u=>{
       const delta=credits[u];
       if(!delta)return "";
-      return "<span>"+money(u,snapshot.funds[u]/SCALE,"balance")+" → "+money(u,(snapshot.funds[u]+delta)/SCALE,"balance",false)+"</span>";
+      return "<span>"+money(u,snapshot.funds[u]/SCALE,style)+" → "+money(u,(snapshot.funds[u]+delta)/SCALE,style,false)+"</span>";
     }).join("");
   }
-  function reviewShop(id,quantity=shop?.quantities.get(id)||1) {
-    if(!shop || shop.confirm)return;
+  function reviewShop(id,quantity=shop?.quantities.get(id)||1,wanted) {
+    if(!shop || shop.confirm || (shop.mode==="bountymode")!==!!wanted)return;
     const product=offers.find(p=>p.id===id);
     if(id && !product)return;
     const group=find("salegroup").value;
@@ -5999,53 +7048,57 @@ void main(){
       packRun?.cards[Number(packRun.focus?.dataset.pick)] : undefined;
     const scope=pull ? "stash" : shop.direct && view && binder.slots.get(view?.slot)===shop.cart.keys().next().value ? view.slot :
       group==="binder"?"binder":group==="stash" || group==="spare"?"stash":"all";
-    const quote=product?null:quoteSale(shop.cart,snapshot,scope,pull);
+    const quote=product?null:wanted?quoteBounty(wanted,snapshot):quoteSale(shop.cart,snapshot,scope,pull);
+    if(wanted && !quote){
+      refresh(true);
+      return shopNote("The request, price or stash changed. Check today’s board again.");
+    }
     if (!product && !quote) return;
     const fromPreview=shop.product?product:null;
     if(fromPreview)clearProduct();
     shop.confirm={id,quote,fromPreview};
-    const warning=quote?.last;
+    const warning=quote?.last,style=wanted?"exact":undefined;
     const mixedSale=quote && units.filter(u=>quote.credits[u]).length>3;
     const recap=product?
       `<div class="uv-checkpack" data-pack="${id}">
         ${productArt(product)}
         <div>${product===booster?`<span class="uv-label">${booster.size} sealed packs</span><h4>Booster Box</h4>
-        <strong>${boxMix}</strong><p>Save ${boxSavings} Div. Resets Monday at midnight.</p>`:
+        <strong>${boxMix}<span data-box-offer></span></strong><p>Resets Monday at midnight.</p>`:
         `<span class="uv-label">Sealed pack · ${product.items+1} cards</span><h4>${product.name}</h4>`}
         ${quantityControl(product,quantity)}
         <div data-v-funding role="status"></div></div>
       </div>` :
-      `<h4>Sell ${quote.quantity} ${quote.quantity===1?"card":"cards"}${mixedSale?"":" for "+payout(quote.credits)}?</h4>
-        ${warning?`<p class="uv-lastwarn">Selling the last copy removes that finish from your collection, including any binder placement and sleeve. Unlocked sleeve designs stay yours.</p>`:""}
+      `<h4>${wanted?"Turn in "+esc(quote.lines[0].item.name):"Sell "+quote.quantity+(quote.quantity===1?" card":" cards")}${mixedSale?"":" for "+payout(quote.credits,1,style)}?</h4>
+        ${warning?`<p class="uv-lastwarn">${wanted?"This will remove your last Standard copy and its sleeve.":"Selling the last copy removes that finish from your collection, including any binder placement and sleeve."} Unlocked sleeve designs stay yours.</p>`:""}
         ${quote.lines.some(line=>line.unfile.length)?'<p class="uv-lastwarn">This sale removes '+quote.lines.reduce((n,line)=>n+line.unfile.length,0)+' from the binder. Review the marked slots.</p>':""}
         <div class="uv-sale-list">${quote.lines.map(line=>`<div class="uv-review-row ${line.final?"uv-final":""}">
           ${spareEntry(line)}
-          <div>${line.final?"Last copy":line.unfile.length?"Binder":"Spare"}${line.unfile.length?" · "+(line.unfile.length===1?"Slot ":"Slots ")+line.unfile.map(pocketNumber).join(", "):""}
+          <div>${line.final?"Last "+faceName(line.item,line.rank):line.unfile.length?"Binder":"Spare"}${line.unfile.length?" · "+(line.unfile.length===1?"Slot ":"Slots ")+line.unfile.map(pocketNumber).join(", "):""}
           <small>${esc(line.source)}${line.n>1?" · "+line.n+" copies":""}${line.final && line.sleeve!=="bare"?" · "+sleeveLabel(line.key):""}</small></div>
-          <b>+${payout(line.credit,line.n)}</b>
+          <b>+${payout(line.credit,line.n,style)}</b>
         </div>`).join("")}</div>`;
-    find("reviewshop").innerHTML=recap+`<div class="uv-receipt">SSE wallet <b data-v-afterorder>${product?"":walletChanges(quote.credits)}</b></div>
+    find("reviewshop").innerHTML=recap+`<div class="uv-receipt">SSE wallet <b data-v-afterorder>${product?"":walletChanges(quote.credits,style)}</b></div>
       <div class="uv-confirm-buttons">
         <button class="uv-button" type="button" data-v-backshop>Cancel</button>
         <button class="uv-button uv-open" type="button" data-v-commitshop>
-          ${product?"Buy for "+packPrice(product):warning?(warning===1?"Sell including last copy":"Sell including "+warning+" last copies"):"Confirm sale"}</button>
+          ${product?"Buy for "+packPrice(product):wanted?(warning?"Turn in last copy":"Confirm turn-in"):warning?(warning===1?"Sell including last copy":"Sell including "+warning+" last copies"):"Confirm sale"}</button>
       </div>`;
     paintShop();
     if(product){
       const review=find("reviewshop");
       printProducts(review);
-      bindOrder(review,product,(bill,note)=>{
+      shop.confirm.update=bindOrder(review,product,(bill,note)=>{
         shop.confirm.payment=bill;
         const buy=find("commitshop");
         buy.disabled=!!note;
-        buy.innerHTML=bill?"Buy for "+money("divine",bill.cost/SCALE):"Buy";
-        find("afterorder").innerHTML=note?"Unchanged":walletChanges({divine:-bill.cost});
+        buy.innerHTML=bill?"Buy for "+orderTotal(bill):"Buy";
+        find("afterorder").innerHTML=note?"Unchanged":walletChanges({[bill.unit]:-bill.cost});
         const count=bill?.quantity*(product.size||1);
         find("funding").innerHTML=note?`<p class="uv-lastwarn">${esc(note)}</p>`:
-          `<p>${count} sealed pack${count===1?"":"s"} · ${money("divine",bill.cost/SCALE)}</p>`;
-        shopNote(note?"Check the quantity and your Divine balance.":"Pay with your SSE Divines.");
+          `<p>${count} sealed pack${count===1?"":"s"} · ${orderTotal(bill)}</p>`;
+        shopNote(note?"Check the quantity and your wallet balance.":"Added to your pack & box stash after purchase.");
       });
-    }else shopNote("Sales are final. The shop will recheck the offer before saving.");
+    }else shopNote(wanted?"Bounties pay "+bountyMultiplier+"× the shop price. Turn-ins are final.":"Sales are final. The shop will recheck the offer before saving.");
     find("backshop").onclick=backShop;
     find("commitshop").onclick=commitShop;
     if(!find("shop").open)find("shop").showModal();
@@ -6072,44 +7125,47 @@ void main(){
       shopNote("Prices or ownership changed. Please review the updated offer.");
       return;
     }
+    if(id)return finishPackOrder(offers.find(p=>p.id===id),payment.quantity);
     const direct=shop.direct;
-    shop.cart.clear();
+    if(!quote.bounty)shop.cart.clear();
     shop.confirm=null;
-    if(id || direct)closeShop();
-    if(id && packRun)endPack();
-    else if(direct)leaveItem();
+    if(direct){closeShop();leaveItem();}
     refresh(true);
     paintPackCount();
-    if(id===booster.id){
-      showToast("Weekly Booster Box added · "+boxMix);
-      find("open").focus({preventScroll:true});
+    if(quote.bounty){
+      const {item,unit,credit}=quote.lines[0];
+      shopNote("Bounty claimed · "+item.name+" · "+amountText(unit,credit[unit]/SCALE,"exact")+" added to your wallet.");
+      find("bountymode").focus({preventScroll:true});
       return;
     }
-    if(id) return unseal(id);
     const types=units.filter(u=>quote.credits[u]).length;
     const message="Sold "+quote.quantity+(quote.quantity===1?" card":" cards")+(types>3?" · Paid in "+types+" currencies":" for "+fundsText(quote.credits))+".";
     if(direct)showToast(message);
     else {shopNote(message);find("buymode").focus({preventScroll:true});}
   }
+  const shopModes=["buymode","bountymode","sellmode"];
   function wireShop() {
     find("shopopen").onclick=()=>openShop();
     find("sellprint").onclick=()=>{if(view?.sellCount && view.item!==doubleResin)openShop({key:printKey(view.item.id,view.index),quantity:view.sellCount});};
     find("checkunid").onclick=checkPriceManually;
     find("shop").oncancel=e=>{e.preventDefault();backShop();};
     find("shopclose").onclick=closeShop;
-    find("buymode").onclick=()=>{clearProduct();shop.selling=false;paintShop();};
-    find("sellmode").onclick=()=>{clearProduct();shop.selling=true;paintShop();};
-    find("walletopen").onclick=()=>openWallet();
-    find("shopwallet").onclick=()=>{
-      const restore={quantities:shop.quantities,direct:shop.direct,review:shop.confirm?.id,
-        product:shop.confirm?.fromPreview || shopProducts(snapshot).find(p=>p.id===shop.product?.id)};
-      closeShop();
-      openWallet(restore);
+    for(const id of shopModes)find(id).onclick=()=>{
+      clearProduct();
+      shop.spinning?.cancel();
+      shop.spinning=null;
+      shop.wheel=false;
+      shop.mode=id;
+      paintShop();
     };
+    find("wheeltoggle").onclick=()=>toggleWheel(!shop.wheel);
+    find("spinbutton").onclick=spinDaily;
+    find("walletopen").onclick=()=>openWallet();
+    find("shopwallet").onclick=()=>shopWallet();
     find("shopreturn").onclick=backShop;
     find("walletclose").onclick=backShop;
     find("walletpanel").oncancel=e=>{e.preventDefault();backShop();};
-    for (const host of [find("stock"),find("reviewshop")]) {
+    for (const host of [find("stock"),find("reviewshop"),find("packchoices")]) {
       host.onpointermove=e=>{
         const product=e.target.closest("[data-pack]");
         if (!product || instantTurns())return;
@@ -6169,25 +7225,25 @@ void main(){
     return spareEntry(row,deferArt)+'<span class="uv-trade-value">'+(credit?cardAmount(credit):"Unpriced")+'</span>';
   }
   function openExchange() {
-    if (opening || view || activeGame()!=="poe2") return;
-    hideHint();
-    surface?.clear();
-    find("main").hidden=true;
-    find("trade").hidden=false;
+    if (opening || view || exchange || shop || activeGame()!=="poe2") return;
+    hideHint();surface?.clear();press?.release();
     find("lookup").value="";
     find("sort").value="high";
     listSpares();
+    find("trade").showModal();
     find("lookup").focus({preventScroll:true});
   }
   function leaveExchange() {
     if (!exchange) return;
     exchange.observer?.disconnect();
     exchange=null;
-    find("trade").hidden=true;
+    find("trade").close();
     find("spares").replaceChildren();
     find("picks").replaceChildren();
-    find("main").hidden=false;
-    if(dialog.isConnected)find("shopopen").focus({preventScroll:true});
+    if(dialog.isConnected){
+      press?.wake();
+      find("shopopen").focus({preventScroll:true});
+    }
   }
   function spareRows(counts,locations,order) {
     const rows=[];
@@ -6271,19 +7327,20 @@ void main(){
     const rates=find("tradeodds");
     rates.hidden=!priced;
     rates.innerHTML=priced?tradeThresholds.map((min,i)=>
-      `<span>${min}+ Div <b>${esc(numberText(odds.chances[i]*100))}%</b></span>`).join(""):"";
+      `<span>${min}+ Div <b>${esc(chanceText(odds.chances[i]))}</b></span>`).join(""):"";
     const hint=!priced?"No market prices available. Normal item odds apply.":
       odds.unpriced?"Unpriced cards give no boost.":
       "Higher trade value improves the odds of an expensive item.";
-    find("warning").textContent=review ?
+    const waiting=!cardCacheReady();
+    find("warning").textContent=waiting?"The first price check must finish before you can trade.":review ?
       "Spend all five cards"+(foilCount?", including "+foilCount+(foilCount===1?" foil":" foils"):"")+"? The reward can be a duplicate or worth less." :
       "Trade five spares for one item. "+hint;
     find("review").hidden=review;
-    find("review").disabled=!full;
+    find("review").disabled=waiting || !full;
     find("verify").hidden=!review;
   }
   function reviewTrade(review) {
-    if (!exchange || exchange.picks.length!==TRADE_SIZE) return;
+    if (!exchange || exchange.picks.length!==TRADE_SIZE || !cardCacheReady()) return;
     exchange.review=review;
     updateTrade();
     find(review?"edit":"review").focus({preventScroll:true});
@@ -6352,15 +7409,39 @@ void main(){
   // Existing saves store the earned colour by print. Layer the fit over that
   // mapping so an older collection needs no migration or new unlocks.
   const sleeveShapes={perfect:"Perfect Fit",penny:"Penny Sleeve",loader:"Top Loader"};
+  const validFit=fit=>typeof fit==="string" && (Object.hasOwn(sleeveShapes,fit) || fit==="perfect-loader" || fit==="penny-loader");
+  const innerFit=fit=>fit.split("-")[0];
   function sleeveFitFor(key){
     const fit=state.poe2Cards?.sleeveFits?.[savedPrint(key)];
-    return typeof fit==="string" && Object.hasOwn(sleeveShapes,fit)?fit:"penny";
+    return validFit(fit)?fit:"penny";
+  }
+  // Legacy two-layer fits have a clear outer wall. Only a coloured outer
+  // needs an extra entry. Single Top Loaders still use the original fields.
+  function loaderFor(key,fit=sleeveFitFor(key)){
+    if(!fit.endsWith("-loader"))return "";
+    const id=state.poe2Cards?.sleeveLoaders?.[savedPrint(key)];
+    return id && CARD_SLEEVES.some(s=>s.id===id && unlocked(s))?id:"clear";
   }
   function sleeveFor(key){
     const id=state.poe2Cards?.sleeves?.[savedPrint(key)];
     return CARD_SLEEVES.find(s=>s.id===id && unlocked(s)) || bare;
   }
-  const sleeveLabel=key=>sleeveFor(key)===bare?"Unsleeved":sleeveFor(key).name+" "+sleeveShapes[sleeveFitFor(key)];
+  function sleeveLabel(key){
+    const sleeve=sleeveFor(key);
+    if(sleeve===bare)return bare.name;
+    const fit=sleeveFitFor(key),outer=loaderFor(key,fit);
+    const label=sleeve.name+" "+sleeveShapes[innerFit(fit)];
+    return outer?label+" + "+CARD_SLEEVES.find(s=>s.id===outer).name+" Top Loader":label;
+  }
+  function planSleeve(key,id,fit){
+    const current=sleeveFor(key),worn=sleeveFitFor(key),outer=loaderFor(key,worn);
+    if(id==="bare")return outer?{id:current.id,fit:innerFit(worn)}:{id,fit:worn};
+    if(current!==bare){
+      if(fit==="loader" && worn!=="loader")return {id:current.id,fit:innerFit(worn)+"-loader",loader:id};
+      if(fit!=="loader" && (outer || worn==="loader"))return {id,fit:fit+"-loader",loader:outer || current.id};
+    }
+    return {id,fit};
+  }
   const slotLimit = () => Math.ceil((issueSize * finishes.length + currencies.size) / PER_SPREAD) * PER_SPREAD;
   function ownedPrints(counts) {
     const prints = new Map();
@@ -6390,6 +7471,24 @@ void main(){
     }
     return {prints,slots,positions,locations,spares};
   }
+  const spreadStart=slot=>slot-slot%PER_SPREAD;
+  function binderSpreads(slots,matches){
+    if(matches)return Array.from({length:Math.max(1,Math.ceil(matches.length/PER_SPREAD))},(_,i)=>i*PER_SPREAD);
+    const starts=new Set();
+    for(const slot of slots.keys())starts.add(spreadStart(slot));
+    return starts.size?[...starts].sort((a,b)=>a-b):[0];
+  }
+  function stashBinder(expected){
+    if(activeGame()!=="poe2" || !expected?.size)return false;
+    const {slots}=readBinder(inventory(collectionReceipts()).counts);
+    if(slots.size!==expected.size)return false;
+    const saved={...state.poe2Cards.slots};
+    for(const [pos,key] of expected){
+      if(slots.get(pos)!==key)return false;
+      delete saved[pos];
+    }
+    return saveBinder({slots:saved});
+  }
   function saveBinder(update) {
     const previous=state.poe2Cards;
     if(update.sleeves && !Array.isArray(previous?.claimedSleeves))update.claimedSleeves=sleeveClaims();
@@ -6401,20 +7500,25 @@ void main(){
     }
     return true;
   }
-  function setSleeve(key,id,fit=sleeveFitFor(key)) {
+  function setSleeve(key,id,fit=sleeveFitFor(key),loader="clear") {
     if (activeGame()!=="poe2" || !ownedPrints(inventory(collectionReceipts()).counts).has(key)) return false;
     const sleeves=printSettings("sleeves");
-    const sleeveFits=printSettings("sleeveFits");
+    const sleeveFits=printSettings("sleeveFits"),sleeveLoaders=printSettings("sleeveLoaders");
+    delete sleeveLoaders[key];
     if (id==="bare") {
       delete sleeves[key];
       delete sleeveFits[key];
     } else {
-      if(typeof fit!=="string" || !Object.hasOwn(sleeveShapes,fit))return false;
+      if(!validFit(fit))return false;
       if (!CARD_SLEEVES.some(s=>s.id===id && unlocked(s))) return false;
+      if(fit.endsWith("-loader") && loader!=="clear"){
+        if(!CARD_SLEEVES.some(s=>s.id===loader && unlocked(s)))return false;
+        sleeveLoaders[key]=loader;
+      }
       sleeves[key]=id;
       sleeveFits[key]=fit;
     }
-    return saveBinder({sleeves,sleeveFits});
+    return saveBinder({sleeves,sleeveFits,sleeveLoaders});
   }
   // A pocket drag moves that exact copy. An explicit null origin takes
   // another copy from the stash, leaving identical filed cards in place.
@@ -6451,10 +7555,18 @@ void main(){
   const packPercent = chance => Math.round(chance*1000)/10+"%";
   function updateTime(result) {
     if (!dialog?.isConnected || !snapshot) return;
+    if(snapshot.bountyDay!==bountyDay())return refresh(true);
     updatePackLock();
+    if(displayedMarket!==market)refresh(false,true);
+    if(shop?.mode==="bountymode" && !shop.confirm){
+      if(!shop.wheel && shop.waitingForPrices && cardCacheReady())paintBounties();
+      else bountyClock();
+    }
+    if(view && !view.comparing && !opening && market.gaps.has(view.item))paintInspectPrice();
+    if(packRun?.cards?.some(c=>market.gaps.has(collectible(c.item))))paintPullPrices();
     if(snapshot.boxReset && snapshot.boxReset<=Date.now()){
       snapshot.boxReset=0;
-      if(shop && !shop.confirm && !shop.swapping && !shop.selling)paintShop();
+      if(shop?.mode==="buymode" && !shop.confirm)paintShop();
     }
     const ms=cardRuntime(), left=CARD_INTERVAL - ms % CARD_INTERVAL;
     find("timer").textContent=clockTime(left);
@@ -6490,28 +7602,44 @@ void main(){
     </svg>`;
     dialog.style.setProperty("--resin-sheet",'url("data:image/svg+xml;charset=utf-8,'+encodeURIComponent(tile)+'")');
   }
-  function jacket(id,fit="penny"){
-    let charms="";
-    if(id==="resin"){
+  function jacket(id,fit="penny",loader="clear"){
+    let film="",charms="";
+    if(id==="resin" || loader==="resin"){
       prepareResinFoil();
       const src=window.SSEResin || artFor(pool.get("Revered_Resin")).src;
-      if(src)charms=`<span class="uv-resin-pair">${["left","right"].map(side=>
-        `<img class="uv-resin-${side}" src="${esc(src)}" alt="" draggable="false" referrerpolicy="no-referrer">`).join("")}</span>`;
+      if(src){
+        film='<span class="uv-resin-film"></span>';
+        const pair=lower=>["left","right"].map(side=>
+          `<img class="uv-resin-${side}${lower?" uv-resin-lower":""}" src="${esc(src)}" alt="" draggable="false" referrerpolicy="no-referrer">`).join("");
+        charms='<span class="uv-resin-pair">'+pair(false)+pair(true)+'</span>';
+      }
     }
-    return `<span class="uv-jacket" data-sleeve="${id}" data-fit="${fit}" aria-hidden="true"><i></i>${charms}<b></b><em></em></span>`;
+    // The film stays on the selected sleeve. The charms sit on the outermost plastic.
+    const layer=(design,shape,detail)=>
+      `<span class="uv-jacket" data-sleeve="${design}" data-fit="${shape}" aria-hidden="true"><i></i>${detail}<b></b><em></em></span>`;
+    if(fit.endsWith("-loader"))return layer(id,innerFit(fit),id==="resin"?film:"")+
+      layer(loader,"loader",(id==="resin"?"":film)+charms);
+    return layer(id,fit,film+charms);
   }
   function wearSleeve(host,key) {
     const sleeve=sleeveFor(key);
-    if (sleeve!==bare) for(const face of host.querySelectorAll(".uv-card,.uv-verso")) face.insertAdjacentHTML("beforeend",jacket(sleeve.id,sleeveFitFor(key)));
+    if(sleeve===bare)return;
+    const fit=sleeveFitFor(key),layers=jacket(sleeve.id,fit,loaderFor(key,fit));
+    for(const face of host.querySelectorAll(".uv-card,.uv-verso"))face.insertAdjacentHTML("beforeend",layers);
   }
 
   let sleeveDrag=null;
-  const sleeveHint="Drag a sleeve over the card and release.";
+  function sleeveHint(){
+    if(view?.fit==="loader" && sleeveFor(view.fitKey)!==bare && sleeveFitFor(view.fitKey)!=="loader")
+      return "Click or drag a Top Loader over your "+sleeveShapes[innerFit(sleeveFitFor(view.fitKey))]+".";
+    return "Click a sleeve or drag it onto the card.";
+  }
   function paintSleeves() {
     const key=printKey(view.item.id,view.index),current=sleeveFor(key),fit=sleeveFitFor(key);
+    const outer=loaderFor(key,fit);
     if(view.fitKey!==key){
       view.fitKey=key;
-      view.fit=fit;
+      view.fit=outer?"loader":fit;
     }
     for(const tab of find("fits").children){
       tab.setAttribute("aria-pressed",String(tab.dataset.fitChoice===view.fit));
@@ -6519,25 +7647,34 @@ void main(){
     find("bare").hidden=current!==bare;
     const remove=find("takeoff");
     remove.hidden=current===bare;
-    if(!remove.hidden)remove.textContent="Remove "+sleeveLabel(key);
-    if(!sleeveDrag)find("fithelp").textContent=sleeveHint;
+    if(!remove.hidden){
+      remove.textContent=outer || fit==="loader"?"Remove Top Loader":"Remove sleeve";
+      remove.title=outer?"Keep "+current.name+" "+sleeveShapes[innerFit(fit)]:"Remove "+sleeveLabel(key);
+    }
+    if(!sleeveDrag)find("fithelp").textContent=sleeveHint();
     const rack=find("swatches");
+    const selected=view.fit==="loader" && outer ? outer : view.fit===innerFit(fit)?current.id:"";
     CARD_SLEEVES.forEach((s,i)=>{
-      const button=rack.children[i], worn=current.id===s.id && view.fit===fit;
+      const button=rack.children[i], worn=selected===s.id;
       const name=s.name+" "+sleeveShapes[view.fit];
       button.hidden=button.disabled=!unlocked(s);
-      button.querySelector(".uv-jacket").dataset.fit=view.fit;
+      const sample=button.querySelector(".uv-sleeve-sample");
+      if(sample.dataset.fit!==view.fit){
+        sample.dataset.fit=view.fit;
+        sample.innerHTML=jacket(s.id,view.fit);
+      }
       button.setAttribute("aria-pressed",String(worn));
-      button.title=worn?"Wearing "+name:"Drag "+name+" onto the card";
+      button.title=worn?"Wearing "+name:"Click or drag to fit "+name;
       button.setAttribute("aria-label",name);
     });
     rack.classList.toggle("uv-two-rows",rack.querySelectorAll("button:enabled").length>4);
   }
   function changeSleeve(key,design,fit=view?.fit){
-    if(!view || view.comparing || printKey(view.item.id,view.index)!==key ||
-       shop || opening || (sleeveFor(key).id===design && sleeveFitFor(key)===fit))return;
+    if(!view || view.comparing || printKey(view.item.id,view.index)!==key || shop || opening)return;
+    const next=planSleeve(key,design,fit);
+    if(sleeveFor(key).id===next.id && sleeveFitFor(key)===next.fit && loaderFor(key)===(next.loader || ""))return;
     try{
-      if(!setSleeve(key,design,fit)){
+      if(!setSleeve(key,next.id,next.fit,next.loader)){
         find("fithelp").textContent="This card or sleeve is unavailable.";
         return;
       }
@@ -6545,6 +7682,7 @@ void main(){
       find("fithelp").textContent="Couldn’t save. Your sleeve is unchanged. Try again.";
       return;
     }
+    if(design==="bare" && next.id!=="bare")view.fit=next.fit;
     refresh(true);
   }
   function releaseSleeve(){
@@ -6555,7 +7693,7 @@ void main(){
     g.layer?.remove();
     g.button.classList.remove("uv-lifted");
     find("inspect").removeAttribute("data-sleeving");
-    find("fithelp").textContent=sleeveHint;
+    find("fithelp").textContent=sleeveHint();
     if(g.button.hasPointerCapture(g.id))g.button.releasePointerCapture(g.id);
   }
   function bindSleeves(){
@@ -6580,7 +7718,7 @@ void main(){
       button.setPointerCapture(e.pointerId);
       const key=currentKey();
       sleeveDrag={button,id:e.pointerId,key,current:sleeveFor(key).id,originalFit:sleeveFitFor(key),
-        fit:view.fit,x:e.clientX,y:e.clientY};
+        originalLoader:loaderFor(key),fit:view.fit,x:e.clientX,y:e.clientY};
     });
     // Lift a transparent sleeve at its final size. Only its position changes.
     // Clip the moving sheet to the inspector so it never creates scrollbars.
@@ -6592,7 +7730,10 @@ void main(){
       layer.setAttribute("aria-hidden","true");
       const ghost=g.ghost=document.createElement("div");
       ghost.className="uv-sleeve-ghost";
-      ghost.innerHTML=jacket(g.button.dataset.design,g.fit);
+      const next=planSleeve(g.key,g.button.dataset.design,g.fit);
+      g.carried=jacket(g.button.dataset.design,g.fit);
+      g.fitted=next.loader?jacket(next.id,next.fit,next.loader):g.carried;
+      ghost.innerHTML=g.carried;
       layer.append(ghost);
       panel.append(layer);
       g.button.classList.add("uv-lifted");
@@ -6602,19 +7743,22 @@ void main(){
       ghost.style.width=r.width*g.scale+"px";
       ghost.style.height=r.height*g.scale+"px";
     }
+    // The pointer can land anywhere on the print, plus a little slack at the seam.
+    const snap=.52;
+    const distanceToCard=(r,e)=>Math.max(Math.abs((e.clientX-r.left)/r.width-.5),Math.abs((e.clientY-r.top)/r.height-.5));
     function move(g,e){
       const r=g.card,dx=e.clientX-r.left-r.width/2,dy=e.clientY-r.top-r.height/2;
-      const distance=Math.max(Math.abs(dx)/r.width,Math.abs(dy)/r.height);
-      // Ease the edges into alignment under the pointer, before release.
-      const follow=smooth(.16,.32,distance);
+      const distance=distanceToCard(r,e);
+      const follow=smooth(snap,.78,distance);
       const x=(r.left-g.area.left+dx*follow)*g.scale,y=(r.top-g.area.top+dy*follow)*g.scale;
       g.ghost.style.transform="translate3d("+x+"px,"+y+"px,0)";
       reflectSleeve(g.ghost,e,g.area);
-      const ready=distance<=.16;
+      const ready=distance<=snap;
       if(g.ready!==ready){
+        if(g.fitted!==g.carried && (ready || g.ready))g.ghost.innerHTML=ready?g.fitted:g.carried;
         g.ready=ready;
         panel.dataset.sleeving=ready?"ready":"carry";
-        find("fithelp").textContent=ready?"Release to fit the sleeve.":"Line up the sleeve with the card.";
+        find("fithelp").textContent=ready?"Release to fit the sleeve.":"Drop anywhere on the card.";
       }
     }
     rack.addEventListener("pointermove",e=>{
@@ -6629,10 +7773,12 @@ void main(){
     function release(e){
       const g=sleeveDrag;
       if(!g || g.id!==e.pointerId)return;
-      const drop=e.type==="pointerup" && g.ghost && !g.button.disabled;
-      if(drop)move(g,e);
+      const up=e.type==="pointerup" && !g.button.disabled;
+      const tap=up && !g.ghost && Math.hypot(e.clientX-g.x,e.clientY-g.y)<5;
+      // A fast flick can reach the card before the first pointermove.
+      const drop=up && distanceToCard(g.card || stage.getBoundingClientRect(),e)<=snap;
       releaseSleeve();
-      if(drop && g.ready && sleeveFor(g.key).id===g.current && sleeveFitFor(g.key)===g.originalFit)
+      if((tap || drop) && sleeveFor(g.key).id===g.current && sleeveFitFor(g.key)===g.originalFit && loaderFor(g.key)===g.originalLoader)
         changeSleeve(g.key,g.button.dataset.design,g.fit);
     }
     for(const type of ["pointerup","pointercancel","lostpointercapture"])rack.addEventListener(type,release);
@@ -6659,9 +7805,9 @@ void main(){
       return;
     }
     if(key===null && tray==="box")boxIndex=0;
-    pocket=slot;
+    if(!binder.filtered)pocket=slot;
     drawBinder();
-    animateInsert(slot,key,origin,from??undefined);
+    if(origin)animateInsert(slot,key,origin,from??undefined);
   }
   // This is a view over physical pockets. Never write its display order
   // to the binder, even when inspecting or selling one of several copies.
@@ -6759,7 +7905,7 @@ void main(){
         <span class="uv-emboss" aria-hidden="true"></span>
       </button>
       <button type="button" data-v-index aria-expanded="${tray==="index"}" aria-controls="uv-stash" title="Check your binder collection">
-        <span class="uv-front-title">Collection <i aria-hidden="true">›</i></span>
+        <span class="uv-front-title">Collection</span>
         <span class="uv-front-count">${counts.size} <span>/ ${catalogue.length}</span> <small>cards</small></span>
         <progress max="${catalogue.length}" value="${counts.size}" aria-label="Cards in binder"></progress>
         <span class="uv-front-extra">${extra}</span>
@@ -6842,19 +7988,30 @@ void main(){
       find("bookclear").setAttribute("aria-label","Clear filters · "+matches.length+" matches");
     }
     find("main").classList.toggle("uv-filtered",!!matches);
-    const pageIndex=Math.floor(pocket/PER_SPREAD);
-    const first=pageIndex*PER_SPREAD;
-    const spreads=matches ? Math.max(1,Math.ceil(matches.length/PER_SPREAD)) :
-      Math.min(slotLimit()/PER_SPREAD,Math.max(3,Math.floor(Math.max(0,...binder.slots.keys())/PER_SPREAD)+2,pageIndex+1));
-    find("spread").innerHTML=Array.from({length:spreads},(_,i)=>
+    // Skip empty pairs, including holes in old binders. A partial page keeps every slot.
+    const starts=binder.spreads=binderSpreads(binder.slots,matches);
+    if(extraSpread!==null){
+      if(matches || spreadStart(pocket)!==extraSpread || starts.includes(extraSpread))extraSpread=null;
+      else starts.push(extraSpread);
+    }
+    if(!starts.includes(spreadStart(pocket)))pocket=starts.find(pos=>pos>pocket)??starts.at(-1);
+    const pageIndex=spreadIndex(),first=starts[pageIndex],spreads=starts.length;
+    find("spread").innerHTML=starts.map((_,i)=>
       `<option value="${i}" ${i===pageIndex?"selected":""}>Pages ${i*2+1}–${i*2+2}</option>`).join("");
     find("earlier").disabled=pageIndex===0;
-    find("later").disabled=pageIndex>=spreads-1;
+    const last=pageIndex===spreads-1;
+    const add=last && !matches && extraSpread===null && binder.slots.size>0 && spreads<slotLimit()/PER_SPREAD;
+    const next=find("later");
+    next.disabled=last && !add;
+    next.textContent=add?"+":"›";
+    next.title=add?"Add a pair of pages":"Next binder pages";
+    next.setAttribute("aria-label",next.title);
+    find("stashall").disabled=!binder.slots.size;
     find("spread").title=matches ? matches.length+" matches · Clear filters to move cards" : binder.slots.size+" displayed in your binder";
     find("dupecount").textContent=binder.spares;
     list.className="uv-list uv-binder uv-book";
     list.style.setProperty("--pocket-density",pocketDensity());
-    const edge=(dir,label)=>'<button type="button" class="uv-page-edge" data-turn="'+dir+'" aria-label="'+label+'" title="'+label+' · Drag or click"></button>';
+    const edge=(dir,label)=>'<button type="button" class="uv-page-edge" data-turn="'+dir+'" aria-label="'+label+'" title="'+label+' · Drag or click"><svg viewBox="0 0 14 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" aria-hidden="true"><path d="m3 5 7 7-7 7"/></svg></button>';
     const edges=edge(-1,pageIndex?"Previous page":"Close cover")+(pageIndex<spreads-1?edge(1,"Next page"):"");
     find("sheets").innerHTML='<div class="uv-spread">'+leaf(first)+'<div class="uv-spine" aria-hidden="true"><i></i><i></i><i></i><i></i></div>'+leaf(first+4)+edges+'</div>'+bookFront();
     positionBook();
@@ -6942,8 +8099,8 @@ void main(){
     const slots=[...changes.keys()];
     if(!slots.length){refresh(true);return;}
     if(binder.filtered)filterBinder(true);
-    const current=spreadIndex();
-    pocket=slots.find(n=>Math.floor(n/PER_SPREAD)===current)??slots[0];
+    const current=spreadStart(pocket);
+    pocket=slots.find(n=>spreadStart(n)===current)??slots[0];
     refresh(true);
     const count=slots.length===1?"1 card":slots.length+" cards";
     binderMessage(action==="place"?"Placed "+count+" in your binder.":
@@ -7134,7 +8291,40 @@ void main(){
     changeTray("box");
     find("rewards").focus({preventScroll:true});
   }
+  function bindStashAll(){
+    const prompt=find("stashprompt");
+    let expected;
+    find("stashall").onclick=()=>{
+      if(closedBook || dragging || turn || view || shop || !binder.slots.size)return;
+      expected=binder.slots;
+      const count=expected.size;
+      find("stashquestion").textContent="Move "+count+(count===1?" card":" cards")+
+        " from all binder pages to your card stash? "+(binder.filtered?"This includes cards hidden by filters. ":"")+
+        "Your sleeves stay on. Your page layout will be cleared.";
+      prompt.showModal();
+    };
+    prompt.onclose=()=>{expected=null;};
+    find("cancelstash").onclick=()=>prompt.close();
+    find("confirmstash").onclick=()=>{
+      const count=expected?.size;
+      let saved;
+      try { saved=stashBinder(expected); }
+      catch { find("stashquestion").textContent="Couldn’t save. Your binder is unchanged. Try again.";return; }
+      prompt.close();
+      if(!saved){
+        refresh(true);
+        binderMessage("Your binder changed. Review it and try again.");
+        return;
+      }
+      pocket=boxIndex=0;
+      savedPocket=extraSpread=null;
+      filterBinder(true);
+      openStash();
+      binderMessage("Moved "+count+(count===1?" card":" cards")+" to the card stash.");
+    };
+  }
   function wireBinder() {
+    bindStashAll();
     bindTable();
     bindSleeves();
     find("latch").onclick=toggleBook;
@@ -7151,8 +8341,20 @@ void main(){
     find("bookprice").onchange=find("bookfinish").onchange=()=>filterBinder();
     find("bookclear").onclick=()=>{filterBinder(true);find("bookprice").focus({preventScroll:true});};
     find("spread").onchange=e=>goSpread(Number(e.target.value));
-    find("earlier").onclick=()=>goSpread(Math.floor(pocket/PER_SPREAD)-1);
-    find("later").onclick=()=>goSpread(Math.floor(pocket/PER_SPREAD)+1);
+    find("earlier").onclick=()=>goSpread(spreadIndex()-1);
+    find("later").onclick=()=>{
+      if(turn || dragging || pageGrip)return;
+      const n=spreadIndex()+1;
+      if(n<binder.spreads.length)return goSpread(n);
+      if(find("later").disabled)return;
+      let start=binder.spreads.at(-1)+PER_SPREAD;
+      if(start>=slotLimit()){
+        start=0;
+        while(binder.spreads.includes(start))start+=PER_SPREAD;
+      }
+      extraSpread=pocket=start;
+      drawBinder();
+    };
     find("rewards").onclick=()=>{
       if(turn || dragging)return;
       if(tray==="rewards")return closeRewards();
@@ -7230,33 +8432,63 @@ void main(){
     }
     return recent;
   }
+  // Reserve space for each owned wrapper before adding thickness to the fan.
+  function pileWrappers(stock){
+    const types=[];
+    for(let depth=0;depth<9 && types.length<9;depth++){
+      const before=types.length;
+      for(let i=packs.length-1;i>=0;i--){
+        const p=packs[i];
+        const count=(stock.queue.get(p.id)?.count||0)+(stock.held.get(p.id)?.count||0);
+        if(depth<count)types.push(p.id);
+        if(types.length===9)break;
+      }
+      if(types.length===before)break;
+    }
+    return types.reverse();
+  }
   function packPile() {
     const n=snapshot.sealed;
     const pile=find("packpile");
-    // Show the top wrappers from each real stack, bounded for large inventories.
-    const types=packs.flatMap(p=>Array(Math.min(9,snapshot.queue.get(p.id)?.count||0)).fill(p.id)).slice(-9);
-    const carton=snapshot.queue.get(booster.id)?.carton,remaining=carton?.remaining||0;
-    if(carton?.stage==="open")prepareBoxPrints(carton.contents);
-    const stack=snapshot.queue.size+"#"+types.join("/")+"#"+remaining+"#"+carton?.stage+"#"+carton?.contents.join(",");
+    const types=pileWrappers(snapshot);
+    const front=(snapshot.queue.get(booster.id)||snapshot.held.get(booster.id))?.carton;
+    const cartons=front?snapshot.cartons.filter(c=>c!==front).slice(0,2).concat(front):[];
+    const boxes=snapshot.cartons.length,loose=snapshot.loosePacks.length;
+    const stack=[types.join("/"),boxes,loose,...cartons.map(c=>c.stage+":"+c.contents.join(","))].join("#");
     if (pile.dataset.amount===String(n) && pile.dataset.stack===stack) return;
     pile.dataset.stack=stack;
     const previous=Number(pile.dataset.amount);
     pile.dataset.amount=String(n);
-    pile.classList.toggle("uv-has-box",!!remaining);
-    const action=snapshot.queue.size>1?"Choose pack":remaining?boxAction(carton)+", "+remaining+" left":"Open a sealed pack";
-    const popup=snapshot.queue.size>1?' aria-haspopup="dialog"':"";
-    const button='<button type="button" data-stack-open'+popup+' aria-label="'+action+'" title="'+action+'">';
-    pile.innerHTML=remaining?button+displayBox(remaining,carton.stage,carton.contents)+'</button>' : n ? button+
-      types.map((id,i)=>{
+    pile.classList.toggle("uv-has-box",!!boxes);
+    pile.classList.toggle("uv-mixed-pile",!!boxes && !!loose);
+    const detail=find("pilecount");
+    detail.hidden=!boxes;
+    detail.textContent=boxes+(boxes===1?" box":" boxes")+(loose?" · "+loose+" loose":"");
+    const button='<button type="button" data-stack-open aria-haspopup="dialog" aria-label="View pack and box stash" title="Pack and box stash">';
+    const wrappers=types.map((id,i)=>{
         const depth=types.length-i-1,fan=depth/Math.max(4,types.length-1);
         return '<span class="uv-loose-pack" data-pack="'+id+'" style="--fan:'+fan+';--depth:'+depth+'">'+wrapArt(false)+'</span>';
-      }).join("")+
-      '</button>' : '<span class="uv-pack-space">'+insignia+'</span>';
+    }).join("");
+    const boxesArt=cartons.map((c,i)=>{
+      return `<span class="uv-pile-box" style="--depth:${cartons.length-1-i}">${displayBox(c.remaining,c.stage,c.contents)}</span>`;
+    }).join("");
+    pile.innerHTML=n?button+wrappers+boxesArt+'</button>':'<span class="uv-pack-space">'+insignia+'</span>';
     for(const node of pile.querySelectorAll(".uv-loose-pack")){
       tablePrint(node,packs.find(p=>p.id===node.dataset.pack));
     }
-    // Leave the carton’s centring and perspective intact while it lands.
-    if (n>previous && !reduced()) pile.lastElementChild?.lastElementChild?.animate([
+    const stackButton=pile.querySelector("[data-stack-open]");
+    if(boxes){
+      stackButton.onpointermove=e=>{
+        if(instantTurns() || e.pointerType==="touch")return;
+        const rect=stackButton.getBoundingClientRect();
+        const x=clamp01((e.clientX-rect.left)/rect.width),y=clamp01((e.clientY-rect.top)/rect.height);
+        stackButton.style.setProperty("--box-yaw",(-23+30*x).toFixed(1)+"deg");
+        stackButton.style.setProperty("--box-pitch",(-12-16*y).toFixed(1)+"deg");
+        stackButton.style.setProperty("--reflection",(100*(1-x)).toFixed(1)+"%");
+      };
+      stackButton.onpointerleave=()=>stackButton.removeAttribute("style");
+    }
+    if (n>previous && !reduced()) stackButton?.animate([
       {translate:"-8% -24%",rotate:"-9deg",opacity:0},
       {translate:"0 2%",rotate:"1deg",opacity:1,offset:.76},
       {translate:"0 0",rotate:"0deg",opacity:1}
@@ -7354,7 +8586,10 @@ void main(){
         const swap=find("list").querySelector('[data-pocket="'+from+'"] .uv-card');
         slideCard(target.getBoundingClientRect(),swap);
       }
-    } else if (tray==="box") slideCard(origin,find("deck").querySelector(".uv-card"),true);
+    } else if (tray==="box") {
+      // Animate the holder. Its inner print is rendered at twice the display size.
+      slideCard(origin,find("deck").querySelector(".uv-draw"),true);
+    }
   }
   function bindTable() {
     // The clear margins around the binder are also playmat.
@@ -7395,7 +8630,8 @@ void main(){
   // Each pocket column stays rigid. The transparent seam between them can
   // flex as the sheet travels over the rings. The verso contains real slots.
   let turn=null,pageGrip=null;
-  const spreadIndex=()=>Math.floor(pocket/PER_SPREAD);
+  let extraSpread=null;
+  const spreadIndex=()=>binder.spreads.indexOf(spreadStart(pocket));
   function stopTurn() {
     const id=pageGrip?.id;
     pageGrip=null;
@@ -7409,7 +8645,7 @@ void main(){
   function beginTurn(n) {
     const current=spreadIndex();
     if (closedBook || turn || find("list").querySelector(".uv-lid") || !Number.isInteger(n) || n<0 || n>=find("spread").options.length || n===current) return false;
-    if (instantTurns()) { pocket=n*PER_SPREAD;drawBinder();return false; }
+    if (instantTurns()) { pocket=binder.spreads[n];drawBinder();return false; }
     hideHint();
     const dir=n>current ? 1 : -1;
     const list=find("list"), book=list.querySelector(".uv-spread");
@@ -7423,7 +8659,7 @@ void main(){
     layer.inert=true;
     layer.style.cssText="left:"+left.offsetLeft+"px;top:"+left.offsetTop+"px;width:"+span+"px;height:"+left.offsetHeight+"px;perspective:"+span*3.7+"px";
     book.appendChild(layer);
-    const base=n*PER_SPREAD;
+    const base=binder.spreads[n];
     const buffer=document.createElement("template");
     buffer.innerHTML=leaf(base)+leaf(base+4);
     const [newLeft,newRight]=buffer.content.children;
@@ -7492,7 +8728,7 @@ void main(){
       if(commit && run.cover){
         closedBook=!closedBook;
         tray="box";
-      }else if(commit)pocket=run.target*PER_SPREAD;
+      }else if(commit)pocket=binder.spreads[run.target];
       drawBinder();
     }
     run.frame=requestAnimationFrame(frame);
@@ -7503,6 +8739,25 @@ void main(){
   function bindPageTurns(){
     const list=find("list");
     list.tabIndex=-1;
+    // Ignore touchpad inertia and let text fields, menus and the stash scroll normally.
+    let wheelDelta=0,lastWheel=-Infinity,lastFlip=-Infinity;
+    list.addEventListener("wheel",e=>{
+      if(closedBook || shop || view || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey ||
+          !e.deltaY || Math.abs(e.deltaX)>Math.abs(e.deltaY) ||
+          e.target.closest("input,select,textarea,dialog") || !e.target.closest(".uv-spread,.uv-flight,.uv-index-tab"))return;
+      e.preventDefault();
+      const now=performance.now();
+      if(now-lastWheel>140 || wheelDelta*e.deltaY<0)wheelDelta=0;
+      lastWheel=now;
+      if(turn || dragging || pageGrip || now-lastFlip<220)return;
+      wheelDelta+=e.deltaY*(e.deltaMode===1?18:e.deltaMode===2?100:1);
+      if(Math.abs(wheelDelta)<32)return;
+      const next=spreadIndex()+Math.sign(wheelDelta);
+      wheelDelta=0;
+      if(next<0 || next>=binder.spreads.length)return;
+      lastFlip=now;
+      goSpread(next);
+    },{passive:false});
     let suppress=false;
     // Only the hardware catches this moving reflection. Leave no idle animation.
     let metalFrame=0, pointer=null, litTab=null;
@@ -7525,6 +8780,12 @@ void main(){
         const e=pointer;
         const tab=e.target.closest(".uv-index-tab");
         if(tab!==litTab)dimTab();
+        const edge=e.target.closest(".uv-page-edge");
+        if(edge && !pageGrip){
+          const r=edge.getBoundingClientRect();
+          edge.style.setProperty("--edge-y",(100*clamp01((e.clientY-r.top)/r.height)).toFixed(1)+"%");
+          return;
+        }
         if(tab){
           const box=tab.getBoundingClientRect();
           if(!box.width || !box.height)return;
@@ -7612,7 +8873,7 @@ void main(){
       }
     },true);
     dialog.addEventListener("keydown",e=>{
-      if(closedBook || find("main").hidden || shop || sleeveDrag || e.target.matches("input,select,textarea"))return;
+      if(find("stashprompt").open || find("pricepanel").matches(":popover-open") || closedBook || find("main").hidden || shop || sleeveDrag || e.target.matches("input,select,textarea"))return;
       if(e.key==="ArrowLeft" || e.key==="ArrowRight"){
         e.preventDefault();
         if(!turn)goSpread(spreadIndex()+(e.key==="ArrowRight"?1:-1));
@@ -7637,7 +8898,7 @@ void main(){
   }
   function bindPickup(main) {
     main.addEventListener("pointerdown",event=>{
-      if(closedBook || binder.filtered || turn || pageGrip || dragging || !event.isPrimary || event.button!==0)return;
+      if(event.ctrlKey || closedBook || binder.filtered || turn || pageGrip || dragging || !event.isPrimary || event.button!==0)return;
       const home=event.target.closest("[data-print-key],[data-pocket]");
       if(!home)return;
       const key=home.dataset.printKey || binder.slots.get(Number(home.dataset.pocket));
@@ -7712,13 +8973,21 @@ void main(){
           <button type="button" data-v-walletopen aria-haspopup="dialog"><svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7V5l-2-2-13 2c-2 .3-2 3 0 3h16v12H5q-2 0-2-2V7m18 5h-6q-2 2 0 4h6"/><circle cx="16.5" cy="14" r=".5"/></svg>Wallet <b data-v-wallet></b></button>
           <button type="button" data-v-album aria-pressed="true">${bookIcon}Binder</button>
         </div>
-        <button type="button" class="uv-latch" data-v-latch aria-controls="uv-book" aria-expanded="true">Close binder</button>
+        <div class="uv-binder-actions">
+          <button type="button" class="uv-price-check" data-v-pricecheck popovertarget="uv-price-panel" aria-haspopup="dialog" title="View progress and upcoming price and drop rate updates">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.65" aria-hidden="true"><path d="M20 8a9 9 0 0 0-16-1M20 3v5h-5M4 16a9 9 0 0 0 16 1M4 21v-5h5M8 12l3 3 5-6"/></svg>
+            Price check <b data-v-checkcount></b>
+          </button>
+          <button type="button" class="uv-latch" data-v-latch aria-controls="uv-book" aria-expanded="true">Close binder</button>
+        </div>
         <div class="uv-total"><b data-v-total></b><span data-v-foils></span><progress aria-label="Cards in binder" data-v-progress max="${catalogue.length}"></progress></div>
       </header>
       <div class="uv-main uv-album" data-v-main>
         <div class="uv-banner">
           <div class="uv-pack-icon" data-v-packpile></div>
           <div class="uv-pack-info"><strong data-v-boxes></strong>
+            <small data-v-pilecount hidden></small>
+            <button type="button" class="uv-button" data-v-refundopen aria-haspopup="dialog" hidden>Refund offer</button>
             <p class="uv-hint" data-v-notice role="status"></p>
           </div>
           <div class="uv-timed" title="One roll every ${CARD_INTERVAL/60000} minutes, including time in the tray. Each miss raises your odds until you earn a pack. Guaranteed within ${CARD_PACK_ODDS.length*CARD_INTERVAL/60000} minutes.">
@@ -7726,15 +8995,11 @@ void main(){
             <progress data-v-timerbar aria-label="Time toward next pack roll" max="${CARD_INTERVAL}"></progress>
             <span data-v-packchance></span><br><span data-v-packstep></span>
           </div>
-          <div class="uv-actions">
-            <button type="button" class="uv-button uv-open" data-v-open>Open pack</button>
-          </div>
         </div>
         <div class="uv-ledger">
           <span data-v-guide role="status"></span>
         </div>
         <aside class="uv-tray" aria-label="Card stack" data-v-tray>
-          ${priceMeter("packprices")}
           <div class="uv-box" data-v-case>
             <button type="button" class="uv-button uv-count-action" data-v-stashopen aria-controls="uv-stash" hidden>
               <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M2 2h6v6H2zM12 2h6v6h-6zM2 12h6v6H2zM12 12h6v6h-6z"/></svg>
@@ -7764,18 +9029,12 @@ void main(){
         </aside>
         <div class="uv-list" id="uv-book" data-v-list aria-label="Unique items">
           <div class="uv-bookbar" data-v-booknav role="group" aria-label="Binder tabs">
-            <div class="uv-book-pages">
+            <div class="uv-book-pages" role="group" aria-label="Pages and filters">
               <div class="uv-turnleaf uv-index-tab">
                 <button type="button" data-v-earlier aria-label="Previous binder pages">‹</button>
                 <select data-v-spread aria-label="Binder pages"></select>
                 <button type="button" data-v-later aria-label="Next binder pages">›</button>
               </div>
-              <label class="uv-index-tab uv-index-search">
-                <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="m12.2 12.2 5 5"/></svg>
-                <input type="search" data-v-booksearch aria-label="Search binder" placeholder="Search binder" spellcheck="false" autocomplete="off">
-              </label>
-            </div>
-            <div class="uv-book-filters" role="group" aria-label="Binder filters">
               <label class="uv-index-tab uv-index-price">
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h7l7 7-6 6-8-7z"/><circle cx="7" cy="8" r="1.3"/></svg>
                 <select data-v-bookprice aria-label="Sort by sell value" title="Sell value including foil bonuses">
@@ -7790,7 +9049,17 @@ void main(){
                   ${finishes.map(f=>'<option value="'+f.id+'">'+f.name+'</option>').join("")}
                 </select>
               </label>
+            </div>
+            <div class="uv-book-filters" role="group" aria-label="Search and stash">
               <button class="uv-index-tab uv-index-reset" type="button" data-v-bookclear title="Clear filters and return to your page" hidden></button>
+              <label class="uv-index-tab uv-index-search">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="m12.2 12.2 5 5"/></svg>
+                <input type="search" data-v-booksearch aria-label="Search binder" placeholder="Search binder" spellcheck="false" autocomplete="off">
+              </label>
+              <button type="button" class="uv-index-tab uv-index-stash" data-v-stashall aria-label="Send all to card stash" title="Send all binder cards to the card stash" aria-haspopup="dialog">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 9v8h14V9M2 6h16v3H2zM8 12h4"/></svg>
+                <span>Send all<span> to stash</span></span>
+              </button>
             </div>
           </div>
           <div data-v-sheets></div>
@@ -7846,42 +9115,53 @@ void main(){
           <h3>Drop rates</h3>
         </div>
         <div class="uv-rate-table">
-          <p data-v-basis></p>
-          <p data-v-oddsrule></p>
+          <div class="uv-rate-packs" data-v-ratepacks role="group" aria-label="Choose a pack to see its drop rates">
+            ${rateProducts.map(p=>`<button type="button" class="uv-button" data-rate-pack="${p.id}">
+              ${rateArt(p)}
+              <span>${p.name}<b data-rate-price></b></span></button>`).join("")}
+          </div>
+          <div class="uv-rate-info" aria-live="polite">
+            <span data-v-ratecontents></span><strong data-v-ratefinish></strong>
+          </div>
+          <div class="uv-rate-overview" data-v-rateoverview>
+            <strong data-v-ratetotal></strong>
+            <span data-v-oddsrule></span>
+            <strong data-v-highrate></strong>
+          </div>
           <div class="uv-brackets">
+            <div data-v-bands></div><div data-v-divbands></div>
+          </div>
+          <div class="uv-brackets uv-rate-extra">
             <div>
-              <table>
-                <thead><tr><th>Under 1 Div &amp; estimates</th><th>Cards</th><th>Weight</th><th>Per card</th><th>Any in range</th></tr></thead>
-                <tbody data-v-bands></tbody>
-              </table>
+              <details data-v-bonusroll><summary>+1 currency card · Separate bonus roll</summary>
+                <p class="uv-pack-rules">Standard, Exalt, Divine and Mirror each include one independent currency card. Item boosts and foil odds do not affect this roll.</p>
+                <div data-v-currencyodds></div>
+              </details>
               <dl class="uv-rate-summary">
                 <dt>Earn a pack</dt><dd>One roll every ${CARD_INTERVAL/60000} min with Cards enabled, including idle time. A pack is guaranteed within ${CARD_PACK_ODDS.length*CARD_INTERVAL/60000} min.</dd>
                 <dt>Roll chances</dt><dd>${CARD_PACK_ODDS.map(packPercent).join(" → ")}<br>Each miss raises the odds. A winning roll resets them.</dd>
-                <dt>Pack contents</dt><dd>Turn a pack over for its contents and odds.</dd>
-                <dt>Trade 5 spares</dt><dd>Value-based item odds · ${TRADE_FOIL_CHANCE*100}% foil</dd>
+                <dt>Trade 5 spares</dt><dd>Value-based odds · ${TRADE_FOIL_CHANCE*100}% foil · Special <span data-v-tradesp></span></dd>
+                <dt>Daily spin</dt><dd>${wheelPrizes.map(p=>p.chance+"% "+p.name.replace(" Pack","")).join(" · ")}</dd>
               </dl>
-              <details><summary>Currency Pack · 11 draws</summary>
-                <table><thead><tr><th>Card</th><th>Sell for</th><th>Per slot</th></tr></thead>
-                <tbody data-v-weightedodds></tbody></table>
-              </details>
-              <details><summary>Standard, Exalt, Divine and Mirror packs · 1 bonus currency</summary>
-                <table><thead><tr><th>Card</th><th>Sell for</th><th>Per pack</th></tr></thead>
-                <tbody data-v-currencyodds></tbody></table>
-              </details>
             </div>
-            <table>
-              <thead><tr><th>1 Div and up</th><th>Cards</th><th>Weight</th><th>Per card</th><th>Any in range</th></tr></thead>
-              <tbody data-v-divbands></tbody>
-            </table>
+            <div>
+              <table class="uv-pack-rates" aria-label="Item finish odds by pack">
+                <thead><tr><th>Item odds</th><th>Slot</th><th>Standard</th><th>Any foil</th><th>Special Holofoil</th></tr></thead>
+                <tbody data-v-packrates></tbody>
+              </table>
+              <p class="uv-pack-rules">Any foil includes Special Holofoils. The first 9 Standard and Exalt items and the first 8 Divine items are non-foil. Specials have a separate pool and do not use regular item weights.</p>
+            </div>
           </div>
+          <p data-v-basis></p>
         </div>
       </section>
-      <section class="uv-trade" data-v-trade aria-label="Trade duplicates" hidden>
-        <div class="uv-result-head">
+      <dialog class="uv-shop uv-trade" data-v-trade aria-labelledby="uv-trade-heading">
+        <header>
+          <div><div class="uv-label">SSE · Card collection</div><h3 id="uv-trade-heading">Trade duplicates</h3></div>
           <button type="button" class="uv-back" data-v-exit>Back to shop</button>
-          <h3>Trade duplicates</h3>
           <span data-v-available></span>
-        </div>
+          <button type="button" class="uv-shopclose" data-v-tradeclose aria-label="Close trade">×</button>
+        </header>
         <div class="uv-counter">
           <div class="uv-stock">
             <div class="uv-pickers">
@@ -7909,13 +9189,84 @@ void main(){
             </div>
           </div>
         </div>
-      </section>
-      <dialog class="uv-pack-picker" data-v-packpicker aria-labelledby="uv-picker-title">
+        ${cardFrame}
+      </dialog>
+      <div class="uv-price-panel" data-v-pricepanel popover="auto" role="dialog" id="uv-price-panel" aria-labelledby="uv-price-title">
+        ${cardFrame}
         <header>
-          <h3 id="uv-picker-title">Choose pack</h3>
-          <button type="button" class="uv-shopclose" data-v-pickerclose aria-label="Close pack selection">×</button>
+          <h3 id="uv-price-title">Price check</h3>
+          <button type="button" class="uv-button" popovertarget="uv-price-panel" popovertargetaction="hide" aria-label="Close price check">×</button>
         </header>
-        <div class="uv-pack-choices" data-v-packchoices></div>
+        <div class="uv-price-heading"><span data-v-checkstate></span><b data-v-tradeprogress></b></div>
+        <progress data-v-tradebar max="100" value="0" aria-label="Price check progress"></progress>
+        <dl>
+          <dt>poe.ninja <small>Hourly</small></dt><dd data-v-nextninja></dd>
+          <dt>Missing items <small>Trade · 4h</small></dt><dd data-v-nexttrade></dd>
+          <dt>Drop rates <small>On new prices</small></dt><dd data-v-nextodds></dd>
+        </dl>
+      </div>
+      <dialog class="uv-sound-panel uv-stash-prompt" data-v-stashprompt aria-labelledby="uv-stash-title" aria-describedby="uv-stash-question">
+        ${cardFrame}
+        <h3 id="uv-stash-title">Send all to card stash?</h3>
+        <p id="uv-stash-question" data-v-stashquestion role="status"></p>
+        <div><button type="button" class="uv-button" data-v-cancelstash autofocus>Cancel</button>
+          <button type="button" class="uv-button uv-open" data-v-confirmstash>Send all to stash</button></div>
+      </dialog>
+      <dialog class="uv-sound-panel uv-refund" data-v-refund aria-labelledby="uv-refund-title">
+        ${cardFrame}
+        <header><h3 id="uv-refund-title">Pack refund offer</h3>
+          <button class="uv-shopclose" type="button" data-v-refundclose aria-label="Close refund offer" autofocus>×</button></header>
+        <p>Return any of these packs or boxes from before the update for Divines, including free rewards. You can also keep them and open them later.</p>
+        <div class="uv-refund-head"><label><input type="checkbox" data-v-refundall>Select all unlocked</label><span>Refund</span></div>
+        <div data-v-refundlist></div>
+        <div class="uv-refund-sum">You receive <strong data-v-refundtotal aria-live="polite"></strong></div>
+        <p data-v-refundnote role="status"></p>
+        <div class="uv-refund-actions"><button type="button" class="uv-button" data-v-refundcancel>Keep items</button>
+          <button type="button" class="uv-button uv-open" data-v-refundaccept disabled>Review refund</button></div>
+      </dialog>
+      <dialog class="uv-shop uv-pack-picker" data-v-packpicker aria-labelledby="uv-picker-title">
+        <header>
+          <button class="uv-back" type="button" data-v-stashback>Back to stash</button>
+          <div><div class="uv-label">SSE · Card collection</div><h3 id="uv-picker-title">Pack &amp; box stash</h3></div>
+          <div class="uv-tabs" aria-label="Show in stash">
+            ${["All","Packs","Boxes","Locked"].map(label=>`<button type="button" data-stash-group="${label.toLowerCase()}">${label} <b></b></button>`).join("")}
+          </div>
+          <button type="button" class="uv-shopclose" data-v-pickerclose aria-label="Close pack stash">×</button>
+        </header>
+        <div class="uv-pack-shelf">
+          <div class="uv-shelf-list">
+            <div class="uv-stack-nav" data-v-stacknav hidden>
+              <button class="uv-back" type="button" data-v-stackback>All stacks</button>
+              <strong data-v-stacktitle></strong>
+            </div>
+            <div class="uv-pack-choices" data-v-packchoices></div>
+            <div class="uv-shelf-page" data-v-shelfpage hidden>
+              <button class="uv-tool" type="button" data-v-shelfprev aria-label="Previous stash page">‹</button>
+              <span data-v-shelflabel aria-live="polite"></span>
+              <button class="uv-tool" type="button" data-v-shelfnext aria-label="Next stash page">›</button>
+            </div>
+          </div>
+          <section class="uv-stash-preview" data-v-packdetail aria-labelledby="uv-collect-title">
+            <button type="button" class="uv-tool uv-stash-inspect" data-v-packinspect>
+              <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="m12 12 6 6M5 8h6M8 5v6"/></svg>Inspect
+            </button>
+            <div class="uv-product-stage" data-v-packmodel></div>
+            <div class="uv-preview-caption" data-v-packcaption aria-live="polite">
+              <h4 data-v-packname id="uv-collect-title"></h4><p data-v-packcontents></p>
+            </div>
+            <div class="uv-stash-actions" data-v-stashactions>
+              <button type="button" class="uv-button uv-open uv-view-stack" data-v-viewstack hidden>${viewStackLabel}</button>
+              <button type="button" class="uv-button" data-v-stashhold></button>
+              <button type="button" class="uv-button uv-open" data-v-stashtear></button>
+            </div>
+          </section>
+        </div>
+        <footer><button class="uv-tool" type="button" data-v-stashrefund aria-haspopup="dialog" hidden>Refund offer</button>
+          <span data-v-packfeedback role="status"></span>
+          <button class="uv-tool" type="button" data-v-stashpeek hidden>Inspect inside</button>
+          <small>Click or drag the preview to turn it over.</small>
+        </footer>
+        ${cardFrame}
       </dialog>
       <section class="uv-cinema uv-packs" data-v-pack aria-label="Card pack" hidden></section>
       <section class="uv-cinema" data-v-cinema aria-label="Card reveal" hidden></section>
@@ -7985,13 +9336,41 @@ void main(){
           <div><div class="uv-label">SSE · Card collection</div><h3 id="uv-shop-heading">Card shop</h3></div>
           <div class="uv-tabs" data-v-shopnav aria-label="Card shop">
             <button type="button" data-v-buymode>Packs</button>
+            <button type="button" data-v-bountymode>Bounty Board</button>
             <button type="button" data-v-sellmode>Sell cards</button>
           </div>
-          <button type="button" class="uv-button uv-bank" data-v-shopwallet title="Exchange currencies for Divines in Wallet">Wallet <b data-v-bank></b></button>
+          <button type="button" class="uv-button uv-bank" data-v-shopwallet title="Exchange currencies for Exalts or Divines">Wallet <b data-v-bank></b></button>
           <button type="button" class="uv-shopclose" data-v-shopclose aria-label="Close shop">×</button>
         </header>
         <div class="uv-shop-inner" data-v-shopinner>
           <div data-v-stock class="uv-shop-packs"></div>
+          <section data-v-bounties class="uv-bounties" aria-labelledby="uv-wanted-title" hidden>
+            <div class="uv-bounty-head">
+              <div><span data-v-bountycount></span><span data-v-bountytime></span></div>
+              <h4 id="uv-wanted-title" data-v-wheeltitle>Wanted today</h4>
+              <button type="button" class="uv-button" data-v-wheeltoggle aria-controls="uv-spin">Daily spin</button>
+            </div>
+            <p data-v-bountyrule>Turn in one Standard copy from your card stash for <b>${bountyMultiplier}× the shop price</b>.</p>
+            <div class="uv-wanted" data-v-wanted></div>
+            <div class="uv-spin" data-v-spinpanel id="uv-spin" hidden>
+              <div class="uv-wheel" aria-hidden="true">
+                <div class="uv-wheel-track"><div class="uv-spin-disc" data-v-spindisc style="background:conic-gradient(${wheelSlices.map(s=>
+                  'var(--wheel-'+s.id+') '+s.start+'% '+s.end+'%').join(",")})">
+                  ${wheelSlices.map(s=>`<i style="transform:rotate(${s.angle}deg)" data-sector="${s.id}">
+                    <img alt="" loading="lazy" draggable="false" src="rank-coins/shop-${s.id}.png"></i>`).join("")}
+                </div></div>
+                <span></span>
+              </div>
+              <div class="uv-prizes">
+                <div class="uv-label">Pack odds</div>
+                <div data-v-prizeodds>${wheelPrizes.map(p=>`<div data-prize="${p.id}" style="--prize-color:var(--wheel-${p.id})">
+                  <img alt="" loading="lazy" src="rank-coins/shop-${p.id}.png" draggable="false">${p.name}<b>${p.chance}%</b>
+                </div>`).join("")}</div>
+                <div role="status" data-v-spinstatus></div>
+                <button type="button" class="uv-button uv-open" data-v-spinbutton>Spin for free</button>
+              </div>
+            </div>
+          </section>
           <section class="uv-product-view" data-v-product aria-label="Inspect pack" hidden></section>
           <div class="uv-shop-tools" data-v-shoptools>
             <button type="button" class="uv-button uv-count-action" data-v-exchange>
@@ -8011,7 +9390,7 @@ void main(){
                 ${finishes.map((f,i)=>`<option value="${i}">${f.name}</option>`).join("")}
                 <option value="mirror">Mirror foil</option>
               </select>
-              <button type="button" class="uv-button" data-v-spareonly title="Keep one of each finish. Replaces your current selection.">Select spares</button>
+              <button type="button" class="uv-button" data-v-spareonly title="Keep filed cards and one of each foil. Keep one Standard if you have no foil. Replaces your selection.">Select spares</button>
               <button type="button" class="uv-button" data-v-selectsale title="Select all copies in these results. Replaces your current selection.">Select all</button>
             </div>
             <div class="uv-sale-list" data-v-salelist></div>
@@ -8035,7 +9414,7 @@ void main(){
           <div class="uv-bank">Divine balance <b data-v-wallettotal></b></div>
           <button type="button" class="uv-shopclose" data-v-walletclose aria-label="Close wallet">×</button>
         </header>
-        <div class="uv-shop-inner"><div class="uv-currency-desk" data-v-swap></div></div>
+        <div class="uv-shop-inner"><div class="uv-currency-desk simple-exchange" data-v-swap></div></div>
         <footer><div data-v-walletnote role="status"></div><small>Collection only · No in-game currency or trades</small></footer>
         ${cardFrame}
       </dialog>
@@ -8043,9 +9422,19 @@ void main(){
       <div class="uv-tip" data-v-tip role="tooltip" id="uv-stats" hidden></div>`;
     wireBinder();
     wireShop();
+    bindPriceCheck();
     find("odds").onclick=()=>{closeShop();showRates(true);};
+    find("ratepacks").onclick=e=>{
+      const button=e.target.closest("button[data-rate-pack]");
+      if(!button)return;
+      rateProduct=rateProducts.find(p=>p.id===button.dataset.ratePack);
+      syncMarket();
+      tierOdds();
+    };
     find("return").onclick=()=>showRates(false);
     find("exchange").onclick=()=>{closeShop();openExchange();};
+    find("tradeclose").onclick=leaveExchange;
+    find("trade").oncancel=dismissLayer;
     find("exit").onclick=()=>{leaveExchange();openShop();find("exchange").focus({preventScroll:true});};
     find("lookup").oninput=filterSpares;
     find("sort").onchange=()=>{
@@ -8070,17 +9459,66 @@ void main(){
     find("review").onclick=()=>reviewTrade(true);
     find("edit").onclick=()=>reviewTrade(false);
     find("confirm").onclick=confirmTrade;
-    find("open").onclick = () => unseal();
     const picker=find("packpicker");
-    find("pickerclose").onclick=()=>picker.close();
+    find("refundopen").onclick=find("stashrefund").onclick=showRefundOffer;
+    find("refundclose").onclick=()=>find("refund").close();
+    find("refund").onclose=()=>{
+      if(find("refund").open)return;
+      find("refundlist").replaceChildren();
+      for(const name of ["refundaccept","refundcancel"])find(name).onclick=null;
+      for(const name of ["refundall","refundlist"])find(name).onchange=null;
+    };
+    find("packinspect").onclick=()=>zoomStash(picker,true);
+    find("stashback").onclick=()=>zoomStash(picker,false);
+    find("stackback").onclick=()=>viewStack(picker,null);
+    find("viewstack").onclick=()=>viewStack(picker,picker.selected);
+    find("pickerclose").onclick=()=>picker.hasAttribute("data-inspecting")?zoomStash(picker,false):picker.close();
+    picker.oncancel=e=>{e.preventDefault();backStash(picker);};
+    picker.onclose=()=>{
+      if(picker.open)return;
+      clearStashPreview(picker);
+      if(!packRun && dialog?.isConnected)press?.wake();
+    };
+    find("shelfprev").onclick=()=>paintStash(picker,picker.page-1);
+    find("shelfnext").onclick=()=>paintStash(picker,picker.page+1);
     picker.onclick=event=>{
-      const choice=event.target.closest("[data-choose-owned]");
-      if(choice && picker.open){
+      if(!picker.open)return;
+      const tab=event.target.closest("[data-stash-group]");
+      const tile=event.target.closest("[data-pack-slot]");
+      const entry=tile?picker.entries[tile.dataset.packSlot]:picker.selected;
+      const pin=event.target.closest("[data-hold]");
+      if(tab){
+        picker.filter=tab.dataset.stashGroup;
+        picker.stack=null;
+        find("packfeedback").textContent="";
+        paintStash(picker,0);
+      }else if(entry && event.target.closest("[data-view-stack]")){
+        viewStack(picker,entry);
+      }else if(pin && entry){
+        const locked=pin.dataset.hold==="true";
+        try{
+          const ok=holdPack(entry.product.id,locked,entry.receipt);
+          if(ok)picker.selected=entry;
+          find("packfeedback").textContent=ok?entry.product.name+(locked?" locked.":" unlocked."):"Your stash changed. Select again.";
+        }catch{
+          find("packfeedback").textContent="Couldn’t save. Your stash is unchanged.";
+          return;
+        }
+        refresh(true);
+      }else if(tile && entry){
+        picker.selected=entry;
+        for(const button of picker.querySelectorAll(".uv-stash-select")){
+          button.setAttribute("aria-pressed",String(tile.contains(button)));
+        }
+        find("packfeedback").textContent="";
+        inspectSavedPack(picker,entry);
+      }else if(entry && event.target.closest("[data-choose-owned]") && !entry.locked){
         picker.close();
-        unseal(choice.dataset.chooseOwned);
+        clearStashPreview(picker);
+        unseal(entry.product.id,null,entry.receipt);
       }else if(event.target===picker){
         const r=picker.getBoundingClientRect();
-        if(event.clientX<r.left || event.clientX>r.right || event.clientY<r.top || event.clientY>r.bottom)picker.close();
+        if(event.clientX<r.left || event.clientX>r.right || event.clientY<r.top || event.clientY>r.bottom)backStash(picker);
       }
     };
     find("back").onclick = leaveItem;
@@ -8141,6 +9579,10 @@ void main(){
         const pos=Number(slot.dataset.pocket);
         pocket=binder.filtered ? binder.filtered.findIndex(match=>match.slot===pos) : pos;
         const row=binder.prints.get(binder.slots.get(pos));
+        if(row && event.ctrlKey && event.button===0){
+          commitPocket(pos,null);
+          return;
+        }
         paintTray();
         if(row)inspect(row.item,row.rank>0,"binder",finishes[row.rank].id,pos);
         return;
@@ -8223,7 +9665,10 @@ void main(){
       }
     }, true);
     function dismissLayer(event) {
-      if(find("packpicker")?.open){event.preventDefault();find("packpicker").close();}
+      if(find("refund").open){event.preventDefault();find("refund").close();}
+      else if(find("pricepanel").matches(":popover-open")){event.preventDefault();find("pricepanel").hidePopover();}
+      else if(find("stashprompt").open){event.preventDefault();find("stashprompt").close();}
+      else if(find("packpicker")?.open){event.preventDefault();backStash(find("packpicker"));}
       else if(find("soundpanel")?.open){event.preventDefault();find("soundpanel").close();}
       else if (shop) { event.preventDefault(); backShop(); }
       else if(sleeveDrag){event.preventDefault();releaseSleeve();}
@@ -8258,6 +9703,7 @@ void main(){
     let displayDensity=window.devicePixelRatio;
     window.addEventListener("resize",()=>{
       if (!dialog?.isConnected) return;
+      if(find("pricepanel").matches(":popover-open"))positionPriceCheck();
       releaseSleeve();
       hideHint();
       // Card geometry is responsive CSS. Only a DPI change affects native icon pixels.
@@ -8271,7 +9717,11 @@ void main(){
   }
 
   function leaveCollection() {
-    if(find("packpicker")?.open)find("packpicker").close();
+    if(find("refund")?.open)find("refund").close();
+    if(find("packpicker")?.open){
+      find("packpicker").close();
+      clearStashPreview(find("packpicker"));
+    }
     closeShop();
     releaseSleeve();
     stopTurn();
@@ -8285,7 +9735,7 @@ void main(){
     surface?.destroy();
     surface=null;
     press?.dispose();
-    press=undefined;
+    press=pendingPrints=undefined;
     discardFilm();
     wrapperImages=null;
     packMesh=null;
@@ -8295,7 +9745,7 @@ void main(){
     clearStacks();
     find("deck").replaceChildren();
     loose=[];
-    snapshot=binder=dragging=null;
+    snapshot=binder=dragging=displayedMarket=null;
     closedBook=false;tray="box";
     document.dispatchEvent(new Event("sse-vault-visibility"));
   }
@@ -8316,34 +9766,44 @@ void main(){
       }
       return;
     }
-    const changed=syncMarket();
-    if(quoteOnly || packRun?.phase==="sealed")updatePackLock();
-    if(changed && !find("rates").hidden)tierOdds();
+    syncMarket();
+    // Another consumer (e.g. a pack draw) may have rebuilt the table first.
+    const changed=displayedMarket!==market;
+    displayedMarket=market;
+    if(changed || quoteOnly || packRun?.phase==="sealed")updatePackLock();
+    if(changed && !find("rates").hidden && snapshot?.bountyDay===bountyDay())tierOdds();
+    if(changed && tooltipTarget && !find("tip").hidden){
+      const item=collectible(tooltipTarget.dataset.uvId);
+      if(item)find("dropinfo").textContent=dropInfo(item);
+    }
     paintPullPrices();
     if(view && !view.comparing && !opening)paintInspectPrice();
-    // A trade reply changes no receipts. Preserve a page turn, a dragged
-    // card and the shop's scroll position while pack checks are running.
-    if(quoteOnly && snapshot){
-      if(changed && shop && !shop.confirm && !shop.swapping)paintShop();
+    // Keep Inspect, its open stats and the binder intact during both hourly
+    // updates and individual trade replies. Only re-sort visible lists.
+    const current=quoteOnly && snapshot?.bountyDay===bountyDay()?snapshot:inventory(collectionReceipts());
+    if(current===snapshot || (!force && snapshot && current.bountyDay===snapshot.bountyDay && current.standardBought===snapshot.standardBought && sameFunds(current.funds,snapshot.funds) && current.sealed===snapshot.sealed && current.next===snapshot.next &&
+        current.counts.size===snapshot.counts.size && current.foils===snapshot.foils && current.spares===snapshot.spares &&
+        [...current.counts].every(([id,c])=>c.copies===snapshot.counts.get(id)?.copies && c.foil===snapshot.counts.get(id)?.foil && c.versions===snapshot.counts.get(id)?.versions))){
+      if(changed && shop && !shop.confirm && (!shop.swapping || !quoteOnly))paintShop();
       if(changed && exchange)listSpares();
-      if(changed && !turn && !pageGrip && !dragging){
+      if(changed && !find("main").hidden && !turn && !pageGrip && !dragging){
         if(find("bookprice").value)drawBinder();
         else if(tray==="cards" && stashSort==="price")paintOwned();
       }
       return;
     }
-    const current=inventory(collectionReceipts());
-    if (!force && !changed && snapshot && sameFunds(current.funds,snapshot.funds) && current.sealed===snapshot.sealed && current.next===snapshot.next &&
-        current.counts.size===snapshot.counts.size && current.foils===snapshot.foils && current.spares===snapshot.spares &&
-        [...current.counts].every(([id,c])=>c.copies===snapshot.counts.get(id)?.copies && c.foil===snapshot.counts.get(id)?.foil && c.versions===snapshot.counts.get(id)?.versions)) return;
+    const newDay=snapshot && snapshot.bountyDay!==current.bountyDay;
     snapshot=current;
+    if(newDay && !find("rates").hidden)tierOdds();
+    if(newDay)shop?.confirm?.update?.();
     if(packRun)paintNextPack();
-    if(find("packpicker")?.open)choosePack(current);
+    const picker=find("packpicker");
+    // An award can grow the stack during inspection. Keep the same copy on screen until Back.
+    if(picker?.open && !picker.hasAttribute("data-inspecting"))choosePack(current);
     find("boxes").textContent = current.sealed + (current.sealed===1 ? " sealed pack" : " sealed packs");
-    find("open").disabled=!current.sealed;
-    find("open").setAttribute("aria-haspopup",current.queue.size>1?"dialog":"false");
-    if(current.queue.size>1)find("open").textContent="Choose pack";
-    else if(current.queue.has(booster.id))find("open").textContent=boxAction(current.queue.get(booster.id).carton);
+    const hasOffer=receipt=>receipt?.edition==null && refundDivines.has(receipt?.type);
+    find("refundopen").hidden=find("stashrefund").hidden=!(current.loosePacks.some(box=>hasOffer(box.purchase)) ||
+      current.cartons.some(carton=>hasOffer(carton.receipt)));
     // The toolbar and shop show only what can be spent without an exchange.
     find("wallet").innerHTML=money("divine",current.funds.divine/SCALE,"balance");
     find("wallet").title="Divine balance · Open Wallet to exchange currencies";
