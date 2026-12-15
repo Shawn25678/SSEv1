@@ -1124,7 +1124,12 @@
     return [bonus,...log.uniqueBox.extraCards,log.uniqueBox];
   }
   let view = null, focusReturn, tooltipTarget, surface, hoverTimer, stashPreview;
-  const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let motionPreference;
+  const reduced = () => (motionPreference??=matchMedia("(prefers-reduced-motion: reduce)")).matches;
+  // Only hand-controlled turns and tilt are opt-in. Flashes, particle loops
+  // and automatic reveals still respect the system's reduced-motion setting.
+  const instantTurns = () => reduced() && state.poe2SmoothTurns!==true;
+  function syncTurns(){dialog?.toggleAttribute("data-smooth-turns",!instantTurns());}
   let packRun=null;
   // The desktop host can park a still-visible WebView off screen. Listen
   // for both signals, independently of the collection clock and price cache.
@@ -1178,10 +1183,10 @@
         wrap.style.setProperty("--pitch",(restPitch-v*12)+"deg");
       }
     };
-    if(!film && !reduced())aim(0,0);
+    if(!film && !instantTurns())aim(0,0);
     wrap.onpointerleave=()=>{wrap.style.removeProperty("--reflection");aim(0,0);};
     wrap.addEventListener("pointermove",e=>{
-      if(reduced() || e.pointerType==="touch" || wrap.classList.contains("tearing"))return;
+      if(instantTurns() || e.pointerType==="touch" || wrap.classList.contains("tearing"))return;
       const r=wrap.getBoundingClientRect(),x=(e.clientX-r.left)/r.width,y=(e.clientY-r.top)/r.height;
       wrap.style.setProperty("--reflection",(100*clamp01(1-x)).toFixed(1)+"%");
       aim(2*x-1,2*y-1);
@@ -1236,7 +1241,7 @@
       if(change)flip();
       const at=performance.now();
       const step=now=>{
-        const t=reduced()?1:clamp01((now-at)/210);
+        const t=instantTurns()?1:clamp01((now-at)/210);
         if(t>=1 || !host.isConnected || !host.getClientRects().length)return clear();
         pose(end+(start-end)*(1-t)**3);
         frame=requestAnimationFrame(step);
@@ -1271,7 +1276,7 @@
         host.setAttribute("data-turning","");
       }
       grip.delta=travel(e);
-      if(!reduced())pose(grip.start+grip.delta);
+      if(!instantTurns())pose(grip.start+grip.delta);
     },true);
     function cancel(){release();}
     function release(e){
@@ -1351,7 +1356,7 @@
     const at=performance.now();
     function animate(now){
       if(!wrap.isConnected)return;
-      const t=reduced() || duration<=0?1:clamp01((now-at)/duration);
+      const t=instantTurns() || duration<=0?1:clamp01((now-at)/duration);
       poseCarton(wrap,start+(end-start)*t*t*(3-2*t));
       if(t<1)requestAnimationFrame(animate);
       else done();
@@ -1431,7 +1436,7 @@
         const distance=stage==="wrapped"?grip.x-e.clientX:grip.y-e.clientY;
         grip.value=clamp01(distance/(grip.size*(stage==="wrapped"?.73:.52)));
         poseCarton(wrap,position+grip.value);
-      }else if(!grip && !reduced()){
+      }else if(!grip && !instantTurns()){
         const r=wrap.getBoundingClientRect(),x=clamp01((e.clientX-r.left)/r.width),y=clamp01((e.clientY-r.top)/r.height);
         wrap.style.setProperty("--reflection",100*(1-x)+"%");
         wrap.style.setProperty("--yaw",(-10+16*(x-.5))+"deg");
@@ -2148,7 +2153,7 @@
       };
     }
     button.onpointermove=e=>{
-      if(reduced() || e.pointerType==="touch")return;
+      if(instantTurns() || e.pointerType==="touch")return;
       tilt(button,e);
       if(!rank && !button.hasAttribute("data-back"))surface?.aim(button,e);
       if(rank && !button.hasAttribute('data-back')){
@@ -2260,7 +2265,7 @@
         inspect(collectible(c.item),c.foil,"earned",c.finish);
       };
       button.onpointermove=e=>{
-        if(reduced()||button.dataset.print==="standard")return;
+        if(instantTurns()||button.dataset.print==="standard")return;
         const r=button.getBoundingClientRect();
         press?.draw(scene,2*(e.clientX-r.left)/r.width-1,2*(e.clientY-r.top)/r.height-1);
       };
@@ -2271,6 +2276,8 @@
   // A sealed sleeve is two continuous sheets stretched over a stack. Both
   // taper to the same edge. Duplicated vertices at the notch let the strip
   // lift independently while a tear travels from either end of the seam.
+  // All wrappers share the same geometry. Upload it to each context once.
+  let packMesh;
   function sleeveMesh() {
     const cols=128,rows=144,strip=16,vertices=[],triangles=[];
     // The folded strip shares the back's UV grid, so both ends are
@@ -2482,71 +2489,30 @@
     ink.drawImage(face,150-w/2,243-h/2,w,h);
     return {tile,url:tile.toDataURL()};
   }
-  // Print the emblems onto the same flexible sheet as the lettering. Cache
-  // a single transparent layer per design, shared by WebGL and CSS previews.
+  // This is the same 34-icon print in every install. Loading the finished
+  // sheet avoids 34 requests and a canvas encode on first opening the shop.
   async function wrapperEmblem(product) {
-    const mirror=product===mirrorPack;
-    const faces=await Promise.all((mirror?["mirror"]:units).map(async unit=>{
-      if(mirror){
-        await loadPoe2Script("rank-coins/mirror.js");
-        return readBitmap(window.SSERankArt.mirror.detail);
-      }
-      const src=artFor(currency(unit)).src;
-      return src?readBitmap(src).catch(()=>null):null;
-    }));
-    if(!faces.some(Boolean))return "";
+    if(product===currencyPack){
+      await loadPoe2Script("rank-coins/currency-pack.js");
+      return window.SSERankArt["currency-pack"].detail;
+    }
+    await loadPoe2Script("rank-coins/mirror.js");
+    const face=await readBitmap(window.SSERankArt.mirror.detail);
+    if(!face)return "";
     const stamp=document.createElement("canvas");
     stamp.width=stamp.height=1200;
     const g=stamp.getContext("2d",{willReadFrequently:true});
     g.scale(2,2);g.translate(300,306);
     g.imageSmoothingQuality="high";
-    const metal=g.createLinearGradient(-194,-160,186,194);
-    const colours=mirror?["#7b6abb","#efffff","#78cfff","#caacff","#fcffff","#739bec"]:
-      ["#955222","#fff6bb","#c28539","#805629","#ffe1a1","#b3713b"];
-    colours.forEach((colour,i)=>metal.addColorStop(i/(colours.length-1),colour));
-    function radial(stops,radius){
-      const wash=g.createRadialGradient(0,0,0,0,0,radius);
-      stops.forEach(([t,c])=>wash.addColorStop(t,c));
-      g.fillStyle=wash;
-      g.fillRect(-radius,-radius,radius*2,radius*2);
+    const scale=427/Math.max(face.naturalWidth,face.naturalHeight);
+    const w=face.naturalWidth*scale,h=face.naturalHeight*scale;
+    // The aura follows the fins. Shadow offsets are in output pixels.
+    for(const [colour,blur,x] of [["#824fff",112,15],["#326dff",67,-11],["#62eaff",31,-5],["#dffdff",9,0]]){
+      g.save();g.shadowColor=colour;g.shadowBlur=blur;g.shadowOffsetX=1200+x;
+      g.drawImage(face,-600-w/2,-h/2,w,h);g.restore();
     }
-    function ring(r,w,dash=[]){
-      g.strokeStyle=metal;g.lineWidth=w;g.setLineDash(dash);
-      g.beginPath();g.arc(0,0,r,0,Math.PI*2);g.stroke();
-    }
-    function place(img,x,y,size){
-      if(!img)return;
-      const scale=size/Math.max(img.naturalWidth,img.naturalHeight);
-      const w=img.naturalWidth*scale,h=img.naturalHeight*scale;
-      g.save();
-      if(!mirror){g.shadowColor="#000";g.shadowBlur=6;g.shadowOffsetY=4;}
-      g.drawImage(img,x-w/2,y-h/2,w,h);g.restore();
-    }
-    if(mirror){
-      // Stamp the aura from the artwork's actual alpha so it follows each fin.
-      // Canvas shadow offsets are in output pixels, independent of the 2x scale.
-      for(const [colour,blur,x] of [["#824fff",112,15],["#326dff",67,-11],["#62eaff",31,-5],["#dffdff",9,0]]){
-        g.save();g.shadowColor=colour;g.shadowBlur=blur;g.shadowOffsetX=1200+x;
-        place(faces[0],-600,0,427);g.restore();
-      }
-      place(faces[0],0,0,427);
-    }else{
-      radial([[0,"#0a231e"],[.54,"#123528"],[.84,"#061c1b"],[.9,"#133f30ed"],[1,"#0d291900"]],245);
-      ring(89,2);ring(154,1.6);ring(217,1.7);ring(223,5,[1.6,4.24]);
-      // Two concentric rings of crafting currencies around the four originals.
-      function orbit(start,count,radius,size,angle){
-        for(let i=0;i<count;i++){
-          const a=angle+i*Math.PI*2/count;
-          const x=radius*Math.cos(a),y=radius*Math.sin(a);
-          g.save();g.translate(x,y);ring(size*.45,1.1);g.restore();
-          place(faces[start+i],x,y,size);
-        }
-      }
-      orbit(4,18,185,59,-Math.PI/2);
-      orbit(22,12,122,58,-Math.PI/3);
-      orbit(0,4,52,74,-Math.PI/4);
-    }
-    // Encode the full-size emblems asynchronously. The SVG needs a data
+    g.drawImage(face,-w/2,-h/2,w,h);
+    // Encode the full-size emblem asynchronously. The SVG needs a data
     // URL so the artwork stays self-contained in both WebGL and CSS.
     return new Promise((resolve,reject)=>{
       stamp.toBlob(blob=>{
@@ -2800,7 +2766,7 @@ void main(){
     gl.linkProgram(program);
     if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
     gl.useProgram(program);gl.enable(gl.DEPTH_TEST);
-    const {points,faces}=sleeveMesh();
+    const {points,faces}=packMesh??=sleeveMesh();
     gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
     gl.bufferData(gl.ARRAY_BUFFER,points,gl.STATIC_DRAW);
     for(const [attr,size,start] of [[0,3,0],[1,2,3],[2,2,5],[3,3,7]]){
@@ -2875,7 +2841,7 @@ void main(){
     function move(now){
       frame=0;
       if(exited || !wrap.isConnected)return;
-      const instant=reduced(),dt=Math.min(.075,(now-previous)/1000);
+      const instant=instantTurns(),dt=Math.min(.075,(now-previous)/1000);
       const mix=instant ? 1 : 1-Math.exp(-14*dt);
       previous=now;
       const yaw=hand??Number(wrap.classList.contains("show-back"));
@@ -2921,7 +2887,19 @@ void main(){
     };
   }
 
+  let cardArt, cardArtRequest;
+  function loadCardArt() {
+    if (!window.chrome?.webview) return;
+    return cardArtRequest ??= webviewJson({type:"poe2-card-index"},20000,"Card art unavailable")
+      .then(index=>{cardArt=index;})
+      .catch(()=>{cardArtRequest=null;}); // Retry on next visit, keeping the local fallback.
+  }
   function artFor(item) {
+    const hash=cardArt?.[item.id];
+    if(hash && /^[a-f0-9]{24}$/.test(hash)){
+      const src="card-art/"+hash+".webp";
+      return {src,base:item.id==="Mastered_Domain" ? src : ""};
+    }
     // The PoE 2 market points Caged Mammoth at GlovesStr07 (Titan Mitts).
     // The export retains the older spelling for The Dancing Mirage artwork.
     const alias=item.id==="Caged_Mammoth" ? "Titan Mitts" : item.id==="Vow_of_Noama" ? "Vow of Naoma" : "";
@@ -2977,7 +2955,7 @@ void main(){
     }
     // WebView2 blocks pixel reads from file images. Reuse the decoded
     // texture used for the raised and foil prints in that case.
-    if(img===source&&!artCentres.has(src)&&src.startsWith("../poe2-items/")&&window.chrome?.webview){
+    if(img===source&&!artCentres.has(src)&&(src.startsWith("../poe2-items/")||src.startsWith("card-art/"))&&window.chrome?.webview){
       decode(src).then(align).catch(()=>{});
     }else if(artCentres.has(src)||img.src.startsWith("data:"))align(img);
   }
@@ -3108,7 +3086,7 @@ void main(){
   function card(item,index,large=false) {
     index=faceRank(item,index);
     const finish=finishes[index],ink=holoPalette(item);
-    const print=(item.bonus?' data-currency="true"':"")+(index?' data-pattern="cosmos"':"")+
+    const print=(item.bonus?' data-currency="true"':large&&edition[item.id].lore.length>80?" data-long-verse":"")+(index?' data-pattern="cosmos"':"")+
       (mirrorFoil(item)?' data-look="mirror"':index===2?' data-look="ember"':"");
     return '<span class="uv-card" data-print="'+finish.id+'" data-faction="'+ink.id+'"'+print+
       ' style="--ink:'+ink.base+';--ink-low:'+ink.low+';--ink-high:'+ink.high+';--ink-header:'+ink.header+'" aria-hidden="true">'+
@@ -3148,7 +3126,7 @@ void main(){
     host.style.removeProperty("--film-strength");
   }
   function reflectSleeve(host,event,rect=host.getBoundingClientRect()){
-    if(reduced() || !rect.width || !rect.height)return;
+    if(instantTurns() || !rect.width || !rect.height)return;
     const u=clamp01((event.clientX-rect.left)/rect.width)*2-1;
     const v=clamp01((event.clientY-rect.top)/rect.height)*2-1;
     filmLight(host,u*.227,v*.175);
@@ -3161,7 +3139,7 @@ void main(){
     const lean=(rear?-1:1)*Math.sin(yaw);
     surface?.turn(host,angle==null || rear ? 0 : lean);
     press?.turn(panel,angle==null?null:{host,lean,rear});
-    if(angle==null || reduced() || !host.querySelector(".uv-jacket"))return dimSleeve(host);
+    if(angle==null || instantTurns() || !host.querySelector(".uv-jacket"))return dimSleeve(host);
     filmLight(host,yaw,0);
   }
   function filmLight(host,yaw,pitch){
@@ -3184,7 +3162,7 @@ void main(){
 
   function tilt(button,event,face=button) {
     const print=face.querySelector(".uv-holder,.uv-card");
-    if (!print || reduced()) return;
+    if (!print || instantTurns()) return;
     const r=button.getBoundingClientRect();
     const x=Math.max(0,Math.min(1,(event.clientX-r.left)/r.width));
     const y=Math.max(0,Math.min(1,(event.clientY-r.top)/r.height));
@@ -3200,7 +3178,7 @@ void main(){
   const pendingArt=new Set(), orbIcons=new Set();
   let orbSheet;
   function registerOrb(item,src){
-    if(orbIcons.has(item.art) || !src?.startsWith("data:image/webp;base64,") && !/^\.\.\/poe2-items\/[a-f0-9]{24}\.webp$/i.test(src))return;
+    if(orbIcons.has(item.art) || !src?.startsWith("data:image/webp;base64,") && !/^(?:\.\.\/poe2-items|card-art)\/[a-f0-9]{24}\.webp$/i.test(src))return;
     if(!orbSheet){
       const style=document.createElement("style");
       document.head.appendChild(style);
@@ -4010,15 +3988,15 @@ void main(){
     // The reflection is shared across comparison cards, but an item's
     // turning range belongs to its own hit area, even in the middle column.
     function relief(row){
-      if(turning?.host.contains(row.layer) && !motion.matches){
+      if(turning?.host.contains(row.layer) && !instantTurns()){
         row.x=turning.lean;row.y=0;row.depth=1;row.last=performance.now();
         gl.uniform3f(un.gesture,row.x,0,1);
         return (cells+2)*(cells+2)*6;
       }
-      const on=focus?.row===row && !motion.matches && !view?.back && !opening;
+      const on=focus?.row===row && !instantTurns() && !view?.back && !opening;
       const now=performance.now();
       const dt=row.depth ? Math.min(60,now-row.last) : 16;
-      if(!on && (row.depth<.005 || motion.matches || opening || cardHidden())){
+      if(!on && (row.depth<.005 || instantTurns() || opening || cardHidden())){
         row.x=row.y=row.depth=0;
         gl.uniform3f(un.gesture,0,0,0);
         return 3;
@@ -4045,7 +4023,8 @@ void main(){
       row.box=[(l+w/2)/cw,(t+h/2)/ch,w/cw,h/ch];
       const density=printDensity(row.plate);
       // The book already supplies most or all of the extra samples.
-      row.samples=row.plate.closest(".uv-pocket")?Math.max(1,1.5/density):1.5;
+      row.samples=row.plate.closest(".uv-pocket") ? Math.max(1,1.5/density) :
+        row.plate.closest(".uv-stage,.uv-pull") ? 2 : 1.5;
       const width=row.mirror?w*.60:w,height=row.mirror?h*.76:h;
       row.rest=itemScale(row.bitmap,.94*width,.94*height,density)/cw;
       const raised=row.mirror?itemScale(row.bitmap,width,height,density):
@@ -4147,20 +4126,21 @@ void main(){
       const target=active();
       if(!target||!panels.has(target)||stopped||!dialog.isConnected||cardHidden())return;
       const elapsed=now-previous;
-      if(elapsed<(turning||aim||!view?15:view.comparing?47:32)&&!motion.matches)return wake();
+      if(elapsed<(turning||aim||!view?15:view.comparing?47:32)&&!instantTurns())return wake();
       previous=now;
-      if(motion.matches){rest();draw(target,.25,-.14);return;}
+      if(instantTurns()){rest();draw(target,.25,-.14);return;}
       if(turning){
         draw(target,turning.lean,0,turning.rear);
         // Keep the foil alive while a card is held mid-turn.
-        if(view && !turning.rear && panels.get(target).some(row=>row.index===2))wake();
+        if(view && !motion.matches && !turning.rear && panels.get(target).some(row=>row.index===2))wake();
         return;
       }
       if(!view){
         for(const row of panels.get(target)){
           if(focus?.row===row || row.depth || target===stashPreview)impression(row,.25,-.14);
         }
-        wake();return;
+        if(!motion.matches || panels.get(target).some(r=>focus?.row===r ? r.depth<.999 : r.depth>.001))wake();
+        return;
       }
       const [tx,ty]=aim||[0,0];
       const dt=Math.min(.085,elapsed*.001), rate=aim?21:13, decay=Math.exp(-rate*dt);
@@ -4171,7 +4151,7 @@ void main(){
       draw(target,x,y);
       const tilt=smooth(0,155,now-contact);
       if(aim && (settling||tilt<1))pose(target,x*tilt,y*tilt);
-      const live=panels.get(target).some(r=>!r.verso && (r.index===2 || (focus?.row===r ? r.depth<.999 : r.depth>.001)));
+      const live=panels.get(target).some(r=>!r.verso && ((r.index===2 && !motion.matches) || (focus?.row===r ? r.depth<.999 : r.depth>.001)));
       if(settling || (aim && tilt<1) || (!view.back && live))wake();
     }
     function turn(panel,pose){
@@ -4211,7 +4191,7 @@ void main(){
     function relight(){
       if(stopped)return;
       if(cardHidden()){cancelAnimationFrame(frame);frame=0;rest();return;}
-      if(motion.matches)rest();
+      if(instantTurns())rest();
       draw(find("list"),.25,-.14);draw(find("owned"),.25,-.14);wake();
     }
     const options={signal};
@@ -4246,7 +4226,7 @@ void main(){
         return true;
       },
       aim(target,event){
-        if(motion.matches||stopped||opening||gl.isContextLost())return false;
+        if(instantTurns()||stopped||opening||gl.isContextLost())return false;
         const button=view?.comparing ? event.target.closest("[data-uv-compare]") : target;
         const host=view?target:stashPreview || button?.closest("[data-v-owned]") || find("list");
         const rows=panels.get(host);
@@ -5049,17 +5029,17 @@ void main(){
       frame=0;
       if (!ready || !host?.isConnected || cardHidden() || !dialog.isConnected) return;
       const dt=last ? Math.min(.06,(now-last)/1000) : .016;
-      if (last && !motion.matches && dt<.012) return wake();
+      if (last && !instantTurns() && dt<.012) return wake();
       last=now;
       const rate=1-Math.exp(-11*dt);
       x+=(targetX-x)*rate; y+=(targetY-y)*rate;
       gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-      gl.uniform2f(pipeline.aim,motion.matches ? 0 : x,motion.matches ? 0 : y);
+      gl.uniform2f(pipeline.aim,instantTurns() ? 0 : x,instantTurns() ? 0 : y);
       gl.uniform2fv(pipeline.fit,fit);
       gl.uniform1f(pipeline.foil,foil ? 1 : 0);
       gl.drawArrays(gl.TRIANGLES,0,itemCells*itemCells*6);
       if (!host.classList.contains("lit")) host.classList.add("lit");
-      if (!motion.matches && Math.abs(x-targetX)+Math.abs(y-targetY)>.0005) wake();
+      if (!instantTurns() && Math.abs(x-targetX)+Math.abs(y-targetY)>.0005) wake();
     }
     function clear() {
       ++job;
@@ -5104,11 +5084,11 @@ void main(){
     window.addEventListener("resize",()=>{if(ready){resize(); wake();}},{signal});
     return {show,clear,
       turn(button,lean) {
-        if (motion.matches || !host || !button.contains(host)) return;
+        if (instantTurns() || !host || !button.contains(host)) return;
         targetX=lean; targetY=0; wake();
       },
       aim(button,e) {
-        if (motion.matches || view?.back || !host || !button.contains(host)) return;
+        if (instantTurns() || view?.back || !host || !button.contains(host)) return;
         const r=button.getBoundingClientRect();
         targetX=(e.clientX-r.left)/r.width*2-1;
         targetY=1-(e.clientY-r.top)/r.height*2;
@@ -5910,7 +5890,7 @@ void main(){
     for (const host of [find("stock"),find("reviewshop")]) {
       host.onpointermove=e=>{
         const product=e.target.closest("[data-pack]");
-        if (!product || reduced())return;
+        if (!product || instantTurns())return;
         const r=product.getBoundingClientRect();
         const x=(e.clientX-r.left)/r.width, y=(e.clientY-r.top)/r.height;
         product.style.setProperty("--reflection",x*100+"%");
@@ -6525,7 +6505,7 @@ void main(){
     const list=find("list"),spread=list.querySelector(".uv-spread"),front=find("bookface");
     find("latch").textContent=closedBook?"Open binder":"Close binder";
     find("latch").setAttribute("aria-expanded",String(!closedBook));
-    find("booknav").hidden=closedBook || (animate && !reduced());
+    find("booknav").hidden=closedBook || (animate && !instantTurns());
     list.setAttribute("aria-label",closedBook?"Binder cover":"Binder pages "+(spreadIndex()*2+1)+" and "+(spreadIndex()*2+2));
     spread.inert=closedBook;
     front.inert=!closedBook;
@@ -6538,7 +6518,7 @@ void main(){
       prior.replaceWith(front);
       spread.classList.remove("uv-half-open");
     }
-    if(!animate || reduced()){
+    if(!animate || instantTurns()){
       spread.hidden=closedBook;front.hidden=!closedBook;
       return;
     }
@@ -7137,7 +7117,7 @@ void main(){
   function beginTurn(n) {
     const current=spreadIndex();
     if (closedBook || turn || find("list").querySelector(".uv-lid") || !Number.isInteger(n) || n<0 || n>=find("spread").options.length || n===current) return false;
-    if (reduced()) { pocket=n*PER_SPREAD;drawBinder();return false; }
+    if (instantTurns()) { pocket=n*PER_SPREAD;drawBinder();return false; }
     hideHint();
     const dir=n>current ? 1 : -1;
     const list=find("list"), book=list.querySelector(".uv-spread");
@@ -7303,7 +7283,7 @@ void main(){
         list.focus({preventScroll:true});
         list.setPointerCapture(g.id);
         hideHint();
-        if(!reduced()){
+        if(!instantTurns()){
           if(g.folding){
             const tracks=positionBook(true,true);
             turn={cover:true,tracks,t:0,frame:0};
@@ -7427,6 +7407,8 @@ void main(){
     dialog = document.createElement("section");
     onCardVisibility(syncCardVisibility);
     dialog.id = "unique-vault";
+    syncTurns();
+    motionPreference.addEventListener("change",syncTurns);
     dialog.setAttribute("aria-labelledby","unique-vault-heading");
     dialog.innerHTML = `
       <svg aria-hidden="true" focusable="false" width="0" height="0" style="position:absolute;pointer-events:none" xmlns="http://www.w3.org/2000/svg"><defs><filter id="uv-copper-black" color-interpolation-filters="sRGB" x="0%" y="0%" width="100%" height="100%"><feColorMatrix type="saturate" values="0"/><feComponentTransfer><feFuncR type="table" tableValues="0.0196 0.0314 0.0706 0.1373 0.2196 0.3490 0.5059 0.6078 0.7294 0.8471 0.9059 0.9843 1.0000"/><feFuncG type="table" tableValues="0.0235 0.0314 0.0706 0.1098 0.1451 0.2078 0.2824 0.3451 0.4157 0.5098 0.6118 0.7608 0.9412"/><feFuncB type="table" tableValues="0.0275 0.0392 0.0784 0.1059 0.1216 0.1451 0.1882 0.2275 0.2667 0.3412 0.4314 0.5882 0.8196"/></feComponentTransfer></filter></defs></svg>
@@ -8007,6 +7989,7 @@ void main(){
     press?.dispose();
     press=undefined;
     wrapperImages=null;
+    packMesh=null;
     bitmaps.clear();
     sheets.clear();
     find("sheets").replaceChildren();
@@ -8075,9 +8058,10 @@ void main(){
   }
   async function open() {
     if (!cardsEnabled() || dialog?.isConnected) return;
-    await ensureStyles();
+    await Promise.all([ensureStyles(),loadCardArt()]);
     if (!cardsEnabled() || ui.view!=="cards" || dialog?.isConnected) return;
     if (!dialog) createCollection();
+    syncTurns();
     document.getElementById("main").replaceChildren(dialog);
     syncCardVisibility();
     document.dispatchEvent(new Event("sse-vault-visibility"));

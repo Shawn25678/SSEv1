@@ -3103,6 +3103,10 @@ button.pill.is-inspect:hover {
 }
 
 .settings-cards .settings-check { margin-top: 12px; }
+.cards-only-settings .card-turns-option {border-top:0}
+@media (prefers-reduced-motion: no-preference) {
+  .settings-cards .card-turns-option, .cards-only-settings .card-turns-option {display:none}
+}
 .sheet.cards-opt-in { width: min(440px, calc(100% - 24px)); }
 .cards-opt-in h2 { color: var(--gold-2); font-size: 1.25rem; }
 .cards-opt-in p { margin: 0; line-height: 1.45; }

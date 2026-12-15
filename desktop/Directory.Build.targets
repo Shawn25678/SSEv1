@@ -1,0 +1,12 @@
+<Project>
+  <!-- Only an allow-listed bundle produced by tools/pack-card-media.cjs is published. -->
+  <PropertyGroup Condition="'$(MSBuildProjectName)' == 'ExileLedger'">
+    <CardResources>$(MSBuildThisFileDirectory)obj/card-media/resources.props</CardResources>
+  </PropertyGroup>
+  <Import Project="$(CardResources)" Condition="'$(CardResources)' != '' and Exists('$(CardResources)')" />
+  <Target Name="CheckCardMedia" BeforeTargets="PrepareForPublish"
+          Condition="'$(MSBuildProjectName)' == 'ExileLedger' and '$(Configuration)' == 'Release'">
+    <Error Condition="!Exists('$(CardResources)') or !Exists('$(MSBuildThisFileDirectory)../rank-coins/mirror.js')"
+           Text="Missing release artwork. Run tools/pack-card-media.cjs with the approved art, audio and emblem inputs." />
+  </Target>
+</Project>

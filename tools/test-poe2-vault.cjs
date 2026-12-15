@@ -13,7 +13,7 @@ vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),ctx);
 vm.runInContext(app.slice(app.indexOf("function ninjaUniqueType("),app.indexOf("function poe1UniqueTablesFor(")),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
   "loadCatalog(); dialog = {isConnected:true}; "+
-  "window.test = { inventory, reward, pool, finishes, tradeCopies, priceTable, card, holoPalette, lootColour, artFor, artCentre, packCards, collectPack };"), ctx);
+  "window.test = { setIndex(data){cardArt=data}, catalogue, instantTurns, inventory, reward, pool, finishes, tradeCopies, priceTable, card, holoPalette, lootColour, artFor, artCentre, packCards, collectPack };"), ctx);
 const { inventory, reward, pool, packCards, collectPack, artFor } = ctx.window.test;
 // Transparent margins and faint shadows should not pull the print off centre.
 {
@@ -46,6 +46,43 @@ localArt["Mastered Domain"]=asset("4");
 assert.equal(artFor(pool.get("Mastered_Domain")).src,asset("4"));
 localArt["Caged Mammoth"]=asset("5");
 assert.equal(artFor(pool.get("Caged_Mammoth")).src,asset("5"));
+// Installed art is available before the optional item database, for both
+// WebGL texture lookup and the flat card. Invalid keys may never form URLs.
+const suite=ctx.window.test;
+const lock=suite.catalogue.find(item=>item.id==="currency-hinekoras-lock");
+const hero=pool.get("Headhunter");
+const bundled="ac".repeat(12);
+suite.setIndex({[hero.id]:bundled,[lock.id]:bundled,Caged_Mammoth:"../unexpected"});
+assert.equal(artFor(hero).src,"card-art/"+bundled+".webp");
+assert.equal(artFor(lock).src,artFor(hero).src);
+assert.equal(artFor(pool.get("Caged_Mammoth")).src,asset("5"));
+suite.setIndex(null);
+const motion={matches:true};
+ctx.matchMedia=()=>motion;
+assert(suite.instantTurns());
+ctx.state.poe2SmoothTurns=true;
+assert(!suite.instantTurns());
+delete ctx.state.poe2SmoothTurns;
+motion.matches=false;
+assert(!suite.instantTurns());
+
+// In a staged release verify all mappings against the actual card models.
+const dir="desktop/obj/card-media/";
+if(fs.existsSync(dir+"resources.props")){
+  const bundle=JSON.parse(fs.readFileSync(dir+"index.json","utf8"));
+  assert.equal(Object.keys(bundle).length,suite.catalogue.length);
+  suite.setIndex(bundle);
+  for(const item of suite.catalogue){
+    const file=bundle[item.id]+".webp";
+    assert.equal(artFor(item).src,"card-art/"+file,item.id);
+    assert.equal(require("node:crypto").createHash("sha256").update(fs.readFileSync(dir+file)).digest("hex").slice(0,24),bundle[item.id]);
+  }
+  suite.setIndex(null);
+  const entries=fs.readFileSync(dir+"resources.props","utf8");
+  assert.deepEqual([...entries.matchAll(/LogicalName="cards\.AlertSound(\d+)\.wav"/g)].map(m=>+m[1]),[1,2,3,6]);
+  assert(entries.includes('LogicalName="www.rank-coins.currency-pack.js"'));
+  assert(fs.existsSync("rank-coins/mirror.js"));
+}
 assert.equal(ctx.window.SSEUniqueCatalog.length,pool.size);
 assert.ok(pool.size>=490);
 // Match tools/import-poe2-data.cjs, which reads the final assignment as JSON.
@@ -183,7 +220,7 @@ assert.doesNotMatch(vault.slice(vault.indexOf("function paintInspectPrice("),vau
   };
   const controls={
     host,back:()=>back,flip:()=>{back=!back;},window:{addEventListener(){},removeEventListener(){}},
-    reduced:()=>false,clamp01:x=>Math.min(1,Math.max(0,x)),hideHint(){},dimSleeve(){},
+    instantTurns:()=>false,reduced:()=>false,clamp01:x=>Math.min(1,Math.max(0,x)),hideHint(){},dimSleeve(){},
     performance:{now:()=>0},requestAnimationFrame:fn=>{nextFrame=fn;},cancelAnimationFrame(){},
     surface:{turn(button,x){assert.equal(button,host);lean=x;},clear(){assert.fail("Lost the live item during a turn");}},
     press:{release(){},turn(panel,pose){assert.equal(panel,host);foil=pose;}}

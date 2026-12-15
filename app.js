@@ -461,6 +461,7 @@ function loadState() {
       // Legacy packs live on kill receipts. Only their card data is needed.
       return {...defaultState(),league:parsed.league,poe2Cards:parsed.poe2Cards,
         poe2CardsBetaEnabled:parsed.poe2CardsBetaEnabled,
+        poe2SmoothTurns:parsed.poe2SmoothTurns,
         logs:Array.isArray(parsed.logs) ? parsed.logs.map(row=>({id:row?.id,at:row?.at,uniqueBox:row?.uniqueBox})) : []};
     }
     const restored = {
@@ -601,6 +602,7 @@ function save() {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
     saved.poe2Cards = state.poe2Cards;
     saved.poe2CardsBetaEnabled = state.poe2CardsEnabled;
+    saved.poe2SmoothTurns = state.poe2SmoothTurns;
     for (const [index, row] of state.logs.entries()) {
       const original = saved.logs?.[index];
       if (row.uniqueBox && original?.uniqueBox && original.id === row.id &&
@@ -2211,6 +2213,10 @@ const CARD_SLEEVES = [
   { id:"sun", name:"Sunforged", minutes:1440 },
   { id:"prism", name:"Prismatic", minutes:3000 }
 ];
+function cardTurnsSetting() {
+  return '<label class="settings-check card-turns-option"><input type="checkbox" data-card-turns ' +
+    (state.poe2SmoothTurns === true ? "checked" : "") + '><span>Smooth turns in Cards</span></label>';
+}
 function cardsEnabled() {
   return state.poe2CardsEnabled === true && activeGame() === "poe2";
 }
@@ -16623,6 +16629,7 @@ function renderSettings() {
           <input type="checkbox" data-cards-enabled ${cardsEnabled() ? "checked" : ""}>
           <span>Enable Cards</span>
         </label>
+        ${cardTurnsSetting()}
       </article>`}
       </div>
 
@@ -17132,6 +17139,7 @@ function renderBeta() {
     main.innerHTML = `<section class="cards-only-settings">
       <small>Beta tester</small><h2>Cards only</h2>
       <label><input type="checkbox" data-cards-enabled ${cardsEnabled() ? "checked" : ""}> Card collection</label>
+      ${cardTurnsSetting()}
       <p>Game shortcuts, overlays and tracking are off. Your collection stays saved when you switch back.</p>
       <button type="button" data-beta-return class="btn ghost">Return to normal use</button>
       ${window.chrome?.webview ? `<div class="cards-app-row">
@@ -17882,6 +17890,11 @@ function onChange(event) {
     applyTheme();
     save();
     if (ui.tradePreviewOpen) syncTradePreview();
+    return;
+  }
+  if (target.matches?.("[data-card-turns]")) {
+    state.poe2SmoothTurns = target.checked;
+    save();
     return;
   }
   if (target.matches?.("[data-cards-enabled]")) {

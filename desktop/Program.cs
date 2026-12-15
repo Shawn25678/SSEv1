@@ -3967,7 +3967,7 @@ sealed class TrackerWindow : Form
         {
             "window-drag" or "window-hide" or "ui-painted" or "beta-return" or "app-scale" => true,
             "update-check" or "update-install" or "update-download" or "reset-local-data" => true,
-            "poe2-card-alert" or "poe2-pack-art" or "poe2-unique-art" or "poe2-items" or "rate-status" => true,
+            "poe2-card-index" or "poe2-card-alert" or "poe2-pack-art" or "poe2-unique-art" or "poe2-items" or "rate-status" => true,
             "icon" => Value("game") == "poe2",
             "trade" => Value("game") == "poe2" && Value("rarity") == "Unique"
                 && (!root.TryGetProperty("exchange", out var exchange) || exchange.ValueKind == JsonValueKind.False),
@@ -4222,9 +4222,18 @@ sealed class TrackerWindow : Form
                 BeginInvoke(() => _ = ShowPriceOverlayAsync("", vars, text, false, clickAway));
                 return;
             }
+            if (type == "poe2-card-index")
+            {
+                if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var cardsPage)
+                    || !cardsPage.IsFile || !SamePath(cardsPage.LocalPath, _indexPage)) return;
+                var cache = Path.Combine(AppDataDir(), "www", "card-art");
+                var manifest = await Task.Run(() => CardMedia.Prepare(cache));
+                Reply(id ?? "", true, 200, manifest);
+                return;
+            }
             if (type == "poe2-card-alert")
             {
-                // Optional personal sounds stay in the local profile, outside the installer.
+                // Retain personal overrides. Clean profiles use the four included alerts.
                 // Accept a number only, never a filename or a path supplied by a filter.
                 if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var dashboard)
                     || !dashboard.IsFile || !SamePath(dashboard.LocalPath, _indexPage)) return;
@@ -4233,10 +4242,10 @@ sealed class TrackerWindow : Form
                 { Reply(id ?? "", false, 400, "{}"); return; }
                 var folder = new DirectoryInfo(Path.Combine(AppDataDir(), "card-sounds"));
                 var sound = new FileInfo(Path.Combine(folder.FullName, $"AlertSound{alert}.wav"));
-                if (!folder.Exists || folder.LinkTarget != null || !sound.Exists || sound.LinkTarget != null
-                    || sound.Length is < 44 or > 2_097_152)
-                { Reply(id ?? "", true, 200, "{}"); return; }
-                var bytes = await File.ReadAllBytesAsync(sound.FullName);
+                var bytes = folder.Exists && folder.LinkTarget == null && sound.Exists && sound.LinkTarget == null
+                    && sound.Length is >= 44 and <= 2_097_152
+                    ? await File.ReadAllBytesAsync(sound.FullName) : CardMedia.Alert(alert);
+                if (bytes == null) { Reply(id ?? "", true, 200, "{}"); return; }
                 Reply(id ?? "", true, 200, JsonSerializer.Serialize(new { audio = Convert.ToBase64String(bytes) }));
                 return;
             }
@@ -4268,10 +4277,14 @@ sealed class TrackerWindow : Form
                     || !pageUri.IsFile || !SamePath(pageUri.LocalPath, _indexPage)) return;
                 var hash = root.TryGetProperty("hash", out var keyEl) ? keyEl.GetString() ?? "" : "";
                 if (hash.Length != 24 || !hash.All(Uri.IsHexDigit)) { Reply(id ?? "", false, 400, "{}"); return; }
-                var iconFile = new FileInfo(Path.Combine(AppDataDir(), "poe2-items", hash + ".webp"));
-                if (!iconFile.Exists || iconFile.Length is < 20 or > 4_194_304 || iconFile.LinkTarget != null)
-                { Reply(id ?? "", false, 404, "{}"); return; }
-                var webp = await File.ReadAllBytesAsync(iconFile.FullName);
+                var webp = CardMedia.Artwork(hash);
+                if (webp == null)
+                {
+                    var iconFile = new FileInfo(Path.Combine(AppDataDir(), "poe2-items", hash + ".webp"));
+                    if (!iconFile.Exists || iconFile.Length is < 20 or > 4_194_304 || iconFile.LinkTarget != null)
+                    { Reply(id ?? "", false, 404, "{}"); return; }
+                    webp = await File.ReadAllBytesAsync(iconFile.FullName);
+                }
                 Reply(id ?? "", true, 200, JsonSerializer.Serialize(new { image = "data:image/webp;base64," + Convert.ToBase64String(webp) }));
                 return;
             }

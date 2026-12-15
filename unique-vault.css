@@ -639,7 +639,7 @@
 @container(max-height:550px) {
   #unique-vault .uv-packs[data-step="cards"] .uv-pack-body {
     grid-template-rows:38px minmax(0,1fr) 86px;
-    --pack-width:min(48cqw,calc((100cqh - 179px)*.6));
+    --pack-width:min(48cqw,calc((100cqh - 139px)*.62),346px);
   }
   #unique-vault .uv-pull-caption {margin-bottom:7px}
   #unique-vault .uv-pack-instructions .uv-pull-name {font-size:16px}
@@ -647,7 +647,7 @@
 #unique-vault .uv-pull-name span {display:inline-block;margin-left:9px;color:#c5b294;font:12px/1 system-ui,sans-serif;letter-spacing:.08em;text-transform:uppercase;}
 #unique-vault .uv-stackspace .uv-pull {
   display:block;position:absolute;left:4%;top:7%;width:92%;aspect-ratio:2/3;
-  border:0;perspective:1300px;touch-action:none;outline-offset:7px;
+  border:0;touch-action:none;outline-offset:7px;
 }
 #unique-vault .uv-stackspace .uv-pull:focus:not(:focus-visible) {outline:none;}
 #unique-vault .uv-pack-below {
@@ -686,7 +686,7 @@
   #unique-vault .torn .uv-rip-cap {animation:uv-flyoff .39s ease-in forwards;}
   #unique-vault .torn .uv-wrapper-art {animation:uv-slipoff .42s cubic-bezier(.58,.03,.8,.7) forwards;}
   #unique-vault .torn .uv-rip-glint {animation:uv-split .36s ease-out forwards;}
-  #unique-vault .uv-pull:not(.departing) {animation:uv-deal .28s ease-out both}
+  #unique-vault .uv-pull:not(.departing) {animation:uv-deal .28s ease-out}
   #unique-vault .uv-pull.departing {pointer-events:none;animation:uv-discard .28s ease-in-out forwards;z-index:2;}
   #unique-vault .uv-pack-pick {animation:uv-unfold .32s ease-out both;}
   #unique-vault .uv-pull-caption,#unique-vault .uv-stackspace .uv-value-quote {animation:uv-unfold .18s .16s both;}
@@ -1309,20 +1309,19 @@
 }
 #unique-vault .uv-compare button:is(:hover,:focus-visible) .uv-print-label {color:#ffe5a5;}
 /* All samples tilt on the same axis. Keep the labels and hit areas level. */
-@media (prefers-reduced-motion:no-preference) {
-  #unique-vault .uv-compare[data-tilting] .uv-holder {
-    --rx:inherit;--ry:inherit;--px:inherit;--py:inherit;
-  }
-  #unique-vault .uv-compare[data-tilting] .uv-holder,
-  #unique-vault .uv-stage .uv-holder[data-tilting] {
-    transform:perspective(970px) rotateY(var(--ry)) rotateX(var(--rx));
-    transition:none;
-  }
-  /* A collected card only casts its ordinary shadow as it tilts. */
-  #unique-vault .uv-compare[data-tilting] button:not(:hover,:focus-visible) .uv-turn > span,
-  #unique-vault .uv-stage .uv-holder[data-tilting] .uv-turn > span {
-    box-shadow:0 0 0 1px #120d08,var(--sx) var(--sy) 22px #000c;
-  }
+/* The tilt handler honours the Cards-only turn preference. */
+#unique-vault .uv-compare[data-tilting] .uv-holder {
+  --rx:inherit;--ry:inherit;--px:inherit;--py:inherit;
+}
+#unique-vault .uv-compare[data-tilting] .uv-holder,
+#unique-vault .uv-stage .uv-holder[data-tilting] {
+  transform:perspective(970px) rotateY(var(--ry)) rotateX(var(--rx));
+  transition:none;
+}
+/* A collected card only casts its ordinary shadow as it tilts. */
+#unique-vault .uv-compare[data-tilting] button:not(:hover,:focus-visible) .uv-turn > span,
+#unique-vault .uv-stage .uv-holder[data-tilting] .uv-turn > span {
+  box-shadow:0 0 0 1px #120d08,var(--sx) var(--sy) 22px #000c;
 }
 #unique-vault .uv-card .uv-rim::after {
   inset:1.68cqw;height:auto;background:none;mix-blend-mode:normal;
@@ -2903,8 +2902,9 @@
 #unique-vault .uv-offers .uv-unseal {
   font-size:13px;padding:3px 10px;border-color:var(--aura);color:var(--metal-light);background:#15100f;
 }
-@media(prefers-reduced-motion:no-preference){
-  #unique-vault .uv-shop [data-pack]:hover .uv-product-art {transform:perspective(850px) translateY(-2%) rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg)) scale(1.045)}
+#unique-vault[data-smooth-turns] .uv-shop [data-pack]:hover .uv-product-art {transform:perspective(850px) translateY(-2%) rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg)) scale(1.045)}
+@media(prefers-reduced-motion:reduce){
+  #unique-vault[data-smooth-turns] .uv-shop .uv-product-art {transition:transform .23s !important}
 }
 /* A small inventory over the mat, with no shop or purchase state. */
 #unique-vault .uv-pack-picker {
@@ -3568,7 +3568,7 @@
 }
 #unique-vault .uv-carton-lip .uv-setline::after {transform:scaleX(-1)}
 #unique-vault .uv-offers h4 {font-size:clamp(17px,1.72cqw,22px)}
-@container (min-width:680px) and (max-width:995px) {
+@container (width < 760px) {
   #unique-vault .uv-offers {grid-template-columns:repeat(3,minmax(0,1fr))}
   #unique-vault .uv-offers h4 {font-size:22px}
   #unique-vault .uv-shop .uv-offers .uv-product-art {width:min(60%,108px)}
@@ -3599,16 +3599,26 @@
   #unique-vault .uv-shop .uv-product-art {width:min(73%,max(66px,calc((100cqh - 238px)*.61)))}
   #unique-vault .uv-offers article>.uv-button {font-size:14px}
 }
-@container (min-width:996px) and (max-width:1150px) {
+@container (760px <= width <= 1150px) {
   #unique-vault .uv-shop-inner .uv-offers {gap:6px}
   #unique-vault .uv-shop-inner .uv-offers article {padding-inline:4%}
   #unique-vault .uv-offers article>strong {font-size:12px}
 }
-@media(min-width:720px) and (max-width:830px) {
-  #unique-vault .uv-offers {gap:6px}
-  #unique-vault .uv-shop-inner .uv-offers article {padding-inline:5%}
-  #unique-vault .uv-offers h4 {font-size:18px}
-  #unique-vault .uv-offers .uv-unseal {font-size:12px}
+/* Keep the six offers together at the default 1023 x 653 window size.
+   Measure the shop itself so display scaling and standalone mode agree. */
+@container (760px <= width < 996px) {
+  #unique-vault .uv-shop-packs {padding:10px 9px 4px}
+  #unique-vault .uv-shop-inner .uv-offers article {padding:7px 3% 5px}
+  #unique-vault .uv-offers h4 {font-size:clamp(14px,1.8cqw,18px);white-space:nowrap}
+  #unique-vault .uv-offers .uv-unit-price {margin:clamp(6px,2cqh,12px) 0}
+  #unique-vault .uv-offers article>.uv-button {font-size:clamp(12px,1.55cqw,14px);padding:7px 1px;gap:3px}
+  #unique-vault .uv-offers .uv-unseal {padding:3px 4px;font-size:12px}
+  #unique-vault .uv-shop .uv-offers .uv-product-art {width:min(73%,max(68px,calc((100cqh - 262px)*.6)));margin-bottom:10px}
+  #unique-vault .uv-preview-pack svg {width:25px;height:25px;top:7px;right:7px;padding:4px}
+}
+@container (760px <= width < 860px) {
+  #unique-vault .uv-offers article>strong {font-size:11px;min-height:2.5em;display:grid;place-items:center;text-wrap:balance}
+  #unique-vault .uv-pack-options small {font-size:11px}
 }
 @media(max-width:719px) {
   #unique-vault .uv-offers {grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -4101,3 +4111,56 @@
 #unique-vault .uv-sound-panel .uv-panel-frame {--span:160px;--depth:20px;--cap:31px}
 #unique-vault .uv-sound-panel .uv-panel-frame b {height:8px;width:98px;background-size:305px auto}
 #unique-vault .uv-sound-panel {padding:clamp(15px,3vh,26px) clamp(14px,3vw,28px) clamp(14px,2.6vh,23px)}
+
+/* Keep the front on the native pixel grid at rest. On compact displays
+   use a single shadow instead of compositing two filters over small type. */
+#unique-vault :is(.uv-stage,.uv-pull) .uv-card:not([data-currency]) .uv-flavour {
+  padding-inline:1.75cqw;gap:.58cqw;
+}
+#unique-vault :is(.uv-stage,.uv-pull) .uv-card:not([data-currency]) .uv-verse {
+  text-rendering:geometricPrecision;font-size:calc(1.08 * var(--script-size));
+  -webkit-text-stroke:clamp(.15px,.085cqw,.26px) currentColor;
+}
+#unique-vault :is(.uv-stage,.uv-pull) .uv-card:not([data-currency],[data-look]) .uv-verse {
+  color:#ffa456;text-shadow:0 1px 1px #080300;
+}
+#unique-vault :is(.uv-stage,.uv-pull) .uv-card[data-look="ember"] .uv-flavour {
+  --etch-ink:#ff897a;--etch-flare:#ffead3d9;filter:none;
+  --etch-cut:#f55652 2%,#ff7c66 24%,#ffc3a4 39%,#ff7160 55%,#ff8771 72%,#ff635d 97%;
+}
+#unique-vault :is(.uv-stage,.uv-pull) .uv-card[data-long-verse] {--window:63%}
+#unique-vault :is(.uv-stage,.uv-pull) .uv-card[data-long-verse] .uv-verse {
+  font-size:calc(1.06 * var(--script-size));line-height:1.1;
+}
+@media (max-height:760px) {
+  #unique-vault :is(.uv-stage,.uv-pull) .uv-card[data-print]:not([data-print="gold"]) .uv-crown>span {
+    filter:none;background:none;-webkit-text-fill-color:currentColor;color:var(--cap-high);
+    -webkit-text-stroke:.08cqw currentColor;text-shadow:0 1px 1px #050204;
+  }
+}
+@media (min-width:760px) and (max-height:760px) {
+  #unique-vault:has(.uv-inspect:not([hidden])) .uv-head {padding-block:6px}
+  #unique-vault .uv-inspect .uv-result-head {padding-block:7px}
+  #unique-vault .uv-desk:has(.uv-rack[hidden]) {padding-bottom:1%}
+  #unique-vault .uv-desk:has(.uv-rack[hidden]) .uv-stage:not([data-fit=loader]) {width:min(62cqh,44cqw,396px)}
+}
+/* At rest, avoid resampling the front through two opposite Z transforms.
+   Restore the cut edges and perspective as soon as the user moves the card. */
+#unique-vault :is(.uv-inspect:not([data-back]) .uv-stage,.uv-pull:not([data-back],.departing)):not([data-turning],:hover) > .uv-holder:not([data-tilting]) {
+  perspective:none;
+  & > .uv-turn {transform:none;transform-style:flat}
+  & > .uv-turn > .uv-card {transform:none}
+  & > .uv-turn > :is(.uv-verso,.uv-cut-ends) {visibility:hidden}
+}
+@media (min-width:746px) and (max-height:605px) {
+  body.view-cards #main:has(#unique-vault :is(.uv-inspect,.uv-packs):not([hidden])) {min-height:0}
+  #unique-vault:has(.uv-inspect:not([hidden])) {grid-template-rows:auto minmax(0,1fr)}
+  #unique-vault:has(.uv-inspect:not([hidden])) .uv-head .uv-label {display:none}
+  #unique-vault:has(.uv-inspect:not([hidden])) .uv-head h2 {font-size:20px;margin:0}
+  #unique-vault .uv-inspect .uv-result-head {padding-block:4px}
+  #unique-vault .uv-workpiece .uv-controls {padding-top:4px}
+  #unique-vault .uv-workpiece .uv-controls .uv-button {padding:5px 10px;min-height:32px}
+  #unique-vault .uv-cinema.uv-packs {grid-template-rows:42px minmax(0,1fr)}
+  #unique-vault .uv-pack-bar {margin-inline:26px}
+  #unique-vault:has(.uv-inspect:not([hidden])) .uv-head {padding-inline:36px}
+}
