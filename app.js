@@ -13620,7 +13620,7 @@ function applyImportedState(next) {
 
 // Restoring an older backup must not make a spent pack code usable again.
 function preservePackClaims(cards) {
-  for (const key of ["welcomeClaimed", "tybtClaimed"]) {
+  for (const key of ["welcomeClaimed", "tybtClaimed", "boosterBoxClaimed"]) {
     if (state.poe2Cards?.[key]) cards = { ...cards, [key]: true };
   }
   return cards;
@@ -13632,6 +13632,7 @@ function validateCardProgress(collection) {
         collection.packMisses < 0 || collection.packMisses >= CARD_PACK_ODDS.length)) ||
       (collection.welcomeClaimed != null && typeof collection.welcomeClaimed !== "boolean") ||
       (collection.tybtClaimed != null && typeof collection.tybtClaimed !== "boolean") ||
+      (collection.boosterBoxClaimed != null && typeof collection.boosterBoxClaimed !== "boolean") ||
       (collection.packs != null && (!Array.isArray(collection.packs) || collection.packs.some(row =>
         !Number.isInteger(row?.uniqueBox?.seed) || row.uniqueBox.seed < 0 || row.uniqueBox.seed >= 4294967296))))) {
     throw new Error("Invalid card progress");

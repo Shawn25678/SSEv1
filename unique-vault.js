@@ -683,7 +683,8 @@
   }
   const packRewards=new Map([
     ["WELCOME",{claim:"welcomeClaimed",packs:[...Array(10).fill("standard"),"celestial","eclipse"]}],
-    ["TYBT",{claim:"tybtClaimed",packs:Array(3).fill("standard")}]
+    ["TYBT",{claim:"tybtClaimed",packs:Array(3).fill("standard"),message:"3 Standard Packs added."}],
+    ["BOOSTERBOX",{claim:"boosterBoxClaimed",box:true,message:"1 sealed Booster Box added to your Pack & Box Stash."}]
   ]);
   // The gift has a normal pack receipt, but is never a paid order or a repeat buy.
   const offers=[...packs.filter(p=>p!==jesterPack),booster];
@@ -1101,6 +1102,15 @@
   function newPurchase(type,fields){
     return refundDivines.has(type)?{type,edition:2,...fields}:{type,...fields};
   }
+  // Paid and reward boxes share the same sealed contents. Only a paid
+  // order supplies a charge and a weekly reset on its first receipt.
+  function sealedOrder(product,at,quantity=1,charge){
+    return Array.from({length:quantity*(product.size || 1)},(_,i)=>{
+      const receipt=newPurchase(product.id,i ? undefined : charge);
+      if(product===booster)receipt.inside=boxContents[i];
+      return {at,uniqueBox:{seed:crypto.getRandomValues(new Uint32Array(1))[0],purchase:receipt}};
+    });
+  }
   function buyPack(id,payment) {
     if(activeGame()!=="poe2" || payment?.id!==id || payment.needed!==0)return false;
     const product=offers.find(p=>p.id===id);
@@ -1112,15 +1122,11 @@
        !payment.funds || !sameFunds(live.funds,payment.funds))return false;
     // Only the first pack carries the order charge. Older mixed-currency
     // receipts are still replayed unchanged by inventory().
-    const purchase=newPurchase(id,{unit:live.unit,cost:live.cost});
+    const charge={unit:live.unit,cost:live.cost};
     // Store the reset on the paid receipt. Opening, selling or trading
     // the contents cannot reset the limit. A failed save consumes nothing.
-    if(product===booster)purchase.nextBoxAt=nextMonday(at);
-    const rows=Array.from({length:live.quantity*(product.size || 1)},(_,i)=>{
-      const receipt=i?newPurchase(id):purchase;
-      if(product===booster)receipt.inside=boxContents[i];
-      return {at,uniqueBox:{seed:crypto.getRandomValues(new Uint32Array(1))[0],purchase:receipt}};
-    });
+    if(product===booster)charge.nextBoxAt=nextMonday(at);
+    const rows=sealedOrder(product,at,live.quantity,charge);
     return saveBinder({packs:[...rows,...timedCardPacks()]});
   }
 
@@ -1170,10 +1176,13 @@
     }
     const reward=packRewards.get(token);
     if(!reward || state.poe2Cards?.[reward.claim])return false;
-    // Type-only receipts use the normal pack queue and carry no shop charge.
     const at=Date.now();
-    const seeds=crypto.getRandomValues(new Uint32Array(reward.packs.length));
-    const rows=reward.packs.map((type,i)=>({at,uniqueBox:{seed:seeds[i],purchase:newPurchase(type)}}));
+    let rows;
+    if(reward.box)rows=sealedOrder(booster,at);
+    else {
+      const seeds=crypto.getRandomValues(new Uint32Array(reward.packs.length));
+      rows=reward.packs.map((type,i)=>({at,uniqueBox:{seed:seeds[i],purchase:newPurchase(type)}}));
+    }
     return saveBinder({[reward.claim]:true,packs:[...rows,...timedCardPacks()]});
   }
 
@@ -8394,7 +8403,7 @@ void main(){
       }
       paintPackCount();
       refresh(true);
-      showToast(token==="TYBT" ? "3 Standard Packs added." : "Code redeemed. Your packs are on the table.");
+      showToast(packRewards.get(token).message || "Code redeemed. Your packs are on the table.");
       code.focus({preventScroll:true});
     };
     find("wardrobe").onclick=e=>{
