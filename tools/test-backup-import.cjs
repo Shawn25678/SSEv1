@@ -50,7 +50,15 @@ for (const older of [{logs:[]},{logs:[],poe2Cards:{elapsed:42,welcomeClaimed:fal
 }
 console.log('Backup import: invalid inputs preserve data; storage failure preserves session; valid import succeeds.');
 
+const gift={id:'a'.repeat(64),divines:3,exalts:5};
+for(const rewardClaims of [{},[null],[gift,gift],[{...gift,id:'bad'}],[{...gift,divines:1.2}],[{...gift,exalts:-1}]]){
+  assert.throws(()=>context.applyImportedState({logs:[],poe2Cards:{rewardClaims}}),/Invalid card progress/);
+}
+context.state.poe2Cards.rewardClaims=[gift];
+context.applyImportedState({logs:[]});
+assert.deepEqual(JSON.parse(stored).poe2Cards.rewardClaims,[{id:gift.id,divines:0,exalts:0}]);
 const progress={
+  rewardClaims:[gift],
   elapsed:3150000, packMisses:5, welcomeClaimed:true, tybtClaimed:true, boosterBoxClaimed:true, claimedSleeves:['clear','cinder'],
   sleeves:{'Voices/gold':'clear'}, sleeveFits:{'Voices/gold':'perfect-loader'}, sleeveLoaders:{'Voices/gold':'cinder'}, slots:{4:'Voices/gold'},
   exchanges:[{from:'chaos',to:'divine',debit:300,credit:10}],
@@ -99,7 +107,9 @@ for(const standalone of [true,false]) {
   const older = structuredClone(snapshot);
   delete older.poe2Cards.tybtClaimed;
   delete older.poe2Cards.boosterBoxClaimed;
+  delete older.poe2Cards.rewardClaims;
   context.applyImportedState(older);
+  assert.deepEqual(JSON.parse(stored).poe2Cards.rewardClaims,[{id:gift.id,divines:0,exalts:0}]);
   assert.equal(JSON.parse(stored).poe2Cards.tybtClaimed,true);
   assert.equal(JSON.parse(stored).poe2Cards.boosterBoxClaimed,true);
 }

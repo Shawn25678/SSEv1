@@ -2412,6 +2412,32 @@
   #unique-vault .uv-box [data-v-stashopen] svg {display:none}
 }
 #unique-vault [data-v-rewardcount] {background:#44260b}
+#unique-vault .uv-head .uv-modes .uv-new-rewards {color:#ffe3a0;border-color:#c4924d}
+#unique-vault [data-v-rewardnew] {
+  padding:2px 5px;background:linear-gradient(#f6d38a,#d79742);border:1px solid #ffda96;border-radius:2px;
+  color:#301b0c;box-shadow:0 0 9px #e8a24654;font:800 10px/1.2 "Segoe UI",sans-serif;letter-spacing:.06em;
+  text-transform:uppercase;text-shadow:none;
+}
+#unique-vault .uv-reward-codes {min-width:0}
+#unique-vault .uv-giveaways {
+  margin-top:10px;border:1px solid #a27841;box-shadow:inset 0 0 0 2px #1c110b;
+  background:radial-gradient(ellipse at 10% 0%,#8d571f5c,transparent 82%),#140e0a;
+}
+#unique-vault .uv-giveaways h4 {
+  margin:0;padding:9px 11px 6px;color:#ffd58c;letter-spacing:.04em;font:600 14px/1.2 var(--uv-display);
+}
+#unique-vault [data-v-gifts] {
+  max-height:clamp(88px,24vh,215px);overflow-y:auto;scrollbar-width:thin;scrollbar-color:#987341 #120e09;
+}
+#unique-vault [data-v-gifts]>div {
+  display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center;
+  margin:0 10px;border-top:1px solid #a278415c;padding:8px 0 10px;
+}
+#unique-vault [data-v-gifts] :is(b,span,small) {display:block;line-height:1.35;overflow-wrap:anywhere}
+#unique-vault [data-v-gifts] b {color:#fff1d5;font-size:14px;letter-spacing:.05em}
+#unique-vault [data-v-gifts] span {color:#e6ca9d;font-size:13px}
+#unique-vault [data-v-gifts] small {color:#c5ac93;font-size:12px}
+#unique-vault [data-v-gifts] button {padding:6px 11px;font-size:14px}
 #unique-vault .uv-stash.uv-rewards {grid-template-rows:auto auto auto minmax(0,1fr) auto}
 #unique-vault .uv-redeem {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px}
 #unique-vault .uv-redeem span {font-size:13px}

@@ -4026,7 +4026,7 @@ sealed class TrackerWindow : Form
         {
             "window-drag" or "window-hide" or "ui-painted" or "beta-return" or "cards-window-size" => true,
             "update-check" or "update-install" or "update-download" or "reset-local-data" => true,
-            "poe2-card-index" or "poe2-card-alert" or "poe2-pack-art" or "poe2-unique-art" or "poe2-items" or "rate-status" => true,
+            "poe2-card-index" or "poe2-card-alert" or "poe2-card-rewards" or "poe2-pack-art" or "poe2-unique-art" or "poe2-items" or "rate-status" => true,
             "icon" => Value("game") == "poe2",
             "trade" => Value("game") == "poe2" && Value("rarity") == "Unique"
                 && (!root.TryGetProperty("exchange", out var exchange) || exchange.ValueKind == JsonValueKind.False),
@@ -4286,6 +4286,12 @@ sealed class TrackerWindow : Form
                 var vars = root.TryGetProperty("vars", out var noticeVarsEl) ? noticeVarsEl.GetString() ?? "" : "";
                 var clickAway = root.TryGetProperty("clickAway", out var noticeClickEl) && noticeClickEl.ValueKind == JsonValueKind.True;
                 BeginInvoke(() => _ = ShowPriceOverlayAsync("", vars, text, false, clickAway));
+                return;
+            }
+            if (type == "poe2-card-rewards")
+            {
+                if (!IsCompanionPage(e.Source)) return;
+                Reply(id ?? "", true, 200, await CardRewards.ReadAsync());
                 return;
             }
             if (type == "poe2-card-index")

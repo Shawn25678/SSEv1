@@ -1107,7 +1107,7 @@
   function sealedOrder(product,at,quantity=1,charge){
     return Array.from({length:quantity*(product.size || 1)},(_,i)=>{
       const receipt=newPurchase(product.id,i ? undefined : charge);
-      if(product===booster)receipt.inside=boxContents[i];
+      if(product===booster)receipt.inside=boxContents[i%booster.size];
       return {at,uniqueBox:{seed:crypto.getRandomValues(new Uint32Array(1))[0],purchase:receipt}};
     });
   }
@@ -1186,6 +1186,69 @@
     return saveBinder({[reward.claim]:true,packs:[...rows,...timedCardPacks()]});
   }
 
+  // The desktop host verifies the signature before passing the fixed feed to
+  // this page. Interpret only known reward types, never remote markup or URLs.
+  const giftProducts=new Map([
+    ["standard",packs[0]],["exalt",packs[1]],["divine",packs[2]],
+    ["currency",currencyPack],["mirror",mirrorPack],["booster",booster]
+  ]);
+  const rewardToken=/^[A-Z0-9][A-Z0-9_-]{2,31}$/;
+  const rewardClaimed=id=>state.poe2Cards?.rewardClaims?.some(row=>row.id===id);
+  const rewardActive=(offer,now)=>offer.start<=now && (!offer.end || now<offer.end);
+  function parseRewards(reply){
+    const feed=JSON.parse(reply.data);
+    if(!safeAmount(reply.now) || feed.version!==1 || !safeAmount(feed.revision) ||
+        !Array.isArray(feed.offers) || feed.offers.length>256)throw Error("Invalid reward list");
+    const ids=new Set(),codes=new Set();
+    for(const {id,code,start,end,items} of feed.offers){
+      if(typeof id!=="string" || !/^[a-f0-9]{64}$/.test(id) || ids.has(id) ||
+          typeof code!=="string" || (code && (!rewardToken.test(code) || codes.has(code) ||
+            packRewards.has(code) || CARD_SLEEVES.some(s=>s.code===code))) ||
+          !Number.isSafeInteger(start) || start<0 || start>8640000000000000 ||
+          !Number.isSafeInteger(end) || (end!==0 && (end<=start || end>8640000000000000)) ||
+          !items || typeof items!=="object" || Array.isArray(items) || !Object.keys(items).length)
+        throw Error("Invalid reward");
+      for(const [kind,n] of Object.entries(items)){
+        const limit=kind==="divines"?1000:kind==="exalts"?10000:kind==="booster"?10:giftProducts.has(kind)?100:0;
+        if(!safeAmount(n) || n>limit)throw Error("Invalid reward amount");
+      }
+      ids.add(id);
+      if(code)codes.add(code);
+    }
+    return {...feed,now:reply.now,received:performance.now()};
+  }
+  function giftDescription(items){
+    return Object.entries(items).map(([kind,n])=>{
+      if(kind==="exalts" || kind==="divines")return n+(kind==="exalts"?" Ex":" Div");
+      const p=giftProducts.get(kind);
+      return n+" "+p.name+(n===1?"":p===booster?"es":"s");
+    }).join(" · ");
+  }
+  async function matchingReward(feed,token){
+    const listed=feed.offers.find(r=>r.code===token);
+    if(listed || !feed.offers.some(r=>!r.code))return listed;
+    // Unlisted giveaways carry a digest only. The typed code stays local.
+    const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token));
+    const id=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");
+    return feed.offers.find(r=>!r.code && r.id===id);
+  }
+  function grantReward(offer,now){
+    if(activeGame()!=="poe2" || !rewardActive(offer,now) || rewardClaimed(offer.id))return false;
+    const {divines=0,exalts=0}=offer.items,claim={id:offer.id,divines,exalts};
+    const {funds}=inventory(collectionReceipts());
+    if(!validRewardClaim(claim) || !Number.isSafeInteger(funds.divine+divines*SCALE) ||
+       !Number.isSafeInteger(funds.exalted+exalts*SCALE))return false;
+    const at=Date.now(),rows=[];
+    for(const [kind,n] of Object.entries(offer.items)){
+      const p=giftProducts.get(kind);
+      if(p)rows.push(...sealedOrder(p,at,n));
+    }
+    // One write for the claim, wallet and every sealed receipt. saveBinder
+    // rolls all three back on a failed write.
+    return saveBinder({rewardClaims:[...(state.poe2Cards?.rewardClaims || []),claim],
+      packs:[...rows,...timedCardPacks()]});
+  }
+
   const validBox = box => box && Number.isInteger(box.seed) && box.seed>=0 && box.seed<4294967296;
   function inventory(logs,now=Date.now()) {
     const counts = new Map(), available = new Set(), trades = new Map();
@@ -1196,6 +1259,16 @@
     // unlocked queue can feed a shop shortcut, a tear or "Open next pack".
     const queue=new Map(),held=new Map(),cartons=[],loosePacks=[];
     const funds=wallet();
+    const grants=state.poe2Cards?.rewardClaims;
+    if(Array.isArray(grants) && grants.length){
+      const seen=new Set();
+      for(const row of grants){
+        if(!validRewardClaim(row) || seen.has(row.id))continue;
+        seen.add(row.id);
+        funds.divine+=row.divines*SCALE;
+        funds.exalted+=row.exalts*SCALE;
+      }
+    }
     const exchanges=state.poe2Cards?.exchanges;
     if(Array.isArray(exchanges))for(const swap of exchanges){
       if(!swap || !units.includes(swap.from) || !units.includes(swap.to) || swap.from===swap.to ||
@@ -7564,6 +7637,10 @@ void main(){
   const packPercent = chance => Math.round(chance*1000)/10+"%";
   function updateTime(result) {
     if (!dialog?.isConnected || !snapshot) return;
+    if(!cardHidden()){
+      if(performance.now()>=nextRewardCheck)checkRewards();
+      if(rewardFeed && rewardNow(rewardFeed)>=rewardBoundary)paintGiveaways();
+    }
     if(snapshot.bountyDay!==bountyDay())return refresh(true);
     updatePackLock();
     if(displayedMarket!==market)refresh(false,true);
@@ -8273,7 +8350,67 @@ void main(){
     changeTray("box");
     find(closedBook?"index":"deck").focus({preventScroll:true});
   }
+  let rewardFeed,rewardRequest,redeeming,nextRewardCheck=0,rewardBoundary=Infinity;
+  const rewardNow=feed=>feed.now+(performance.now()-feed.received);
+  function checkRewards(){
+    if(rewardRequest)return rewardRequest;
+    rewardRequest=(async()=>{
+      try{
+        const reply=await webviewJson({type:"poe2-card-rewards"},8000,"Rewards unavailable");
+        const feed=parseRewards(reply);
+        const key="sse-card-rewards-revision",prior=Number(localStorage.getItem(key));
+        if(feed.revision<prior)throw Error("Outdated rewards");
+        if(feed.revision!==prior)localStorage.setItem(key,String(feed.revision));
+        rewardFeed=feed;
+      }catch{
+        // Never redeem a cached offer after a withdrawal or network failure.
+        rewardFeed=null;
+      }
+      nextRewardCheck=performance.now()+(rewardFeed?300000:60000);
+      if(dialog?.isConnected)paintGiveaways();
+      return rewardFeed;
+    })().finally(()=>{rewardRequest=null;});
+    return rewardRequest;
+  }
+  function paintGiveaways(){
+    const active=[];
+    rewardBoundary=Infinity;
+    if(rewardFeed){
+      const now=rewardNow(rewardFeed);
+      for(const offer of rewardFeed.offers){
+        if(!offer.code || rewardClaimed(offer.id))continue;
+        if(offer.start>now)rewardBoundary=Math.min(rewardBoundary,offer.start);
+        if(!rewardActive(offer,now))continue;
+        if(offer.end)rewardBoundary=Math.min(rewardBoundary,offer.end);
+        active.push(offer);
+      }
+    }
+    find("rewardnew").hidden=!active.length;
+    const button=find("rewards");
+    button.classList.toggle("uv-new-rewards",!!active.length);
+    button.title=active.length?"New rewards available":"Rewards";
+    const panel=find("giveaways");
+    panel.hidden=!active.length;
+    if(tray!=="rewards")return;
+    const list=find("gifts");
+    const key=rewardFeed?.revision+"-"+active.map(offer=>offer.id).join("-");
+    if(list.dataset.offers===key)return;
+    list.dataset.offers=key;
+    list.replaceChildren();
+    for(const offer of active){
+      const line=document.createElement("div");
+      line.innerHTML='<div><b></b><span></span><small></small></div><button type="button" class="uv-button uv-open">Claim</button>';
+      line.querySelector("b").textContent=offer.code;
+      line.querySelector("span").textContent=giftDescription(offer.items);
+      if(offer.end)line.querySelector("small").textContent="Ends "+new Date(offer.end).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"});
+      const claim=line.querySelector("button");
+      claim.dataset.gift=offer.code;
+      claim.setAttribute("aria-label","Claim "+offer.code);
+      list.append(line);
+    }
+  }
   function paintRewards() {
+    paintGiveaways();
     const remaining=CARD_SLEEVES.filter(s=>earned(s)&&!unlocked(s));
     const badge=find("rewardcount");
     badge.hidden=!remaining.length;
@@ -8368,25 +8505,62 @@ void main(){
       if(turn || dragging)return;
       if(tray==="rewards")return closeRewards();
       changeTray("rewards");
+      checkRewards();
       find("rewardnote").textContent=note.textContent="";
+      busy(false);
       code.removeAttribute("aria-invalid");
       code.focus({preventScroll:true});
     };
     find("rewardclose").onclick=closeRewards;
     const code=find("welcomecode"),note=find("welcomenote");
     code.oninput=()=>{note.textContent="";code.removeAttribute("aria-invalid");};
-    find("welcome").onsubmit=e=>{
-      e.preventDefault();
-      if(tray!=="rewards" || activeGame()!=="poe2")return;
-      const token=code.value.trim().toUpperCase(),sleeve=CARD_SLEEVES.find(s=>s.code===token);
-      try {
-        if(!redeemReward(token)){
-          note.textContent=packRewards.has(token) || sleeve ? "Code already redeemed." : token?"Invalid code.":"Enter a code.";
-          code.setAttribute("aria-invalid","true");
-          code.focus();
-          code.select();
+    const busy=checking=>{
+      code.readOnly=checking;
+      find("welcome").querySelector("button").disabled=checking;
+      for(const b of find("gifts").querySelectorAll("button"))b.disabled=checking;
+    };
+    const invalid=text=>{
+      note.textContent=text;
+      code.setAttribute("aria-invalid","true");
+      code.focus();
+      code.select();
+    };
+    async function redeem(token,listed){
+      if(redeeming || tray!=="rewards" || activeGame()!=="poe2")return;
+      if(!token)return invalid("Enter a code.");
+      if(!rewardToken.test(token))return invalid("Invalid code.");
+      const sleeve=CARD_SLEEVES.find(s=>s.code===token);
+      let gift;
+      if(!sleeve && !packRewards.has(token)){
+        // Refresh even if a giveaway is already on screen. A pending reply
+        // cannot award anything after closing the tray or changing profiles.
+        const request=redeeming={profile:state};
+        const current=()=>redeeming===request && request.profile===state && tray==="rewards" &&
+          activeGame()==="poe2" && dialog.isConnected && ui.view==="cards" && cardsEnabled();
+        busy(true);
+        note.textContent="Checking reward…";
+        try{
+          const feed=await checkRewards();
+          const offer=feed && await matchingReward(feed,token);
+          if(!current())return;
+          if(!feed || feed!==rewardFeed)return invalid("Can’t check new rewards. Try again when online.");
+          if(!offer || (listed && !offer.code))return invalid(listed?"This reward is no longer available.":"Invalid code.");
+          if(rewardClaimed(offer.id))return invalid("Code already redeemed.");
+          const now=rewardNow(feed);
+          if(offer.start>now)return invalid("This giveaway hasn’t started yet.");
+          if(!rewardActive(offer,now))return invalid("This giveaway has ended.");
+          gift=offer;
+        }catch{
+          if(current())invalid("Couldn’t verify this reward. Try again.");
           return;
+        }finally{
+          if(redeeming===request){redeeming=null;busy(false);}
         }
+      }
+      try {
+        if(gift){
+          if(!grantReward(gift,rewardNow(rewardFeed)))return invalid("Can’t claim this reward.");
+        }else if(!redeemReward(token))return invalid("Code already redeemed.");
       } catch {
         note.textContent="Couldn’t save your reward. Try again.";
         return;
@@ -8403,8 +8577,16 @@ void main(){
       }
       paintPackCount();
       refresh(true);
-      showToast(packRewards.get(token).message || "Code redeemed. Your packs are on the table.");
+      showToast(gift?"Claimed · "+giftDescription(gift.items):packRewards.get(token).message || "Code redeemed. Your packs are on the table.");
       code.focus({preventScroll:true});
+    }
+    find("welcome").onsubmit=e=>{
+      e.preventDefault();
+      redeem(code.value.trim().toUpperCase(),false);
+    };
+    find("gifts").onclick=e=>{
+      const claim=e.target.closest("[data-gift]");
+      if(claim && !claim.disabled)redeem(claim.dataset.gift,true);
     };
     find("wardrobe").onclick=e=>{
       const button=e.target.closest("[data-claim]");
@@ -8530,6 +8712,7 @@ void main(){
   }
   function changeTray(to) {
     if (turn || dragging) return;
+    if(to!=="rewards")redeeming=null;
     hideHint();
     tray=to;
     paintTray();
@@ -8977,7 +9160,7 @@ void main(){
       <header class="uv-head">
         <div><div class="uv-label">Path of Exile 2</div><h2 id="unique-vault-heading">Card collection</h2></div>
         <div class="uv-tabs uv-modes" role="group" aria-label="Card view">
-          <button type="button" data-v-rewards aria-controls="uv-rewards" aria-expanded="false" aria-pressed="false"><svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8h20v4H2zM4 12v9h16v-9M12 8v13M12 8C-1 7 8-4 12 8c4-12 13-1 0 0Z"/></svg>Rewards <b data-v-rewardcount hidden></b></button>
+          <button type="button" data-v-rewards aria-controls="uv-rewards" aria-expanded="false" aria-pressed="false"><svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8h20v4H2zM4 12v9h16v-9M12 8v13M12 8C-1 7 8-4 12 8c4-12 13-1 0 0Z"/></svg>Rewards <b data-v-rewardnew hidden aria-label="New rewards available">New</b><b data-v-rewardcount hidden></b></button>
           <button type="button" data-v-shopopen aria-haspopup="dialog"><svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v10h16V10M2 9l3-6h14l3 6c0 4-5 4-5 0 0 4-5 4-5 0 0 4-5 4-5 0 0 4-5 4-5 0ZM9 20v-6h6v6"/></svg>Shop</button>
           <button type="button" data-v-walletopen aria-haspopup="dialog"><svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7V5l-2-2-13 2c-2 .3-2 3 0 3h16v12H5q-2 0-2-2V7m18 5h-6q-2 2 0 4h6"/><circle cx="16.5" cy="14" r=".5"/></svg>Wallet <b data-v-wallet></b></button>
           <button type="button" data-v-album aria-pressed="true">${bookIcon}Binder</button>
@@ -9027,11 +9210,17 @@ void main(){
           <div class="uv-stash-head"><h3 id="uv-reward-title">Rewards</h3>
             <span data-v-claimed></span><button type="button" data-v-rewardclose aria-label="Close rewards">×</button>
           </div>
-          <form class="uv-redeem" data-v-welcome>
-            <input data-v-welcomecode aria-label="Reward code" aria-describedby="uv-code-note" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Enter code">
-            <button class="uv-button uv-open" type="submit">Redeem</button>
-            <span id="uv-code-note" data-v-welcomenote role="status"></span>
-          </form>
+          <div class="uv-reward-codes">
+            <form class="uv-redeem" data-v-welcome>
+              <input data-v-welcomecode aria-label="Reward code" aria-describedby="uv-code-note" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Enter code">
+              <button class="uv-button uv-open" type="submit">Redeem</button>
+              <span id="uv-code-note" data-v-welcomenote role="status"></span>
+            </form>
+            <section class="uv-giveaways" data-v-giveaways hidden>
+              <h4>New rewards available</h4>
+              <div data-v-gifts></div>
+            </section>
+          </div>
           <div class="uv-runtime" data-v-runtime></div>
           <div class="uv-wardrobe" data-v-wardrobe></div>
           <p data-v-rewardnote role="status"></p>
@@ -9726,6 +9915,8 @@ void main(){
   }
 
   function leaveCollection() {
+    redeeming=null;
+    nextRewardCheck=0;
     if(find("refund")?.open)find("refund").close();
     if(find("packpicker")?.open){
       find("packpicker").close();

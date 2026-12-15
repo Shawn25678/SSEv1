@@ -2211,6 +2211,11 @@ function cardPackMisses() {
   const n = state.poe2Cards?.packMisses;
   return Number.isInteger(n) && n >= 0 && n < CARD_PACK_ODDS.length ? n : 0;
 }
+function validRewardClaim(row) {
+  return typeof row?.id === "string" && /^[a-f0-9]{64}$/.test(row.id) &&
+    Number.isInteger(row.divines) && row.divines >= 0 && row.divines <= 1000 &&
+    Number.isInteger(row.exalts) && row.exalts >= 0 && row.exalts <= 10000;
+}
 const CARD_SLEEVES = [
   { id:"clear", name:"Clear", minutes:0 },
   { id:"verdigris", name:"Verdigris", minutes:30 },
@@ -13623,6 +13628,16 @@ function preservePackClaims(cards) {
   for (const key of ["welcomeClaimed", "tybtClaimed", "boosterBoxClaimed"]) {
     if (state.poe2Cards?.[key]) cards = { ...cards, [key]: true };
   }
+  // A restore replaces the wallet and packs. Carry forward only spent
+  // code IDs missing from that backup, never a second copy of the payout.
+  const current = state.poe2Cards?.rewardClaims;
+  if (Array.isArray(current) && current.length) {
+    const claims = new Map((cards?.rewardClaims || []).map(row => [row.id, row]));
+    for (const row of current) {
+      if (validRewardClaim(row) && !claims.has(row.id)) claims.set(row.id, { id: row.id, divines: 0, exalts: 0 });
+    }
+    cards = { ...cards, rewardClaims: [...claims.values()] };
+  }
   return cards;
 }
 
@@ -13633,6 +13648,9 @@ function validateCardProgress(collection) {
       (collection.welcomeClaimed != null && typeof collection.welcomeClaimed !== "boolean") ||
       (collection.tybtClaimed != null && typeof collection.tybtClaimed !== "boolean") ||
       (collection.boosterBoxClaimed != null && typeof collection.boosterBoxClaimed !== "boolean") ||
+      (collection.rewardClaims != null && (!Array.isArray(collection.rewardClaims) ||
+        !collection.rewardClaims.every(validRewardClaim) ||
+        new Set(collection.rewardClaims.map(row => row.id)).size !== collection.rewardClaims.length)) ||
       (collection.packs != null && (!Array.isArray(collection.packs) || collection.packs.some(row =>
         !Number.isInteger(row?.uniqueBox?.seed) || row.uniqueBox.seed < 0 || row.uniqueBox.seed >= 4294967296))))) {
     throw new Error("Invalid card progress");
