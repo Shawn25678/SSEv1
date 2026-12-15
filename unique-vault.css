@@ -675,6 +675,20 @@
   max-height:100%;overflow:auto;padding:6px;box-sizing:border-box;
   column-gap:1.9%;row-gap:13px;
 }
+/* A single large print on the opposite side of the grid. Keep the original
+   button and pack actions unobstructed, including on scrollable summaries. */
+#unique-vault .uv-pack-peek {
+  position:absolute;inset:4px 1.6% clamp(55px,9cqh,76px);z-index:3;pointer-events:none;
+  display:grid;align-items:center;justify-items:start;container-type:size;
+}
+#unique-vault .uv-pack-peek[data-side=right] {justify-items:end}
+#unique-vault .uv-pack-peek>.uv-card {
+  position:relative;inset:auto;width:min(62cqh,36cqw,488px);aspect-ratio:2/3;
+  box-shadow:0 0 0 1px #0c0805,0 0 0 2px #a58053,0 10px 40px #000e,0 0 34px 9px #000a;
+}
+@media(prefers-reduced-motion:no-preference) {
+  #unique-vault .uv-pack-peek:not([hidden]) {animation:uv-peek-in .14s ease-out}
+}
 #unique-vault .uv-pack-pick {position:relative;display:block;border:0;isolation:isolate;}
 #unique-vault .uv-pack-thumb {display:block;position:relative;width:100%;aspect-ratio:2/3;transition:transform .2s;}
 #unique-vault .uv-pack-stamp {display:block;padding-top:6px;line-height:1.2;font-size:clamp(10px,1.5cqh,14px);color:#c7b290;}
@@ -4114,26 +4128,26 @@
 
 /* Keep the front on the native pixel grid at rest. On compact displays
    use a single shadow instead of compositing two filters over small type. */
-#unique-vault :is(.uv-stage,.uv-pull) .uv-card:not([data-currency]) .uv-flavour {
+#unique-vault :is(.uv-stage,.uv-pull,.uv-pack-peek) .uv-card:not([data-currency]) .uv-flavour {
   padding-inline:1.75cqw;gap:.58cqw;
 }
-#unique-vault :is(.uv-stage,.uv-pull) .uv-card:not([data-currency]) .uv-verse {
+#unique-vault :is(.uv-stage,.uv-pull,.uv-pack-peek) .uv-card:not([data-currency]) .uv-verse {
   text-rendering:geometricPrecision;font-size:calc(1.08 * var(--script-size));
   -webkit-text-stroke:clamp(.15px,.085cqw,.26px) currentColor;
 }
-#unique-vault :is(.uv-stage,.uv-pull) .uv-card:not([data-currency],[data-look]) .uv-verse {
+#unique-vault :is(.uv-stage,.uv-pull,.uv-pack-peek) .uv-card:not([data-currency],[data-look]) .uv-verse {
   color:#ffa456;text-shadow:0 1px 1px #080300;
 }
-#unique-vault :is(.uv-stage,.uv-pull) .uv-card[data-look="ember"] .uv-flavour {
+#unique-vault :is(.uv-stage,.uv-pull,.uv-pack-peek) .uv-card[data-look="ember"] .uv-flavour {
   --etch-ink:#ff897a;--etch-flare:#ffead3d9;filter:none;
   --etch-cut:#f55652 2%,#ff7c66 24%,#ffc3a4 39%,#ff7160 55%,#ff8771 72%,#ff635d 97%;
 }
-#unique-vault :is(.uv-stage,.uv-pull) .uv-card[data-long-verse] {--window:63%}
-#unique-vault :is(.uv-stage,.uv-pull) .uv-card[data-long-verse] .uv-verse {
+#unique-vault :is(.uv-stage,.uv-pull,.uv-pack-peek) .uv-card[data-long-verse] {--window:63%}
+#unique-vault :is(.uv-stage,.uv-pull,.uv-pack-peek) .uv-card[data-long-verse] .uv-verse {
   font-size:calc(1.06 * var(--script-size));line-height:1.1;
 }
 @media (max-height:760px) {
-  #unique-vault :is(.uv-stage,.uv-pull) .uv-card[data-print]:not([data-print="gold"]) .uv-crown>span {
+  #unique-vault :is(.uv-stage,.uv-pull,.uv-pack-peek) .uv-card[data-print]:not([data-print="gold"]) .uv-crown>span {
     filter:none;background:none;-webkit-text-fill-color:currentColor;color:var(--cap-high);
     -webkit-text-stroke:.08cqw currentColor;text-shadow:0 1px 1px #050204;
   }
@@ -4163,4 +4177,39 @@
   #unique-vault .uv-cinema.uv-packs {grid-template-rows:42px minmax(0,1fr)}
   #unique-vault .uv-pack-bar {margin-inline:26px}
   #unique-vault:has(.uv-inspect:not([hidden])) .uv-head {padding-inline:36px}
+}
+
+/* Standalone Cards can be resized independently in either direction.
+   Base the large prints on the space left between the controls. */
+body.cards-only #unique-vault:has(.uv-album:not([hidden])) {grid-template-rows:auto minmax(0,1fr)}
+body.cards-only #unique-vault .uv-desk:has(.uv-rack[hidden]) .uv-stage:not([data-fit=loader]) {
+  width:min(62cqh,44cqw,504px);
+}
+body.cards-only #unique-vault .uv-packs[data-step="cards"] .uv-pack-body {
+  --pack-width:min(46cqw,calc((100cqh - 202px)*.63),536px);
+}
+body.cards-only #unique-vault .uv-shop:has([data-v-stock]:not([hidden])) {
+  width:min(96vw,clamp(1270px,72vw,1570px));height:min(93vh,clamp(758px,72vh,918px));
+}
+@media (max-height:760px) {
+  body.cards-only #unique-vault:has(.uv-album:not([hidden])) .uv-head {padding-block:5px}
+  body.cards-only #unique-vault .uv-head .uv-modes {height:34px}
+  body.cards-only #unique-vault:has(.uv-inspect:not([hidden])) .uv-head .uv-label {display:none}
+  body.cards-only #unique-vault:has(.uv-inspect:not([hidden])) .uv-head h2 {font-size:22px;margin:0}
+  body.cards-only #unique-vault .uv-inspect .uv-result-head {padding-block:5px}
+  body.cards-only #unique-vault .uv-workpiece .uv-controls {padding-top:4px}
+  body.cards-only #unique-vault .uv-cinema.uv-packs {grid-template-rows:42px minmax(0,1fr)}
+  body.cards-only #unique-vault .uv-packs[data-step="cards"] .uv-pack-body {
+    grid-template-rows:38px minmax(0,1fr) 86px;
+    --pack-width:min(46cqw,calc((100cqh - 166px)*.64),536px);
+  }
+  body.cards-only #unique-vault .uv-pull-caption {margin-bottom:7px}
+  body.cards-only #unique-vault .uv-pack-instructions .uv-pull-name {font-size:16px}
+}
+@container (min-width:760px) and (max-height:460px) {
+  body.cards-only #unique-vault .uv-shop-packs {padding:8px 10px 3px}
+  body.cards-only #unique-vault .uv-shop .uv-offers .uv-product-art {
+    width:min(70%,max(60px,calc((100cqh - 275px)*.6)));margin-bottom:9px;
+  }
+  body.cards-only #unique-vault .uv-offers .uv-unit-price {margin-block:6px}
 }

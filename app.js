@@ -462,6 +462,7 @@ function loadState() {
       return {...defaultState(),league:parsed.league,poe2Cards:parsed.poe2Cards,
         poe2CardsBetaEnabled:parsed.poe2CardsBetaEnabled,
         poe2SmoothTurns:parsed.poe2SmoothTurns,
+        poe2CardsWindow:parsed.poe2CardsWindow,
         logs:Array.isArray(parsed.logs) ? parsed.logs.map(row=>({id:row?.id,at:row?.at,uniqueBox:row?.uniqueBox})) : []};
     }
     const restored = {
@@ -603,6 +604,7 @@ function save() {
     saved.poe2Cards = state.poe2Cards;
     saved.poe2CardsBetaEnabled = state.poe2CardsEnabled;
     saved.poe2SmoothTurns = state.poe2SmoothTurns;
+    saved.poe2CardsWindow = state.poe2CardsWindow;
     for (const [index, row] of state.logs.entries()) {
       const original = saved.logs?.[index];
       if (row.uniqueBox && original?.uniqueBox && original.id === row.id &&
@@ -4159,6 +4161,10 @@ if (window.chrome?.webview) {
       } catch {
         return;
       }
+    }
+    if (standaloneBeta && msg?.type === "cards-window-sized") {
+      receiveCardsWindowSize(msg);
+      return;
     }
     if (msg?.type === "app-scaled") {
       const next = Math.max(0.7, Math.min(1.65, Math.round(Number(msg.scale) * 100) / 100));
@@ -17116,6 +17122,72 @@ function manageBetaPrices() {
   });
 }
 
+// Standalone dimensions are physical pixels. WebView CSS pixels change with Windows scaling.
+let cardsWindowActual;
+function cardsWindowRequest(value) {
+  const {mode, width, height} = value || {};
+  if (["720", "1080", "1440"].includes(mode)) {
+    return {mode, width: Math.round(Number(mode) * 16 / 9), height: Number(mode)};
+  }
+  if (mode === "custom" && Number.isInteger(width) && width >= 1280 && width <= 2147483647 &&
+      Number.isInteger(height) && height >= 720 && height <= 2147483647) return {mode, width, height};
+  return {mode:"auto", width:0, height:0};
+}
+
+function applyCardsWindowSize(value) {
+  if (!standaloneBeta) return;
+  const size = cardsWindowRequest(value || state.poe2CardsWindow);
+  window.chrome?.webview?.postMessage({type:"cards-window-size", width:size.width, height:size.height});
+  if (value) {
+    state.poe2CardsWindow = size;
+    save();
+  }
+}
+
+function receiveCardsWindowSize({width, height, custom}) {
+  if (!standaloneBeta || !Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) return;
+  cardsWindowActual = {width, height};
+  if (custom) {
+    // A native edge drag has already resized the window. Do not request it again.
+    state.poe2CardsWindow = cardsWindowRequest({mode:"custom", width:Math.max(1280,width), height:Math.max(720,height)});
+    save();
+  }
+  const form = document.getElementById("cards-window");
+  if (form) syncCardsWindowForm(form);
+}
+
+function syncCardsWindowForm(form) {
+  const size = cardsWindowRequest(state.poe2CardsWindow);
+  const actual = cardsWindowActual || size;
+  form.elements.mode.value = size.mode;
+  form.querySelector("fieldset").hidden = size.mode !== "custom";
+  form.elements.width.value = Math.max(1280, size.width || actual.width);
+  form.elements.height.value = Math.max(720, size.height || actual.height);
+  const fitted = size.width && (size.width > actual.width || size.height > actual.height);
+  form.querySelector("output").textContent = actual.width
+    ? (fitted ? "Fitted to desktop" : "Current size") + " · " + actual.width + " × " + actual.height + " px"
+    : "Drag an edge to resize";
+}
+
+function bindCardsWindowForm(form) {
+  syncCardsWindowForm(form);
+  form.elements.mode.addEventListener("change", () => {
+    const mode = form.elements.mode.value;
+    form.querySelector("fieldset").hidden = mode !== "custom";
+    if (mode === "custom") {
+      form.elements.width.select();
+    } else {
+      applyCardsWindowSize({mode});
+      syncCardsWindowForm(form);
+    }
+  });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (form.elements.mode.value !== "custom") return;
+    applyCardsWindowSize({mode:"custom", width:form.elements.width.valueAsNumber, height:form.elements.height.valueAsNumber});
+  });
+}
+
 function renderBeta() {
   const cards = cardsEnabled() && ui.view === "cards";
   ui.view = cards ? "cards" : "settings";
@@ -17140,6 +17212,28 @@ function renderBeta() {
       <small>Beta tester</small><h2>Cards only</h2>
       <label><input type="checkbox" data-cards-enabled ${cardsEnabled() ? "checked" : ""}> Card collection</label>
       ${cardTurnsSetting()}
+      <form id="cards-window">
+        <div class="cards-size-row">
+          <div><label for="cards-window-mode">Window size</label><output aria-live="polite"></output></div>
+          <select id="cards-window-mode" name="mode" data-cards-window-size>
+            <option value="auto">Auto</option>
+            <option value="720">720p &middot; 1280 &times; 720</option>
+            <option value="1080">1080p &middot; 1920 &times; 1080</option>
+            <option value="1440">1440p &middot; 2560 &times; 1440</option>
+            <option value="custom">Custom</option>
+          </select>
+        </div>
+        <fieldset hidden>
+          <legend>Custom size in pixels</legend>
+          <div class="cards-size-row">
+            <label>Width<input type="number" name="width" min="1280" max="2147483647" required></label>
+            <span aria-hidden="true">&times;</span>
+            <label>Height<input type="number" name="height" min="720" max="2147483647" required></label>
+            <button type="submit" class="btn gold">Apply</button>
+          </div>
+          <div class="cards-size-hint">Minimum 1280 &times; 720. You can also drag any window edge.</div>
+        </fieldset>
+      </form>
       <p>Game shortcuts, overlays and tracking are off. Your collection stays saved when you switch back.</p>
       <button type="button" data-beta-return class="btn ghost">Return to normal use</button>
       ${window.chrome?.webview ? `<div class="cards-app-row">
@@ -17157,6 +17251,7 @@ function renderBeta() {
         </div>
       </div>` : ""}
     </section>`;
+    bindCardsWindowForm(main.querySelector("#cards-window"));
     checkAppUpdate();
   }
 }
@@ -18612,6 +18707,7 @@ if (cardRestoreNotice) showToast(cardRestoreNotice);
 document.addEventListener("visibilitychange", () => { if (cardsEnabled()) syncCardClock(document.hidden); });
 if (standaloneBeta) {
   document.body.classList.add("cards-only", "fx-quality-" + fxQuality());
+  applyCardsWindowSize();
   document.querySelectorAll('.menu-nav [data-view]:not([data-view="settings"],[data-view="cards"])').forEach(tab => tab.remove());
   ui.view = cardsEnabled() ? "cards" : "settings";
   renderBeta();

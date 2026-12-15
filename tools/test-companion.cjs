@@ -134,3 +134,34 @@ assert.deepEqual(JSON.parse(reset.cardBackup),{sseCardBackup:1,poe2Cards:{elapse
 assert.deepEqual(sent,[{check:true},{install:true},{type:'update-download'}]);
 assert.deepEqual(JSON.parse(saved),expected);
 console.log('Cards-only update, retry and desktop reset controls passed.');
+
+// The desktop sends physical pixels. Auto/fitted notifications never replace
+// a saved preset. A finished drag persists once without a resize feedback loop.
+for (const name of ['cardsWindowRequest','applyCardsWindowSize','receiveCardsWindowSize']) {
+  vm.runInContext(fn(name),beta);
+}
+vm.runInContext("let cardsWindowActual;",beta);
+sent.length=0;
+beta.applyCardsWindowSize();
+assert.deepEqual(sent.pop(),{type:'cards-window-size',width:0,height:0});
+for (const [mode,width,height] of [['720',1280,720],['1080',1920,1080],['1440',2560,1440]]) {
+  beta.applyCardsWindowSize({mode});
+  assert.deepEqual(sent.pop(),{type:'cards-window-size',width,height});
+  beta.receiveCardsWindowSize({width:1280,height:680});
+  assert.deepEqual(JSON.parse(saved).poe2CardsWindow,{mode,width,height});
+}
+for (const [width,height] of [[1279,801],[1300,719],[1280.5,720],[Infinity,720],[1280,NaN]]) {
+  assert.equal(beta.cardsWindowRequest({mode:'custom',width,height}).mode,'auto');
+}
+beta.receiveCardsWindowSize({width:1537,height:884,custom:true});
+assert.deepEqual(sent,[]);
+assert.deepEqual(JSON.parse(saved),{...expected,poe2CardsWindow:{mode:'custom',width:1537,height:884}});
+beta.state=beta.loadState();
+beta.applyCardsWindowSize();
+assert.deepEqual(sent.pop(),{type:'cards-window-size',width:1537,height:884});
+beta.standaloneBeta=false;
+beta.applyCardsWindowSize({mode:'720'});
+beta.receiveCardsWindowSize({width:1300,height:740,custom:true});
+assert.equal(beta.state.poe2CardsWindow.width,1537);
+assert.deepEqual(sent,[]);
+console.log('Standalone window presets, custom dimensions, desktop fit and mode isolation passed.');

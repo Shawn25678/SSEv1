@@ -118,6 +118,8 @@ sealed class TrackerWindow : Form
     const double CompanionRefHeight = 1080;
     const double CompanionWidthOfGame = 0.5328;
     const double CompanionHeightOfGame = 0.6048;
+    static readonly Size CardsMinimum = new(1280, 720);
+    Size _cardsWindowSize; // Empty means Auto. Preserve the request when a smaller monitor limits it.
     static readonly Size CompanionMinimum = new(900, 640);
     double _companionWindowScale = 1;
     double _companionAspect = (CompanionRefWidth * CompanionWidthOfGame) / (CompanionRefHeight * CompanionHeightOfGame);
@@ -135,6 +137,7 @@ sealed class TrackerWindow : Form
     double CompanionAspectRatio() => _companionAspect > 0.4 ? _companionAspect : (CompanionRefWidth * CompanionWidthOfGame) / (CompanionRefHeight * CompanionHeightOfGame);
     Size CompanionFloor(Rectangle area)
     {
+        if (BetaAccess) return new Size(Math.Min(CardsMinimum.Width, area.Width), Math.Min(CardsMinimum.Height, area.Height));
         var fit = CompanionFit(area);
         return new Size(
             Math.Max(1, (int)Math.Round(CompanionMinimum.Width * fit * _companionWindowScale)),
@@ -142,6 +145,15 @@ sealed class TrackerWindow : Form
     }
     Size CompanionSizeFor(Rectangle area, double scale)
     {
+        if (BetaAccess)
+        {
+            var floor = CompanionFloor(area);
+            var requested = _cardsWindowSize.IsEmpty
+                ? new Size((int)Math.Round(area.Width * .90), (int)Math.Round(area.Height * .92))
+                : _cardsWindowSize;
+            return new Size(Math.Clamp(requested.Width, floor.Width, area.Width),
+                Math.Clamp(requested.Height, floor.Height, area.Height));
+        }
         var fit = CompanionFit(area);
         var ratio = CompanionAspectRatio();
         var maxW = Math.Max(1, area.Width - 24);
@@ -445,6 +457,14 @@ sealed class TrackerWindow : Form
         PlaceCompanionWindow(recenter: false);
     }
 
+    void SetCardsWindowSize(int width, int height)
+    {
+        if (!BetaAccess) return;
+        if ((width != 0 || height != 0) && (width < CardsMinimum.Width || height < CardsMinimum.Height)) return;
+        _cardsWindowSize = new Size(width, height);
+        PlaceCompanionWindow(recenter: true);
+    }
+
     void PlaceCompanionWindow(bool recenter)
     {
         var area = CompanionArea();
@@ -461,6 +481,7 @@ sealed class TrackerWindow : Form
             : Location;
         var bounds = FitCompanionBounds(new Rectangle(point, size), area);
         if (Bounds != bounds) Bounds = bounds;
+        if (BetaAccess) PushJson(new { type = "cards-window-sized", width = Width, height = Height });
     }
 
     Rectangle CompanionArea()
@@ -479,7 +500,7 @@ sealed class TrackerWindow : Form
         var floor = CompanionFloor(area);
         var width = Math.Clamp(bounds.Width, Math.Min(floor.Width, area.Width), area.Width);
         var height = Math.Clamp(bounds.Height, Math.Min(floor.Height, area.Height), area.Height);
-        if (width != bounds.Width || height != bounds.Height)
+        if (!BetaAccess && (width != bounds.Width || height != bounds.Height))
         {
             var ratio = CompanionAspectRatio();
             var fittedH = Math.Max(1, (int)Math.Round(width / ratio));
@@ -494,6 +515,15 @@ sealed class TrackerWindow : Form
 
     Rectangle LockCompanionShape(Rectangle proposed, int edge, Rectangle area)
     {
+        if (BetaAccess)
+        {
+            var minimum = CompanionFloor(area);
+            var w = Math.Clamp(proposed.Width, minimum.Width, area.Width);
+            var h = Math.Clamp(proposed.Height, minimum.Height, area.Height);
+            return FitCompanionBounds(new Rectangle(
+                edge is 1 or 4 or 7 ? proposed.Right - w : proposed.Left,
+                edge is 3 or 4 or 5 ? proposed.Bottom - h : proposed.Top, w, h), area);
+        }
         var ratio = CompanionAspectRatio();
         var floor = CompanionFloor(area);
         var minW = Math.Min(floor.Width, area.Width);
@@ -518,6 +548,13 @@ sealed class TrackerWindow : Form
 
     void RememberCompanionScale()
     {
+        if (BetaAccess)
+        {
+            // Persist just once on WM_EXITSIZEMOVE. Moving or auto-fitting must not change a preset.
+            _cardsWindowSize = new Size(Math.Max(CardsMinimum.Width, Width), Math.Max(CardsMinimum.Height, Height));
+            PushJson(new { type = "cards-window-sized", width = Width, height = Height, custom = true });
+            return;
+        }
         var area = CompanionArea();
         var basis = CompanionRefWidth * CompanionWidthOfGame * CompanionFit(area);
         if (basis < 1 || Width < 1) return;
@@ -776,7 +813,7 @@ sealed class TrackerWindow : Form
             if (m.Msg == 0x231)
             {
                 _companionSizeAtDrag = Size;
-                if (Height > 0) _companionAspect = Width / (double)Height;
+                if (!BetaAccess && Height > 0) _companionAspect = Width / (double)Height;
             }
             if (m.Msg == 0x232 && Size != _companionSizeAtDrag) RememberCompanionScale();
             var area = m.Msg is 0x214 or 0x216 or 0x46 ? CompanionArea() : Rectangle.Empty;
@@ -3767,6 +3804,8 @@ sealed class TrackerWindow : Form
         // process, installs a keyboard hook or registers a global shortcut.
         if (BetaAccess)
         {
+            // Leave native hit-test edges around the child WebView for free resizing.
+            Padding = new Padding(4);
             ApplyTesterAppearance();
             BeginInvoke(OpenBetaWindow);
             return;
@@ -3965,7 +4004,7 @@ sealed class TrackerWindow : Form
             ? val.GetString() ?? "" : "";
         return type switch
         {
-            "window-drag" or "window-hide" or "ui-painted" or "beta-return" or "app-scale" => true,
+            "window-drag" or "window-hide" or "ui-painted" or "beta-return" or "cards-window-size" => true,
             "update-check" or "update-install" or "update-download" or "reset-local-data" => true,
             "poe2-card-index" or "poe2-card-alert" or "poe2-pack-art" or "poe2-unique-art" or "poe2-items" or "rate-status" => true,
             "icon" => Value("game") == "poe2",
@@ -3991,6 +4030,13 @@ sealed class TrackerWindow : Form
                 if (!IsCompanionPage(e.Source) || !BetaMessageAllowed(type, root))
                 {
                     if (id is not null) Reply(id, false, 403, "{\"error\":\"Unavailable in Cards-only mode\"}");
+                    return;
+                }
+                if (type == "cards-window-size")
+                {
+                    if (root.TryGetProperty("width", out var w) && w.ValueKind == JsonValueKind.Number && w.TryGetInt32(out var requestedWidth)
+                        && root.TryGetProperty("height", out var h) && h.ValueKind == JsonValueKind.Number && h.TryGetInt32(out var requestedHeight))
+                        BeginInvoke(() => SetCardsWindowSize(requestedWidth, requestedHeight));
                     return;
                 }
                 if (type == "beta-return")

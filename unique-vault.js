@@ -1123,7 +1123,7 @@
     catch(error) { log.uniqueBox=sealed;throw error; }
     return [bonus,...log.uniqueBox.extraCards,log.uniqueBox];
   }
-  let view = null, focusReturn, tooltipTarget, surface, hoverTimer, stashPreview;
+  let view = null, focusReturn, tooltipTarget, surface, hoverTimer, printPreview;
   let motionPreference;
   const reduced = () => (motionPreference??=matchMedia("(prefers-reduced-motion: reduce)")).matches;
   // Only hand-controlled turns and tilt are opt-in. Flashes, particle loops
@@ -1317,6 +1317,7 @@
   function endPack() {
     const run=packRun;
     if(!run)return;
+    if(run.phase==="summary")hideHint();
     run.sleeve?.dispose();
     run.alerts?.dispose();
     packRun=null;
@@ -2246,6 +2247,7 @@
     body.innerHTML=`<div class="uv-pack-tally"><h3>Pack opened</h3>
       <p>${count} new · ${duplicates} ${duplicates===1?"duplicate":"duplicates"} · ${run.product===currencyPack?"Currency Pack":finishesWon || "No foil"}</p></div>
       <div class="uv-pack-spread">${pulls}</div>
+      <div class="uv-pack-peek" data-v-packpeek aria-hidden="true" hidden></div>
       <div class="uv-pack-done">
         <button type="button" class="uv-button" data-v-done>Collection</button>
         <button type="button" class="uv-button${snapshot.sealed?"":" uv-open"}" data-v-rebuy>Buy another ${run.product.name} · ${packPrice(run.product)}</button>
@@ -2256,18 +2258,34 @@
     find("done").onclick=endPack;
     find("rebuy").onclick=()=>openShop({repeatPack:run.product});
     bindNextPack(run);
+    const peek=find("packpeek");
     for(const button of body.querySelectorAll("[data-pick]")){
+      const c=run.cards[Number(button.dataset.pick)];
+      const preview=()=>{
+        hideHint();
+        // Share the stash's single large print and foil renderer. Skip cards
+        // crossed on the way to a different pick, including after a resize.
+        hoverTimer=setTimeout(()=>{
+          if(run!==packRun || view || shop || !button.isConnected || scene.hidden ||
+             !button.matches(":hover,:focus-visible") || cardHidden())return;
+          const item=collectible(c.item),box=button.getBoundingClientRect();
+          peek.dataset.side=box.left+box.width/2<innerWidth/2?"right":"left";
+          showPrintPreview(peek,item,faceRank(item,savedFinish(c)));
+        },110);
+      };
+      button.onpointerenter=e=>{if(e.pointerType!=="touch")preview();};
+      button.onpointerleave=hideHint;
+      button.onfocus=()=>{if(button.matches(":focus-visible"))preview();};
+      button.onblur=()=>{if(!button.matches(":hover"))hideHint();};
       button.onclick=()=>{
-        const c=run.cards[Number(button.dataset.pick)];
+        hideHint();
         if(c.sale)return;
         run.focus=button;
         scene.hidden=true;dialog.classList.remove("uv-showing");
         inspect(collectible(c.item),c.foil,"earned",c.finish);
       };
       button.onpointermove=e=>{
-        if(instantTurns()||button.dataset.print==="standard")return;
-        const r=button.getBoundingClientRect();
-        press?.draw(scene,2*(e.clientX-r.left)/r.width-1,2*(e.clientY-r.top)/r.height-1);
+        if(!peek.hidden && button.dataset.print!=="standard")press?.aim(button,e);
       };
     }
     find("done").focus({preventScroll:true});
@@ -3214,7 +3232,7 @@ void main(){
             // Unlike item art, the Mirror texture arrives after the first
             // print pass. Remount just the hosts waiting on that image.
             if(mirrorFoil(item) && img.closest(".uv-card")){
-              const host=img.closest("[data-v-stage],[data-v-list],[data-v-owned],[data-v-peek],[data-v-deck],[data-v-pack]");
+              const host=img.closest("[data-v-stage],[data-v-list],[data-v-owned],[data-v-peek],[data-v-packpeek],[data-v-deck],[data-v-pack]");
               if(host)prints.add(host);
             }
             if(view && !view.comparing && find("stage").contains(img))light(find("stage"),false);
@@ -3261,15 +3279,22 @@ void main(){
     tooltipTarget = null;
     find("tip").hidden = true;
     clearTimeout(hoverTimer);
-    if(stashPreview){
-      const host=stashPreview;
-      stashPreview=null;
+    if(printPreview){
+      const host=printPreview;
+      printPreview=null;
       press?.clear(host);
       host.hidden=true;
       host.replaceChildren();
     }
     // Price updates can dismiss a hint while a pull is still being turned.
     if (!view && packRun?.phase!=="cards") surface?.clear();
+  }
+  function showPrintPreview(host,item,rank,sleeved=false){
+    printPreview=host;
+    host.innerHTML=card(item,rank,true);
+    if(sleeved)wearSleeve(host,printKey(item.id,rank));
+    host.hidden=false;
+    applyPrints(host);
   }
   function showHint(button) {
     if (!button || tooltipTarget === button) return;
@@ -3284,11 +3309,7 @@ void main(){
       hoverTimer=setTimeout(()=>{
         if(tooltipTarget!==button || !button.isConnected || dragging || view || !inDrawer())return;
         const rank=Number(button.dataset.rank);
-        const host=stashPreview=find("peek");
-        host.innerHTML=card(item,rank,true);
-        if(snapshot.counts.get(item.id)?.byFinish[rank]?.length)wearSleeve(host,printKey(item.id,rank));
-        host.hidden=false;
-        applyPrints(host);
+        showPrintPreview(find("peek"),item,rank,!!snapshot.counts.get(item.id)?.byFinish[rank]?.length);
       },85);
       return;
     }
@@ -4111,7 +4132,7 @@ void main(){
       if(opening || shop)return null;
       if(!view){
         if(focus)return focus.host;
-        if(stashPreview && panels.get(stashPreview)?.some(row=>row.index===2))return stashPreview;
+        if(printPreview && panels.get(printPreview)?.some(row=>row.index===2))return printPreview;
         return [find("list"),find("owned")].find(host=>panels.get(host)?.some(row=>row.depth));
       }
       return find(view.comparing?"compare":"stage");
@@ -4137,7 +4158,7 @@ void main(){
       }
       if(!view){
         for(const row of panels.get(target)){
-          if(focus?.row===row || row.depth || target===stashPreview)impression(row,.25,-.14);
+          if(focus?.row===row || row.depth || target===printPreview)impression(row,.25,-.14);
         }
         if(!motion.matches || panels.get(target).some(r=>focus?.row===r ? r.depth<.999 : r.depth>.001))wake();
         return;
@@ -4228,9 +4249,9 @@ void main(){
       aim(target,event){
         if(instantTurns()||stopped||opening||gl.isContextLost())return false;
         const button=view?.comparing ? event.target.closest("[data-uv-compare]") : target;
-        const host=view?target:stashPreview || button?.closest("[data-v-owned]") || find("list");
+        const host=view?target:printPreview || button?.closest("[data-v-owned]") || find("list");
         const rows=panels.get(host);
-        const row=button && rows?.find(r=>r.verso===!!view?.back&&r.bitmap&&(stashPreview || button).contains(r.layer));
+        const row=button && rows?.find(r=>r.verso===!!view?.back&&r.bitmap&&(printPreview || button).contains(r.layer));
         const r=target.getBoundingClientRect();
         const tx=2*clamp01((event.clientX-r.left)/r.width)-1;
         const ty=2*clamp01((event.clientY-r.top)/r.height)-1;
@@ -5010,8 +5031,9 @@ void main(){
       if (!host || !image) return;
       const w=Math.max(1,host.clientWidth), h=Math.max(1,host.clientHeight);
       const ratio=Math.min(640/Math.max(w,h),2,Math.max(devicePixelRatio||1,host.closest(".uv-turn")?1.5:1));
-      canvas.width=Math.max(1,Math.round(w*ratio));
-      canvas.height=Math.max(1,Math.round(h*ratio));
+      const width=Math.max(1,Math.round(w*ratio)),height=Math.max(1,Math.round(h*ratio));
+      if(canvas.width!==width)canvas.width=width;
+      if(canvas.height!==height)canvas.height=height;
       nativeSize(host,image);
       const scale=itemScale(image,w,h,printDensity(host));
       fit[0]=scale*image.naturalWidth/w;
@@ -7872,13 +7894,13 @@ void main(){
       const sleeved=button || event.target.closest(".uv-draw,.uv-sleeve-sample");
       if(sleeved?.querySelector(".uv-jacket") && !sleeveDrag){
         reflectSleeve(sleeved,event);
-        if(stashPreview)reflectSleeve(stashPreview,event,sleeved.getBoundingClientRect());
+        if(printPreview)reflectSleeve(printPreview,event,sleeved.getBoundingClientRect());
       }
       const target=view?.comparing ? find("compare") : button;
       const handled=target?.contains(event.target) && press?.aim(target,event);
       if(button) {
-        if(!handled)tilt(button,event,stashPreview || button);
-        if(!stashPreview)surface?.aim(button,event);
+        if(!handled)tilt(button,event,printPreview || button);
+        if(!printPreview)surface?.aim(button,event);
       }
     });
     dialog.addEventListener("pointerout",event=>{
@@ -7920,7 +7942,7 @@ void main(){
           if(base && base!==event.target.getAttribute("src")){
             model.dataset.baseArt="true";
             event.target.src=base;
-            const owner=model.closest("[data-v-stage],[data-v-list],[data-v-owned],[data-v-peek],[data-v-compare],[data-v-pack],[data-v-cinema]");
+            const owner=model.closest("[data-v-stage],[data-v-list],[data-v-owned],[data-v-peek],[data-v-packpeek],[data-v-compare],[data-v-pack],[data-v-cinema]");
             if(owner && model.closest(".uv-card"))applyPrints(owner);
             return;
           }
@@ -7941,6 +7963,7 @@ void main(){
       else if (view) { event.preventDefault(); leaveItem(); }
       else if (packRun) {
         event.preventDefault();
+        if(printPreview){hideHint();return;}
         if(packRun.cards && packRun.phase!=="summary")packSummary(packRun);
         else endPack();
       }
@@ -7961,10 +7984,14 @@ void main(){
       }else dismissLayer(event);
     });
     dialog.addEventListener("scroll",hideHint,true);
+    let displayDensity=window.devicePixelRatio;
     window.addEventListener("resize",()=>{
       if (!dialog?.isConnected) return;
       releaseSleeve();
       hideHint();
+      // Card geometry is responsive CSS. Only a DPI change affects native icon pixels.
+      if(displayDensity===window.devicePixelRatio)return;
+      displayDensity=window.devicePixelRatio;
       find("list").style.setProperty("--pocket-density",pocketDensity());
       for (const img of dialog.querySelectorAll(".uv-model img")) {
         if (img.naturalWidth) nativeSize(img.parentElement,img);

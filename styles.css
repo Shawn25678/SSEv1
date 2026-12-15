@@ -7811,6 +7811,37 @@ body.cards-only :is(.app > .top,#stats,#boss-toolbar) { display:none }
 .cards-only-settings label {display:flex;gap:.7em;align-items:center;padding:14px 0;border-block:1px solid #5a402a;cursor:pointer}
 .cards-only-settings input {width:18px;height:18px;accent-color:#d9a45e}
 .cards-only-settings p {color:#d1c3ae;line-height:1.5;margin:18px 0}
+#cards-window {padding:12px 0;border-bottom:1px solid #5a402a}
+#cards-window .cards-size-row {display:flex;align-items:center;justify-content:space-between;gap:12px}
+#cards-window label {border:0;padding:0;gap:8px}
+#cards-window output, #cards-window .cards-size-hint {display:block;margin-top:4px;font-size:13px;color:#d1c3ae}
+#cards-window :is(select,input) {
+  height:34px;border:1px solid #957449;border-radius:3px;background:#100e0f;color:#ffe6ba;
+  font:inherit;padding:4px 8px;min-width:0;color-scheme:dark;
+}
+#cards-window :is(select,input):focus-visible {outline:2px solid #ffda97;outline-offset:1px}
+#cards-window select {width:212px;max-width:52%;cursor:pointer}
+#cards-window fieldset {border:0;padding:0;margin:14px 0 0;min-width:0}
+#cards-window fieldset[hidden] {display:none}
+#cards-window legend {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+#cards-window fieldset label {flex:1;min-width:0}
+#cards-window input {width:100%;font-variant-numeric:tabular-nums}
+#cards-window .cards-size-hint {margin-top:9px}
+/* Save vertical space for the print itself at 720p and high Windows DPI. */
+body.cards-only.view-cards #main {min-height:0}
+@media (max-height:760px) {
+  :root body.cards-only.top-navigation .win-chrome {height:38px}
+  body.cards-only .win-tester-banner img {width:110px}
+  body.cards-only .win-btns {padding-top:3px}
+  :root body.cards-only.top-navigation .app-menu {padding:3px 12px}
+  :root body.cards-only.top-navigation .menu-nav .menu-link {min-height:30px;padding-block:3px}
+  body.cards-only:not(.view-cards) .app {padding-block:12px}
+  body.cards-only .cards-only-settings {margin-block:0;padding:18px 24px}
+  body.cards-only .cards-only-settings h2 {margin:2px 0 10px}
+  body.cards-only .cards-only-settings p {margin:10px 0}
+  body.cards-only .cards-only-settings>label {padding:9px 0}
+  body.cards-only .cards-only-settings .cards-app-row {margin-top:11px;padding-top:11px}
+}
 .cards-only-settings .cards-app-row {
   display:flex;align-items:center;justify-content:space-between;gap:12px 20px;flex-wrap:wrap;
   border-top:1px solid #5a402a;margin-top:20px;padding-top:20px;
