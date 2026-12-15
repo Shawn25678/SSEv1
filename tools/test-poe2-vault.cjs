@@ -163,10 +163,12 @@ for(const renderer of [ordinarySource,pressSource])assert.match(renderer,/\bproj
 assert.match(pressSource,/itemScale\(row\.bitmap,slot\.clientWidth,slot\.clientHeight,density\)/);
 assert.match(css,/\.uv-card\.uv-printed \.uv-subject\s*\{[^}]*visibility:hidden/);
 assert.doesNotMatch(css,/\.uv-film\s*\{[^}]*transform:/);
-// The tilting rule replaces the resting shadow. Preserve the loot rim on
-// the front while the reverse and ordinary cards use the dark fallback.
-assert.match(css,/\[data-valuable\]\s+\.uv-turn\s*>\s*\.uv-card\s*\{[^}]*--uv-loot-rim:[^}]*box-shadow:\s*var\(--uv-loot-rim\)/);
-assert.match(css,/\.uv-holder\[data-tilting\]\s+\.uv-turn\s*>\s*span\s*\{[^}]*box-shadow:\s*var\(--uv-loot-rim,[^)]+\)[^}]*var\(--sx\)\s+var\(--sy\)/);
+// Sound 6 adds a one-shot animation to the drop, never a permanent
+// print style on an inspected or tilted card.
+assert.match(css,/\[data-valuable\]\s+\.uv-turn\s*>\s*\.uv-card\s*\{[^}]*animation:\s*uv-drop-edge[^}]*ease-out;/);
+assert.match(css,/\.uv-holder\[data-tilting\]\s+\.uv-turn\s*>\s*span\s*\{[^}]*box-shadow:[^}]*var\(--sx\)\s+var\(--sy\)/);
+assert.doesNotMatch(css,/--uv-loot-rim|uv-drop-(?:edge|ink|art|dial)[^;{}]*(?:forwards|infinite)/);
+assert.doesNotMatch(vault.slice(vault.indexOf("function paintInspectPrice("),vault.indexOf("async function checkPriceManually(")),/data-valuable|lightLoot/);
 // A short drag used to tear down the raised art. Exercise the same grip
 // across an aborted drag, the back face, and a turn back to the front.
 {

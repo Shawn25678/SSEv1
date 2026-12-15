@@ -374,49 +374,40 @@
 #unique-vault .uv-sound-choice button {padding:6px 10px;font-size:13px}
 #unique-vault .uv-sound-panel p {margin:0;padding-top:14px;border-top:1px solid #be8e5444;color:#c5b7a2;font-size:13px;line-height:1.45}
 #unique-vault .uv-sound-note:not(:empty) {color:#ffb878;margin-top:9px;font-size:13px}
-#unique-vault [data-jackpot] {--cue-colour:#ffc566}
-#unique-vault [data-jackpot="3"] {--cue-colour:#e0acff}
-#unique-vault [data-jackpot="4"] {--cue-colour:#8ee5ff}
-#unique-vault [data-jackpot] .uv-pack-thumb {box-shadow:0 0 0 1px var(--cue-colour),0 0 14px color-mix(in srgb,var(--cue-colour) 42%,transparent)}
-/* Keep the light on the front face only. Both views use the same
-   finish colour, with a pale inner edge and a softer cast beyond it. */
-#unique-vault [data-valuable] .uv-turn>.uv-card,
-#unique-vault .uv-pack-pick[data-valuable] .uv-pack-thumb {
-  --loot-edge:0 0 0 1px color-mix(in srgb,var(--cue-colour) 56%,#fff),
-    0 0 9px color-mix(in srgb,var(--cue-colour) 68%,transparent);
-}
-#unique-vault [data-valuable] .uv-turn>.uv-card {
-  --uv-loot-rim:var(--loot-edge),0 0 28px color-mix(in srgb,var(--cue-colour) 46%,transparent),
-    0 0 64px color-mix(in srgb,var(--cue-colour) 18%,transparent);
-  box-shadow:var(--uv-loot-rim),0 18px 40px #0804059c;
-}
-#unique-vault .uv-pack-pick[data-valuable] .uv-pack-thumb {
-  box-shadow:var(--loot-edge),0 0 18px color-mix(in srgb,var(--cue-colour) 32%,transparent);
-}
-#unique-vault :is(.uv-packs,.uv-inspect) [data-valuable] :is(.uv-pull-name,.uv-money,.uv-value-label,.uv-pack-stamp) {
-  color:#fff;text-shadow:0 1px 3px #000,0 0 .7em #ffffff55;
-}
-#unique-vault :is(.uv-packs,.uv-inspect) [data-valuable] .uv-value-label::before,
-#unique-vault :is(.uv-packs,.uv-inspect) [data-valuable] .uv-value-label::after {background:linear-gradient(90deg,transparent,#fff)}
-#unique-vault [data-valuable] .uv-card[data-currency]:not([data-look]) {
-  --cap-high:#fff;--cap-mid:#fff;--cap-deep:#e9e6e2;
-}
-#unique-vault [data-valuable] .uv-card[data-currency]:not([data-look]) :is(.uv-verse,.uv-type-line) {
-  color:#fff;text-shadow:0 .25cqw .5cqw #000,0 0 2.6cqw #ffffff70;
-}
-#unique-vault [data-valuable] .uv-card[data-currency]:not([data-look]) .uv-subject {
-  filter:drop-shadow(0 0 .55cqw #fff) drop-shadow(0 0 3.2cqw #ffffffa0);
-}
-#unique-vault [data-valuable] .uv-card[data-currency]:not([data-look]) .uv-subject::before {
-  border-color:#ffffffa6;background:repeating-conic-gradient(#fff9 0 .55deg,transparent .55deg 6deg);
-}
+/* The Sound 6 flash belongs to the reveal. Each animation returns to
+   the underlying print so hovering or inspecting cannot restore the glow. */
 @media (prefers-reduced-motion:no-preference){
- #unique-vault [data-jackpot] .uv-pack-thumb {animation:uv-currency-rise 1.35s .14s ease-out}
+  #unique-vault [data-valuable] .uv-turn > .uv-card {
+    animation:uv-drop-edge var(--flash-time,1.6s) ease-out;
+  }
+  #unique-vault .uv-forward[data-valuable] {--flash-time:.88s}
+  #unique-vault [data-valuable] :is(.uv-crown>span,.uv-verse,.uv-type-line,.uv-pull-name,.uv-money,.uv-value-label) {
+    animation:uv-drop-ink var(--flash-time,1.6s) ease-out;
+  }
+  #unique-vault [data-valuable] .uv-card:not(.uv-printed,[data-look]) .uv-subject {
+    animation:uv-drop-art var(--flash-time,1.6s) ease-out;
+  }
+  #unique-vault [data-valuable] .uv-card[data-currency] .uv-subject::before {
+    animation:uv-drop-dial var(--flash-time,1.6s) ease-out;
+  }
+  #unique-vault [data-jackpot] .uv-pack-thumb {animation:uv-currency-rise 1.35s .14s ease-out}
+}
+@keyframes uv-drop-edge {
+  0%,28% {box-shadow:0 0 0 1px #fff,0 0 9px #ffffffad,0 0 28px #ffffff75,0 0 64px #ffffff2e}
+}
+@keyframes uv-drop-ink {
+  0%,28% {color:#fff;-webkit-text-fill-color:#fff;text-shadow:0 1px 3px #000,0 0 .7em #ffffff66}
+}
+@keyframes uv-drop-art {
+  0%,28% {filter:drop-shadow(0 0 .55cqw #fff) drop-shadow(0 0 3.2cqw #ffffffa0)}
+}
+@keyframes uv-drop-dial {
+  0%,28% {border-color:#ffffffa6;filter:grayscale(1) brightness(1.7)}
 }
 @keyframes uv-currency-rise {
- 0% {filter:brightness(1)}
- 25% {filter:brightness(1.35) drop-shadow(0 0 14px var(--cue-colour));transform:translateY(-4px)}
- 100% {filter:brightness(1);transform:translateY(0)}
+  0% {filter:brightness(1)}
+  25% {filter:brightness(1.35) drop-shadow(0 0 14px #fff);transform:translateY(-4px)}
+  100% {filter:brightness(1);transform:translateY(0)}
 }
 #unique-vault .uv-pack-follow {text-align:center;color:var(--uv-gold);align-self:end;}
 #unique-vault .uv-pack-follow strong {font:normal 18px Georgia,serif;letter-spacing:.03em;}
@@ -612,6 +603,10 @@
 #unique-vault .uv-side-value .uv-value-quote {
   display:grid;gap:11px;justify-items:center;padding:13px 0 18px;
   background:radial-gradient(ellipse closest-side,#100d09a6,transparent);
+}
+#unique-vault .uv-side-value .uv-value-payout {
+  font:500 clamp(12px,1.1cqw,15px)/1.25 var(--font-ui,"Segoe UI",sans-serif);
+  color:#ded1bd;text-wrap:balance;
 }
 #unique-vault .uv-side-value .uv-value-label {
   display:flex;align-items:center;width:100%;gap:10px;
@@ -1323,10 +1318,10 @@
     transform:perspective(970px) rotateY(var(--ry)) rotateX(var(--rx));
     transition:none;
   }
-  /* Keep the front's loot glow while the cast shadow follows the tilt. */
+  /* A collected card only casts its ordinary shadow as it tilts. */
   #unique-vault .uv-compare[data-tilting] button:not(:hover,:focus-visible) .uv-turn > span,
   #unique-vault .uv-stage .uv-holder[data-tilting] .uv-turn > span {
-    box-shadow:var(--uv-loot-rim,0 0 0 1px #120d08),var(--sx) var(--sy) 22px #000c;
+    box-shadow:0 0 0 1px #120d08,var(--sx) var(--sy) 22px #000c;
   }
 }
 #unique-vault .uv-card .uv-rim::after {
@@ -3103,11 +3098,8 @@
   --glow:#d8edff;--trim:#9cc0eb;--tint:#303b60;
   --body-ink:#1f2d51;--pinline:#bbd9ff;
   --metal:linear-gradient(126deg,#435580,#d7fffc 8%,#f8fcff 16%,#7f83bf 26%,#cff7ff 38%,#716da2 49%,#fff1c6 57%,#92d5fc 68%,#544b81 77%,#f3eaff 88%,#7085aa);
-  --flat-look:
-    linear-gradient(130deg,#05092955,#14133179),
-    radial-gradient(ellipse at 50% 50%,#081122ba,transparent 63%),
-    linear-gradient(119deg,transparent 15%,#fff9 16%,transparent 17%,#fff9 20%,transparent 32%,transparent 60%,#ecfaff88 71%,transparent 72%,#fff8 73%,transparent 74%),
-    linear-gradient(167deg,#121a31,#465771 29%,#c8d6e4 47%,#141d34 48%,#202b42 60%,color-mix(in srgb,var(--ink) 23%,#5b697c) 82%,#172441);
+  --flat-look:linear-gradient(161deg,#101632 5%,#293a5d 24%,#61779b 38%,
+    #465b7a 43%,#18253c 49%,color-mix(in srgb,var(--ink) 10%,#0c1129) 70%,#191637);
   --flash-tint:#c0e1ff;--film:linear-gradient(115deg,#85cfff,#fff,#958cf4,#b9faef,#effaff);
 }
 #unique-vault .uv-card[data-look="mirror"][data-print][data-faction] .uv-crown::before {
@@ -3135,7 +3127,13 @@
 #unique-vault .uv-card[data-print="gold"][data-look="mirror"]:not(.uv-printed) .uv-engrave {
   background:var(--flat-look) var(--px) var(--py)/125% 124%;
 }
-#unique-vault .uv-card[data-print="gold"][data-look="mirror"]:not(.uv-printed) .uv-engrave canvas {opacity:.29}
+#unique-vault .uv-card[data-print="gold"][data-look="mirror"]:not(.uv-printed) .uv-engrave canvas {opacity:.95;mix-blend-mode:screen}
+#unique-vault .uv-card[data-print="gold"][data-look="mirror"]:not(.uv-printed) .uv-prism,
+#unique-vault .uv-card[data-print="gold"][data-look="mirror"]:not(.uv-printed) .uv-engrave::after {display:none}
+#unique-vault .uv-card[data-print="gold"][data-look="mirror"]:not(.uv-printed) .uv-film::after {opacity:.15}
+/* Keep keyboard focus attached to the moving card, even during a flip. */
+#unique-vault .uv-stage:focus-visible:has(.uv-card[data-look="mirror"]) {outline:none}
+#unique-vault .uv-stage:focus-visible .uv-turn:has(.uv-card[data-look="mirror"]) {outline:2px solid #b9e5ff;outline-offset:4px}
 /* Leave the name concealed on the checklist, with just the series
    number stamped below the artwork until the card is inspected. */
 #unique-vault .uv-checklist .uv-slot:not(.is-owned,.is-foil,:hover,:focus-visible)

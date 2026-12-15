@@ -19,7 +19,7 @@ const start=app.indexOf("function activeGame()");
 vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),ctx);
 vm.runInContext(app.slice(app.indexOf("function ninjaUniqueType("),app.indexOf("function poe1UniqueTablesFor(")),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
- "loadCatalog();window.shop={burstStrength,cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,openOwned(d){dialog=d;try{unseal();}finally{dialog=null;}},get market(){return market}};"),ctx);
+ "loadCatalog();window.shop={nextPackId,highDrop,burstStrength,burstColours,cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,openOwned(d){dialog=d;try{unseal();}finally{dialog=null;}},get market(){return market}};"),ctx);
 const t=ctx.window.shop;
 const stock=()=>t.inventory(ctx.collectionReceipts());
 const reload=()=>{ctx.state=JSON.parse(saved);};
@@ -44,6 +44,19 @@ assert.deepEqual(Array.from(t.packs,p=>p.divines),[1,2,3,5,67]);
   assert.deepEqual([...choices.innerHTML.matchAll(/data-choose-owned="([^"]+)"/g)].map(m=>m[1]),["currency","mirror"]);
   assert(choices.innerHTML.includes("2 sealed"));
   assert.doesNotMatch(choices.innerHTML,/\bBuy\b|data-product|data-cost/);
+  const repeat={product:t.currencyPack,sealed:rows[1].uniqueBox};
+  assert.equal(t.nextPackId(repeat,stock()),"currency");
+  assert.equal(t.nextPackId({product:t.packs[0]},stock()),undefined);
+  const carton={carton:{stage:"open"},next:{purchase:{type:"booster",inside:"currency"}}};
+  const mixed={queue:new Map([...stock().queue,["booster",carton]])};
+  assert.equal(t.nextPackId(repeat,mixed),"currency");
+  assert.equal(t.nextPackId({...repeat,sealed:carton.next},mixed),"booster");
+  mixed.queue.delete("currency");
+  assert.equal(t.nextPackId(repeat,mixed),"booster");
+  carton.carton.stage="wrapped";
+  assert.equal(t.nextPackId(repeat,mixed),undefined);
+  carton.carton.stage="open";carton.next.purchase.inside="eclipse";
+  assert.equal(t.nextPackId(repeat,mixed),undefined);
   assert.equal(stock().sealed,3);
   rows.push({at:2,uniqueBox:{seed:112}});
   t.openOwned(mock);
@@ -991,7 +1004,7 @@ assert.equal(pick(1,"binder").last,1);
     id=>t.cueTier(t.currencies.get("currency-"+id))),[0,1,1,2,3,4]);
   assert.equal(t.currencies.size,34);
   for(const coin of t.currencies.values())assert(t.cueTier(coin)>=0);
-  for(const coin of t.currencies.values())assert.equal(t.burstStrength(coin,0),t.pullCue(coin)?.alert===6?1:0,coin.id);
+  const burstByAlert={0:0,2:.38,1:.68,6:1};
   const alerts={
     0:["transmute","aug","lesser-jewellers-orb"],
     1:["chance","annul","perfect-orb-of-augmentation","perfect-regal-orb","greater-exalted-orb",
@@ -1005,6 +1018,18 @@ assert.equal(pick(1,"binder").last,1);
   for(const [number,ids] of Object.entries(alerts)){
     const matches=Array.from(t.currencies.values()).filter(c=>(t.pullCue(c)?.alert??0)===Number(number));
     assert.deepEqual(matches.map(c=>c.art).sort(),ids.sort());
+    for(const coin of matches){
+      const strength=t.burstStrength(coin,0);
+      assert.equal(strength,burstByAlert[number],coin.name);
+      assert.equal(t.highDrop(t.pullCue(coin)),number==="6",coin.name);
+      if(number==="1" || number==="2"){
+        const colours=t.burstColours(coin,0,strength);
+        for(const hex of colours){
+          const [r,g,b]=hex.slice(1).match(/../g).map(channel=>parseInt(channel,16));
+          assert(r>g && g>b,coin.name+" should have an orange burst");
+        }
+      }
+    }
   }
   const samples=["mirror","divine","hinekoras-lock","orb-of-extraction","annul","vaal","aug"]
     .map(unit=>({item:"currency-"+unit}));
@@ -1031,6 +1056,7 @@ assert.equal(pick(1,"binder").last,1);
     t.syncMarket();
     assert.deepEqual([0,1,2].map(rank=>sound(pricedCard.id,rank)),expected,String(divine));
     assert.deepEqual([0,1,2].map(rank=>t.burstStrength(pricedCard,rank)),expected.map(n=>n===6?1:n===1 ? .68 : .38),String(divine));
+    assert.deepEqual([0,1,2].map(rank=>t.highDrop(t.pullCue(pricedCard,rank))),expected.map(n=>n===6),String(divine));
   }
   // No item-base exceptions or high alerts from unpriced estimates.
   ctx.prices=market();
@@ -1125,6 +1151,25 @@ assert.equal(pick(1,"binder").last,1);
   assert(currencyText.includes("11 currency cards") && currencyText.includes("34 currencies"));
   assert(!/Sell for|>Draws<|Final item odds/i.test(currencyText));
   const rates=currencyRates(),odds=t.currencyPackOdds();
+  // The primary figure on the pull, overview and Inspect is a valuation.
+  // The actual one-unit wallet credit remains a separate receipt.
+  const coinValue=(coin,mode="summary",quantity=1,quotes=rates)=>
+    t.cardPriceLine(coin,0,mode,undefined,quantity,quotes).replace(/<[^>]*>/g,"");
+  for(const coin of currencies){
+    const inDiv=rates[coin.art]>=rates.divine;
+    const value=t.amountText(inDiv?"divine":"exalted",rates[coin.art]/(inDiv?rates.divine:SCALE));
+    assert.equal(coinValue(coin),value,coin.name);
+    assert(coinValue(coin,"cards").startsWith("Market value"+value),coin.name);
+    assert.equal(t.offerFor(coin,0).credit[coin.art],SCALE);
+  }
+  const perfectChaos=t.currencies.get("currency-perfect-chaos-orb");
+  const sampleRates={divine:152*SCALE,[perfectChaos.art]:76*SCALE};
+  assert.equal(coinValue(perfectChaos,"summary",1,sampleRates),"76 Ex");
+  assert.equal(coinValue(perfectChaos,"inspect",2,sampleRates),"Market value1 DivPays 2 Perfect Chaos");
+  assert.equal(coinValue(perfectChaos,"summary",3,sampleRates),"1.5 Div");
+  assert.equal(coinValue(lock),"179 Div");
+  assert.equal(coinValue(lock,"summary",1,{}),"No recent rate");
+  assert.equal(coinValue(t.currencies.get("currency-divine"),"summary",1,{}),"1 Div");
   assert.equal(Object.keys(odds).length,34);
   assert(Math.abs(Object.values(odds).reduce((sum,p)=>sum+p,0)-1)<1e-12);
   for(const u of t.units)for(const v of t.units){

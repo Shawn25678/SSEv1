@@ -587,20 +587,35 @@
     const exalts=ticks/SCALE,rate=market.exaltedPerDivine;
     return rate>0 && exalts>=rate?money("divine",exalts/rate):money("exalted",exalts);
   }
+  // Value the currency in the same snapshot as Wallet. Selling still credits
+  // one of the pictured currency per card, never an automatic exchange.
+  function currencyPriceLine(item,quantity,compact,rates=currencyRates()){
+    const unit=item.art,ticks=rates[unit]*quantity;
+    const inDiv=unit==="divine" || (rates.divine && ticks>=rates.divine);
+    const value=unit==="divine"?quantity:ticks/(inDiv?rates.divine:SCALE);
+    const price=Number.isFinite(value) && value>0 ? money(inDiv?"divine":"exalted",value) :
+      '<span class="uv-value-empty">No recent rate</span>';
+    const payout="Pays "+amountText(unit,quantity);
+    const label=compact?"":'<span class="uv-value-label">Market value</span>';
+    const note=compact || unit===(inDiv?"divine":"exalted")?"":'<span class="uv-value-payout">'+esc(payout)+'</span>';
+    return '<span class="uv-value-quote" title="'+esc(payout)+'">'+label+price+note+'</span>';
+  }
   // A pull, the results grid and Inspect share one finish-adjusted price.
   // The sale review shows the actual currencies credited to the wallet.
-  function cardPriceLine(item,rank,mode="cards",offer=offerFor(item,rank),quantity=1){
-    const compact=mode==="summary",trade=cachedTrade(item);
+  function cardPriceLine(item,rank,mode="cards",offer=offerFor(item,rank),quantity=1,rates){
+    const compact=mode==="summary";
+    if(item.bonus)return currencyPriceLine(item,quantity,compact,rates);
+    const trade=cachedTrade(item);
     const waiting=usesTrade(item) && cardTradePending(item) && !trade?.at;
     if(waiting || (offer.unavailable && !trade?.price)){
       return '<span class="uv-value-empty">'+(waiting?"Checking trade…":esc(offer.unavailable))+'</span>';
     }
-    const estimated=!item.bonus && !offer.priced && !offer.unavailable;
-    const price=offer.unavailable ? money(trade.price.unit,trade.price.amount) : item.bonus ? money(offer.unit,quantity) : cardAmount(offer.ticks);
+    const estimated=!offer.priced && !offer.unavailable;
+    const price=offer.unavailable ? money(trade.price.unit,trade.price.amount) : cardAmount(offer.ticks);
     const label=estimated?"Estimate":offer.unavailable?"Market value":"Sell value";
-    const source=item.bonus || estimated ? offer.source :
+    const source=estimated ? offer.source :
       (trade?.at?"Trade":"poe.ninja")+" · "+new Date(trade?.at || market.at).toLocaleString();
-    const bonus=rank && !item.bonus && !offer.unavailable ? " · "+finishes[rank].name+" ×"+finishBonus[rank] : "";
+    const bonus=rank && !offer.unavailable ? " · "+finishes[rank].name+" ×"+finishBonus[rank] : "";
     const caption=compact ? (estimated?"≈":"") : '<span class="uv-value-label">'+label+'</span>';
     return '<span class="uv-value-quote" title="'+esc(source+bonus)+'">'+caption+price+'</span>';
   }
@@ -609,20 +624,23 @@
     if(!run?.cards)return;
     const sold=run.cards.filter(card=>card.sale).length;
     if(sold)find("pack").querySelector(".uv-pack-bar .uv-label").textContent=run.cards.length+" cards · "+sold+" sold";
+    let rates;
     for(const node of find("pack").querySelectorAll("[data-pull-price]")){
       const c=run.cards[Number(node.dataset.pullPrice)];
       const item=collectible(c.item),rank=savedFinish(c);
       const pick=node.closest("[data-pick]");
+      if(item.bonus)rates??=currencyRates();
       if(pick && c.sale){
         if(!pick.disabled){
           pick.disabled=true;
           pick.setAttribute("aria-label",item.name+" · Sold");
           pick.querySelector(".uv-pack-stamp").textContent="Sold";
-          node.innerHTML=item.bonus ? money(item.art,1) : payout(soldFunds(c.sale));
         }
+        const html=item.bonus?currencyPriceLine(item,1,true,rates):payout(soldFunds(c.sale));
+        if(node.innerHTML!==html)node.innerHTML=html;
         continue;
       }
-      const offer=offerFor(item,rank),html=cardPriceLine(item,rank,run.phase,offer);
+      const offer=offerFor(item,rank),html=cardPriceLine(item,rank,run.phase,offer,1,rates);
       if(node.innerHTML!==html)node.innerHTML=html;
       if(!pick){
         const sell=find("sellpull");
@@ -1575,7 +1593,8 @@
     if(!item)return;
     return item.bonus?cueByUnit.get(item.art):uniqueCues.get(uniqueSound(item,rank)||3);
   }
-  // Keep the alert threshold independent of the light on each finish.
+  // Only a Sound 6 drop flashes white, independently of playback volume.
+  const highDrop=cue=>cue?.alert===6;
   function lootColour(item,rank){
     if(mirrorFoil(item))return holoPalette(item).base;
     if(rank===2)return "#ff5428";
@@ -1584,11 +1603,6 @@
       return ink===neutralHolo?ink.low:ink.base;
     }
     return item.bonus?"#ffffff":"#ffb75c";
-  }
-  function lightLoot(host,item,rank,valuable){
-    host.toggleAttribute("data-valuable",valuable);
-    if(valuable)host.style.setProperty("--cue-colour",lootColour(item,rank));
-    else host.style.removeProperty("--cue-colour");
   }
   const cueTier=item=>item?.bonus?(cueByUnit.get(item.art)?.visual??0):-1;
 
@@ -1835,9 +1849,40 @@
       choices.firstElementChild.focus({preventScroll:true});
     }
   }
-  function unseal(id) {
+  // A box can supply the next pack only when it is open and that type
+  // is already on top. Never unwrap a new box or skip over its contents.
+  function nextPackId(run,stock){
+    const id=run.product.id,box=stock.queue.get(booster.id);
+    const match=box?.carton?.stage==="open" && packFor(box.next).id===id;
+    if(match && queueFor(run.sealed)===booster.id)return booster.id;
+    if(stock.queue.has(id))return id;
+    if(match)return booster.id;
+  }
+  function paintNextPack(){
+    const more=find("more");
+    if(!more || !packRun)return;
+    more.hidden=!snapshot.sealed;
+    const match=nextPackId(packRun,snapshot);
+    more.textContent=match?"Open next pack":"Choose pack";
+    more.title=match?"Open another sealed "+packRun.product.name:"Choose another type from your sealed packs";
+    more.setAttribute("aria-haspopup",match?"false":"dialog");
+    (find("nextcard")||find("rebuy"))?.classList.toggle("uv-open",more.hidden);
+  }
+  function bindNextPack(run){
+    paintNextPack();
+    find("more").onclick=e=>{
+      if(run!==packRun || view || shop || e.detail>1 || (run.phase==="cards" && performance.now()<run.ready))return;
+      endPack();
+      unseal(undefined,run);
+    };
+  }
+  function unseal(id,repeat) {
     if(packRun || opening || exchange || view || !dialog?.isConnected || activeGame()!=="poe2")return;
     const stock=inventory(collectionReceipts());
+    if(repeat){
+      id=nextPackId(repeat,stock);
+      if(!id)return stock.sealed?choosePack(stock):refresh(true);
+    }
     if (!id && stock.queue.size>1) return choosePack(stock);
     const sealed=id ? stock.queue.get(id)?.next : stock.next;
     const product=packFor(sealed);
@@ -1939,6 +1984,7 @@
       wrap.classList.remove("tearing");
       wrap.style.removeProperty("--rip");
     };
+    if(repeat)tearPack(run);
   }
 
   function tearPack(run) {
@@ -2032,8 +2078,8 @@
       else earlier.onanimationend=e=>{if(e.target===earlier)earlier.remove();};
     }else {run.sleeve.dispose();slot.replaceChildren();}
     const button=document.createElement("button");
-    const cue=pullCue(item,rank),valuable=cue?.alert===6;
-    lightLoot(button,item,rank,valuable);
+    const cue=pullCue(item,rank),valuable=highDrop(cue);
+    button.toggleAttribute("data-valuable",valuable);
     button.type="button";button.className="uv-pull";
     button.setAttribute("aria-label",item.name+" · "+faceName(item,rank)+" · "+(last?"See all "+run.cards.length:"Next card"));
     button.dataset.print=finishes[rank].id;
@@ -2070,7 +2116,11 @@
     info.innerHTML=`<div class="uv-pull-caption" aria-live="polite">
         <p class="uv-pull-name">${esc(item.name)}${item.bonus?"":" <span>"+finishes[rank].name+"</span>"}</p>
       </div>
-      <button type="button" class="uv-button uv-open" data-v-nextcard>${last?"See all "+run.cards.length:"Next card  ›"}</button>`;
+      <div class="uv-open-actions">
+        <button type="button" class="uv-button uv-open" data-v-nextcard>${last?"See all "+run.cards.length:"Next card  ›"}</button>
+        ${last?'<button type="button" class="uv-button uv-open" data-v-more></button>':""}
+      </div>`;
+    if(last)bindNextPack(run);
     slot.querySelector("#uv-pull-odds").innerHTML=pullChanceLine(run,index);
     button.setAttribute("aria-describedby","uv-pull-odds uv-pull-value");
     paintPullPrices();
@@ -2166,7 +2216,7 @@
     // Reveal all plays only the highest alert among unseen cards.
     syncMarket();
     const {highlight,group}=topAlert(run.cards,run.index+1);
-    const highest=group?.visual??-1;
+    const jackpot=highDrop(group);
     if(group)run.alerts.cue(group.key);
     run.phase="summary";run.confirmSale=null;
     const scene=find("pack");
@@ -2180,8 +2230,7 @@
     const pulls=run.cards.map((c,i)=>{
       const item=collectible(c.item),rank=faceRank(item,savedFinish(c));
       if(!c.sale)checkCardPrice(item);
-      const valuable=pullCue(item,rank)?.alert===6;
-      return `<button type="button" class="uv-pack-pick" ${valuable?`data-valuable style="--cue-colour:${lootColour(item,rank)}"`:""} ${i===highlight && highest>=2?`data-jackpot="${highest}"`:""} data-pick="${i}" data-print="${finishes[rank].id}"
+      return `<button type="button" class="uv-pack-pick" ${i===highlight && jackpot?"data-jackpot":""} data-pick="${i}" data-print="${finishes[rank].id}"
         aria-describedby="uv-pick-value-${i}" aria-label="${esc(item.name)} · ${faceName(item,rank)} · Inspect">
         <span class="uv-pack-thumb">${card(item,rank)}</span>
         <span class="uv-pack-stamp">${mirrorFoil(item)?"Mirror foil":item.bonus && run.product!==currencyPack?"Currency bonus":rank?finishes[rank].name:run.fresh[i]?"New":"Duplicate"}</span>
@@ -2195,16 +2244,13 @@
       <div class="uv-pack-done">
         <button type="button" class="uv-button" data-v-done>Collection</button>
         <button type="button" class="uv-button${snapshot.sealed?"":" uv-open"}" data-v-rebuy>Buy another ${run.product.name} · ${packPrice(run.product)}</button>
-        ${snapshot.sealed?`<button type="button" class="uv-button uv-open" data-v-more>Next pack</button>`:""}
+        <button type="button" class="uv-button uv-open" data-v-more></button>
       </div>`;
     paintPullPrices();
     applyPrints(scene);
     find("done").onclick=endPack;
     find("rebuy").onclick=()=>openShop({repeatPack:run.product});
-    if(find("more"))find("more").onclick=()=>{
-      const next=queueFor(run.sealed)===booster.id && snapshot.queue.has(booster.id);
-      endPack();unseal(next?booster.id:undefined);
-    };
+    bindNextPack(run);
     for(const button of body.querySelectorAll("[data-pick]")){
       button.onclick=()=>{
         const c=run.cards[Number(button.dataset.pick)];
@@ -3387,6 +3433,7 @@ void main(){
   const bitmaps=new Map();
   // A reusable light map behind the raised currency. Tilt steers existing
   // streaks with inertia. Positions wrap beyond the window, never on the art.
+  let starfall;
   function makeStarfall(){
     const {sin,cos,PI,max,min,floor}=Math,tau=2*PI;
     const frac=x=>x-floor(x);
@@ -3449,10 +3496,11 @@ void main(){
       g.drawImage(backdrop,0,0);
       g.save();g.translate(252,202);g.globalCompositeOperation="lighter";
       const paths=row.starlight??=[];
-      for(let i=0;i<41;i++){
-        const [b,c,d,e,f,h,j,k]=bank[35+i],bright=i<13;
+      const brightCount=8;
+      for(let i=0;i<29;i++){
+        const [b,c,d,e,f,h,j,k]=bank[35+i],bright=i<brightCount;
         const speed=bright?3:1+floor(c*3);
-        const u=frac((bright?i/13+.032*b:b)+.73*speed);
+        const u=frac((bright?i/brightCount+.032*b:b)+.73*speed);
         const s=paths[i]??={x:604*((bright?frac(i*.618+.12*f):f)-.5)+316-u*644,y:-234+u*502,vx:-.78,vy:.61};
         const follow=1-Math.exp(-dt*(4+6*e));
         s.vx+=(-.78+(1.7+.5*h)*px+.12*(d-.5)-s.vx)*follow;
@@ -3460,10 +3508,10 @@ void main(){
         s.x=frac((s.x+dt*82*speed*s.vx+416)/832)*832-416;
         s.y=frac((s.y+dt*82*speed*s.vy+340)/680)*680-340;
         const {x,y}=s;
-        const alpha=clamp01((416-Math.abs(x))/142)*clamp01((340-Math.abs(y))/135)*(bright?.98:.43);
+        const alpha=clamp01((416-Math.abs(x))/142)*clamp01((340-Math.abs(y))/135)*(bright?.86:.36);
         if(alpha<.015)continue;
-        const len=(bright?93+126*h:28+74*d)*Math.min(1.23,.3+.7*Math.hypot(s.vx,s.vy));
-        const sz=bright?1.62+2.17*k:.54+.56*k;
+        const len=(bright?54+65*h:19+45*d)*Math.min(1.23,.3+.7*Math.hypot(s.vx,s.vy));
+        const sz=bright?1.45+1.58*k:.54+.56*k;
         g.save();g.translate(x,y);g.rotate(Math.atan2(-s.vy,-s.vx));
         const col=i%5===0?'#ff9377':i%3===0?'#d6d6ff':gold;
         const fire=g.createLinearGradient(0,0,len,0);
@@ -3485,7 +3533,7 @@ void main(){
       g.restore();
       return field;
     }
-    return paint;
+    return {backdrop,paint};
   }
   function foilPress() {
     const work=document.createElement("canvas");
@@ -3538,6 +3586,7 @@ uniform vec3 ripple;
 uniform vec4 artBox;
 uniform int kind;
 uniform bool verso;
+uniform bool mirrorGlass;
 uniform vec3 sourceTint, lowTint, highTint;
 const vec3 ivory=vec3(1.,.958,.817);
 float sat(float v){return clamp(v,0.,1.);}
@@ -3764,46 +3813,34 @@ void main(){
     const vec3 silver=vec3(.76,.90,1.),gold=vec3(1.,.78,.44);
     vec2 q=(uv-vec2(.5,.425))*vec2(1.,1.5);
     float aa=max(.0014,.85/size.x);
-    float ray=dot(q,vec2(.88,.475))+.50*lean.x-.36*lean.y+.07*q.y*q.y;
-    float pane=gleam(ray+.17,.115)+.62*gleam(ray-.27,.053);
-    float strip=gleam(ray+.09,.013)+.53*gleam(ray-.18,.034);
-    vec3 iridescence=.58+.42*cos(6.28318*(ray*2.3+.44*q.y+vec3(.13,.75,.46)));
-    vec3 colourCut=mix(silver,iridescence,.79);
-    // Silvered glass. The reflected horizon and two windows follow tilt,
-    // while the distant stars stay registered to the card.
-    vec2 env=q+vec2(.47*lean.x-.22*lean.y,.31*lean.y+.16*lean.x);
-    float horizon=env.y-.23*env.x+.13*env.x*env.x+.012;
-    float seam=max(aa*1.6,.005);
-    float sky=1.-smoothstep(-seam,seam,horizon);
-    float light=mix(.065+.34*gleam(horizon-.33,.145),
-                    .12+.55*gleam(horizon+.03,.14),sky);
-    float windowPos=ray+.11*horizon;
-    float windowA=smoothstep(-.373,-.341,windowPos)*(1.-smoothstep(-.29,-.173,windowPos));
-    float windowB=smoothstep(.144,.28,windowPos)*(1.-smoothstep(.28,.295,windowPos));
-    float trim=gleam(windowPos+.394,seam)+.58*gleam(windowPos-.31,seam);
-    light+=.47*windowA+.39*windowB+.29*trim+.1*pane+.12*strip;
-    vec3 platinum=mix(vec3(.65,.74,.86),vec3(.99,1.,1.),sat(light*1.4));
-    vec3 night=mix(vec3(.009,.016,.054),lowTint*.18+.015,smoothstep(-.43,.43,q.x-.45*q.y));
-    face=night+sourceTint*(.052+.09*windowB)+platinum*light*(.49+.24*sat(light));
-    face*=.59+.41*smoothstep(.13,.41,length(q));
-    face+=colourCut*(.12*strip+.074*trim)+silver*.012*grain;
+    // One distant, softly lit horizon reflected in a flat silver sheet.
+    // Both the print and the Mirror glass see the same environment.
+    vec3 sheetNormal=normalize(vec3(lean*vec2(.19,.155),1.));
+    vec3 sight=reflect(normalize(vec3(q*.57,-1.)),sheetNormal);
+    float horizon=dot(sight.xy,vec2(-.198,.980))+.076;
+    float along=dot(sight.xy,vec2(.980,.198));
+    float sky=1.-smoothstep(-.035,.035,horizon);
+    float pane=gleam(horizon+.045,.156)*(.50+.50*gleam(along+.13,.29));
+    float highlight=gleam(horizon+.029,.054)*gleam(along+.13,.24);
+    float light=.027+(.072+.148*sky)*pane+.061*highlight;
+    vec3 night=mix(vec3(.009,.016,.054),lowTint*.14+.012,smoothstep(-.43,.43,q.x-.45*q.y));
+    face=night+sourceTint*(.044+.035*sky)+mix(vec3(.59,.71,.9),silver,sky)*light;
+    face+=silver*.009*grain;
     float glow=texture(die,(a-.5)*.625+.5).a;
     vec3 aura=mix(lowTint,sourceTint,.5+.5*sin(9.*q.x-5.*q.y+.4+2.*lean.x));
-    face+=(aura+.35*colourCut*pane)*glow*(1.42+.35*strip)+silver*.65*glow*glow;
+    face+=aura*glow*1.22+silver*.5*glow*glow;
     face+=1.18*texture(stars,vec2(uv.x,(uv.y-.425)*1.87129+.5)).rgb;
     // Anchor the fine silver specks to the same fixed background.
     vec2 cell=q*21.,id=floor(cell);
     vec2 spot=fract(cell)-.17-.66*vec2(hash(id),hash(id+16.));
     float dust=gleam(length(spot),max(.046,aa*19.))*smoothstep(.66,1.,hash(id-9.));
     face+=silver*dust*.85;
-    // Keep the original chasing and stones. Reflect light in the glass
-    // independently of the brass relief, in the moving item's UV space.
+    // Preserve the stones, fine metalwork and Lock silhouette. Only the
+    // glass inset reflects the sky more strongly than the card stock.
     vec2 lens=(a-vec2(.5,.46))*vec2(1.,1.15);
-    float bowl=1.-smoothstep(.21,.30,length(lens));
-    float reflection=dot(lens,vec2(.85,-.53))-.24*lean.x+.35*lean.y;
-    float glintLine=gleam(reflection+.09,.026)+.45*gleam(reflection-.11,.07);
-    metal=ink.rgb*(1.04+.13*pane)+glint*(gold*(.20*strip+.36*spec)+colourCut*.19*bevel);
-    metal+=bowl*(silver*glintLine*.24+iridescence*.15);
+    float bowl=mirrorGlass?1.-smoothstep(.21,.30,length(lens)):0.;
+    metal=ink.rgb*(1.035+.05*pane)+glint*(gold*(.08*highlight+.25*spec)+silver*.14*bevel);
+    metal=mix(metal,ink.rgb*.91+silver*(.038+.105*sky+.076*highlight),bowl);
     // Refract the silver inside the glass. The rim and the jewel settings
     // stay rigid, even when the raised print moves under the pointer.
     if(ripple.z>=0. && bowl>0.){
@@ -3821,7 +3858,7 @@ void main(){
       metal+=envelope*(silver*.20+vec3(.69,.94,1.)*.78*pow(max(0.,cos(phase)),6.)+
                        vec3(.22,.51,.97)*max(0.,-slope));
     }
-    over=contour*mix(gold,silver,.52)*(.15+.43*strip);
+    over=contour*mix(gold,silver,.52)*(.14+.24*highlight);
     scatter=0.;
   }
   if(scatter>0.){
@@ -3855,6 +3892,7 @@ void main(){
                   +.012*paperNoise(vec2(118.*v,4.*fireTime));
     float filament=rail-path;
     vec3 edgeLight=kind==3?sourceTint:vec3(1.,.49,.20);
+    if(kind==3)pulse*=.58;
     face+=pulse*(edgeLight*.57*gleam(filament,.015)+vec3(.95,.98,1.)*gleam(filament,max(.0014,.72/size.x)));
   }
   vec3 excess=max(face-.80,.0);
@@ -3877,6 +3915,8 @@ void main(){
   if(kind!=3)face*=1.-.59*shadow;
   vec3 colour=mix(face,metal,ink.a)+over;
   float shade=1.-smoothstep(.45,.85,radius)*.27;
+  // Mirror foil already has a reflection. Do not lay the diagonal foil gloss over it.
+  if(kind==3){pixel=vec4(clamp(colour*shade,0.,1.),1.);return;}
   // The art window clips this reflection in both rendering paths.
   float broad=gleam(split,.125);
   float spark=gleam(split+.012,.025);
@@ -3898,11 +3938,11 @@ void main(){
     if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
     gl.useProgram(program);
     const loc=k=>gl.getUniformLocation(program,k);
-    const un={time:loc("fireTime"),verso:loc("verso"),kind:loc("kind"),lean:loc("lean"),fit:loc("fit"),size:loc("size"),gesture:loc("gesture"),artBox:loc("artBox"),ripple:loc("ripple")};
+    const un={time:loc("fireTime"),verso:loc("verso"),kind:loc("kind"),lean:loc("lean"),fit:loc("fit"),size:loc("size"),gesture:loc("gesture"),artBox:loc("artBox"),ripple:loc("ripple"),glass:loc("mirrorGlass")};
     const tints=["sourceTint","lowTint","highTint"].map(loc);
     gl.uniform1i(loc("art"),0);gl.uniform1i(loc("die"),1);
     const plateTexture=texture(cosmosPlate(),1),artworks=new Map(),panels=new Map();
-    let starMap,paintStars;
+    let starMap;
     gl.uniform1i(loc("stars"),2);
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D,plateTexture);
@@ -4056,12 +4096,12 @@ void main(){
         ay=ay*(1-row.depth)+row.y;
       }
       if(row.mirror){
+        gl.uniform1i(un.glass,row.ink===mirrorInk?1:0);
         const drop=row.drop,age=drop?(performance.now()-drop.start)*.001:-1;
         if(drop && (age>=1.12 || motion.matches))row.drop=null;
         if(row.drop)gl.uniform3f(un.ripple,drop.u,drop.v,age);
         else gl.uniform3f(un.ripple,0,0,-1);
         if(!starMap){
-          paintStars=makeStarfall();
           starMap=gl.createTexture();
           gl.activeTexture(gl.TEXTURE2);
           gl.bindTexture(gl.TEXTURE_2D,starMap);
@@ -4069,7 +4109,7 @@ void main(){
           gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,504,404);
         }
         const steer=moving && (focus?.row===row || turning || opening || packRun?.phase==="cards");
-        const sky=paintStars(row,dt,steer?ax:0,steer?ay:0);
+        const sky=starfall.paint(row,dt,steer?ax:0,steer?ay:0);
         gl.activeTexture(gl.TEXTURE2);
         gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,sky);
       }
@@ -4251,18 +4291,25 @@ void main(){
       plate.style.setProperty("--ink-low",ink.low);
       plate.style.setProperty("--ink-high",ink.high);
       plate.style.setProperty("--ink-header",ink.header);
-      const tile=cosmosPlate();
-      layer.width=tile.width;layer.height=tile.height;
-      ctx.drawImage(tile,0,0);
-      // Tint only the fallback copy. The shared die retains its RGB normals.
-      const dye=ctx.createLinearGradient(0,0,tile.width,tile.height);
       const mirror=plate.dataset.look==="mirror";
-      const stripe=mirror ? ["#b7eaff","#fbfaff","#b6a8f8"] : index===2 ? ["#963128","#ff9067","#ffe5a7"] : [ink.low,ink.base,ink.high];
-      const stops=[...stripe,...stripe,...stripe];
-      stops.forEach((c,i)=>dye.addColorStop(i/(stops.length-1),c));
-      ctx.save();ctx.globalCompositeOperation="source-in";
-      ctx.fillStyle=dye;ctx.fillRect(0,0,tile.width,tile.height);
-      ctx.restore();
+      if(mirror){
+        // Reuse the same sky in software, aligned with the shader's art window.
+        const {backdrop}=starfall??=makeStarfall();
+        layer.width=backdrop.width;layer.height=layer.width*1.5;
+        ctx.drawImage(backdrop,0,Math.round(.425*layer.height-backdrop.height/2));
+      }else{
+        const tile=cosmosPlate();
+        layer.width=tile.width;layer.height=tile.height;
+        ctx.drawImage(tile,0,0);
+        // Tint only the fallback copy. The shared die retains its RGB normals.
+        const dye=ctx.createLinearGradient(0,0,tile.width,tile.height);
+        const stripe=index===2 ? ["#963128","#ff9067","#ffe5a7"] : [ink.low,ink.base,ink.high];
+        const stops=[...stripe,...stripe,...stripe];
+        stops.forEach((c,i)=>dye.addColorStop(i/(stops.length-1),c));
+        ctx.save();ctx.globalCompositeOperation="source-in";
+        ctx.fillStyle=dye;ctx.fillRect(0,0,tile.width,tile.height);
+        ctx.restore();
+      }
       rows.push({plate,layer,ctx,index,ink,verso,mirror,x:0,y:0,depth:0,
         src:plate.querySelector("img")?.getAttribute("src")});
     }
@@ -4288,16 +4335,16 @@ void main(){
     const k=clamp01((t-a)/(b-a));
     return k*k*(3-2*k);
   }
-  // Only confirmed unique prices scale the burst. Unpriced pulls keep their
-  // normal alert and finish. Currency tiers never use the unique sale value.
+  // Currency bursts follow the assigned alert, even when audio is muted.
+  // Uniques still require a confirmed price, without the default sound fallback.
   function burstStrength(item,rank){
-    if(item.bonus)return cueByUnit.get(item.art)?.alert===6?1:0;
-    const alert=uniqueSound(item,rank);
-    return alert===6?1:alert===1 ? .68 : alert===3 ? .38 : 0;
+    const alert=item.bonus?pullCue(item)?.alert:uniqueSound(item,rank);
+    if(!alert)return 0;
+    return alert===6 ? 1 : alert===1 ? .68 : .38;
   }
   function burstColours(item,rank,strength){
     if(mirrorFoil(item))return cueTier(item)===4?["#4e98ff","#bdefff"]:["#15dec8","#bcfff3"];
-    if(item.bonus)return ["#ffefd4","#ffffff"];
+    if(item.bonus)return strength===1 ? ["#ffefd4","#ffffff"] : ["#ff710c","#ffb542","#ffdc80"];
     if(rank===2)return ["#ff4824","#ffbb56"];
     if(rank===1){
       const ink=holoPalette(item);
@@ -4311,7 +4358,7 @@ void main(){
   function starburst(canvas,item,rank,strength){
     const g=canvas.getContext("2d");
     if(!g)return;
-    const [ink,bright]=burstColours(item,rank,strength);
+    const [ink,bright,core="#fff"]=burstColours(item,rank,strength);
     const scale=Math.min(1.5,Math.max(.5,canvas.clientWidth*(devicePixelRatio||1)/720));
     canvas.width=Math.round(720*scale);canvas.height=Math.round(640*scale);
     g.setTransform(canvas.width/720,0,0,canvas.height/640,canvas.width/2,canvas.height/2);
@@ -4337,7 +4384,7 @@ void main(){
     }
     function glint(x,y,r,alpha){
       glow(x,y,r*2.4,r*2.4,bright,.52*alpha);
-      g.globalAlpha=clamp01(alpha);g.fillStyle="#fff";
+      g.globalAlpha=clamp01(alpha);g.fillStyle=core;
       g.beginPath();g.moveTo(x,y-r);
       g.quadraticCurveTo(x+.07*r,y-.09*r,x+.79*r,y);
       g.quadraticCurveTo(x+.09*r,y+.05*r,x,y+r);
@@ -4430,8 +4477,7 @@ void main(){
     const palette=rank ? [ink.base,ink.low,ink.high,"#fff2dc"] : ["#e08439","#ffd48b","#f7a248"];
     if(mirrorFoil(item))palette.splice(0,palette.length,"#b7eaff","#a198f4","#f2dbab","#ffffff");
     else if(special)palette.splice(0,palette.length,"#ff9067","#963128","#ff9067","#fff2dc");
-    // Match the reveal and the steady rim, including when sound is muted.
-    if(valuable)palette.unshift(lootColour(item,rank),"#ffffff");
+    if(highDrop(pullCue(item,rank)))palette.unshift("#ffffff",lootColour(item,rank));
     const colour=palette[0];
     const sparks=Array.from({length:special?34:60+rank*17},(_,i)=>({
       angle:rand()*tau,speed:170+rand()*610,delay:rand()*.25,size:1+rand()*6,
@@ -4617,6 +4663,7 @@ void main(){
       award.style.opacity=title;
       award.style.transform="translate(-50%,"+((1-title)*12)+"px)";
       if(flip>=.5 && !award.textContent){
+        prize.toggleAttribute("data-valuable",highDrop(pullCue(view.item,rank)));
         award.textContent=style.name;
         skip.textContent="Continue  ›";
       }
@@ -4697,9 +4744,6 @@ void main(){
     const {item,index}=view;
     const sell=find("sellprint"),check=find("checkunid"),price=find("printvalue");
     const pending=usesTrade(item) && cardTradePending(item);
-    const valuable=pullCue(item,index)?.alert===6;
-    lightLoot(find("stage"),item,index,valuable);
-    price.toggleAttribute("data-valuable",valuable);
     const offer=offerFor(item,index);
     const quote=cachedTrade(item);
     check.hidden=!needsCardLookup(item) || pending || !cardTradeDue(item);
@@ -8011,6 +8055,7 @@ void main(){
         current.counts.size===snapshot.counts.size && current.foils===snapshot.foils && current.spares===snapshot.spares &&
         [...current.counts].every(([id,c])=>c.copies===snapshot.counts.get(id)?.copies && c.foil===snapshot.counts.get(id)?.foil && c.versions===snapshot.counts.get(id)?.versions)) return;
     snapshot=current;
+    if(packRun)paintNextPack();
     if(find("packpicker")?.open)choosePack(current);
     find("boxes").textContent = current.sealed + (current.sealed===1 ? " sealed pack" : " sealed packs");
     find("open").disabled=!current.sealed;
