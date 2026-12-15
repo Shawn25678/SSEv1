@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Microsoft.Web.WebView2.Core;
 
 namespace ExileLedger;
 
@@ -30,35 +29,17 @@ internal static class CardMedia
 
     internal static byte[]? Artwork(string key) => IsHash(key) ? Read(key + ImageSuffix) : null;
 
-    internal static string Index() => Read("index.json") is { } bytes ? Encoding.UTF8.GetString(bytes) : "{}";
-
-    // Keep the same local URLs for card faces, CSS masks and WebGL. Serve only
-    // the requested hash from this build's embedded art, never a path from the page.
-    internal static bool TryStreamImages(CoreWebView2 web, string directory)
+    // WebView2 may accept a file: request filter but never invoke it for
+    // missing files. Materialize the embedded images before returning the
+    // index, including on a first run without an optional item database.
+    internal static string LoadIndex(string directory)
     {
-        var prefix = new Uri(directory + Path.DirectorySeparatorChar).AbsoluteUri;
-        try
+        try { return Prepare(directory); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            web.AddWebResourceRequestedFilter(prefix + "*" + ImageSuffix, CoreWebView2WebResourceContext.Image,
-                CoreWebView2WebResourceRequestSourceKinds.Document);
+            // Keep the hash lookup available to the embedded image fallback.
+            return Read("index.json") is { } bytes ? Encoding.UTF8.GetString(bytes) : "{}";
         }
-        catch (Exception ex) when (ex is NotImplementedException or NotSupportedException or System.Runtime.InteropServices.COMException)
-        {
-            return false; // Older WebViews can use the verified on-disk cache below.
-        }
-        var env = web.Environment;
-        web.WebResourceRequested += (_, e) =>
-        {
-            var uri = e.Request.Uri;
-            if (uri.Length != prefix.Length + HashLength + ImageSuffix.Length ||
-                !uri.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
-                !uri.EndsWith(ImageSuffix, StringComparison.OrdinalIgnoreCase)) return;
-            var key = uri.Substring(prefix.Length, HashLength);
-            // WebView reads the stream after this callback. Avoid copying each sprite into a new array.
-            if (IsHash(key) && Resource(key + ImageSuffix) is { } stream)
-                e.Response = env.CreateWebResourceResponse(stream, 200, "OK", "Content-Type: image/webp");
-        };
-        return true;
     }
 
     static bool Matches(byte[] bytes, string key) =>
@@ -74,15 +55,16 @@ internal static class CardMedia
             throw new IOException("Invalid artwork cache directory.");
         foreach (var key in map.Values.Distinct(StringComparer.Ordinal))
         {
-            var bytes = Artwork(key) ?? throw new InvalidDataException("Missing card artwork.");
+            if (!IsHash(key)) throw new InvalidDataException("Invalid card artwork key.");
             var file = new FileInfo(Path.Combine(directory, key + ImageSuffix));
             if (file.LinkTarget != null) throw new IOException("Invalid artwork cache file.");
-            if (file.Exists && file.Length == bytes.Length && Matches(File.ReadAllBytes(file.FullName), key)) continue;
+            using var image = Resource(key + ImageSuffix) ?? throw new InvalidDataException("Missing card artwork.");
+            if (file.Exists && file.Length == image.Length && Matches(File.ReadAllBytes(file.FullName), key)) continue;
             var temp = Path.Combine(directory, Path.GetRandomFileName());
             try
             {
                 using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write))
-                    output.Write(bytes);
+                    image.CopyTo(output);
                 File.Move(temp, file.FullName, overwrite: true);
             }
             finally { File.Delete(temp); }

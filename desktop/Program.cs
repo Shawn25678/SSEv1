@@ -174,7 +174,6 @@ sealed class TrackerWindow : Form
     bool _appReady;
     string _indexPage = "";
     Task? _webReady;
-    bool? _streamCardArt;
     string _companionViewAction = "open-dashboard";
     long _companionOpeningUntil;
     GameLauncherForm? _launcher;
@@ -4299,9 +4298,7 @@ sealed class TrackerWindow : Form
                 if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var cardsPage)
                     || !cardsPage.IsFile || !SamePath(cardsPage.LocalPath, _indexPage)) return;
                 var cache = Path.Combine(AppDataDir(), "www", "card-art");
-                // The binder needs the index immediately, but only a handful of images.
-                var streaming = _streamCardArt ??= CardMedia.TryStreamImages(_web.CoreWebView2, cache);
-                var manifest = streaming ? CardMedia.Index() : await Task.Run(() => CardMedia.Prepare(cache));
+                var manifest = await Task.Run(() => CardMedia.LoadIndex(cache));
                 Reply(id ?? "", true, 200, manifest);
                 return;
             }

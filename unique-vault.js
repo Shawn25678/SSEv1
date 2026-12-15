@@ -9844,9 +9844,20 @@ void main(){
       const img=event.target;
       if (img.tagName==="IMG" && img.parentElement?.matches(".uv-model")) nativeSize(img.parentElement,img);
     },true);
-    dialog.addEventListener("error",event=>{
+    dialog.addEventListener("error",async event=>{
       const model = event.target.closest?.(".uv-model");
       if (model && event.target.tagName === "IMG") {
+        // A cache file may disappear while SSE is running. Recover the
+        // original embedded WebP using the same bridge as the foil texture.
+        const img=event.target,src=img.getAttribute("src");
+        if(window.chrome?.webview && /^card-art\/[a-f0-9]{24}\.webp$/.test(src)){
+          const bitmap=await decode(src).catch(()=>null);
+          if(img.parentElement!==model || img.getAttribute("src")!==src)return;
+          if(bitmap?.naturalWidth && bitmap.src.startsWith("data:image/webp;base64,")){
+            img.src=bitmap.src;
+            return;
+          }
+        }
         const item=pool?.get(model.dataset.artId);
         if(item && !model.dataset.baseArt){
           const {base}=artFor(item);
