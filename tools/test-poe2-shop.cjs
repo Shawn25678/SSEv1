@@ -19,8 +19,50 @@ const start=app.indexOf("function activeGame()");
 vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),ctx);
 vm.runInContext(app.slice(app.indexOf("function ninjaUniqueType("),app.indexOf("function poe1UniqueTablesFor(")),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
- "loadCatalog();window.shop={serial,jesterPack,claimJesterPack,shopProducts,doubleResin,dropInfo,canPull,nextPackId,highDrop,burstStrength,burstColours,cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,openOwned(d){dialog=d;try{unseal();}finally{dialog=null;}},get market(){return market}};"),ctx);
+ "loadCatalog();window.shop={tablePrint,observeRows,serial,jesterPack,claimJesterPack,shopProducts,doubleResin,dropInfo,canPull,nextPackId,highDrop,burstStrength,burstColours,cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,openOwned(d){dialog=d;try{unseal();}finally{dialog=null;}},get market(){return market}};"),ctx);
 const t=ctx.window.shop;
+// Drawing the shelf must work with just Image, without creating a canvas or WebGL context.
+{
+  ctx.Image=class {};
+  const expected=new Set();
+  for(const product of t.packs){
+    const vars=new Map(),images=[];
+    t.tablePrint({style:{setProperty:(k,v)=>vars.set(k,v)},appendChild:im=>images.push(im),closest:()=>null},product);
+    assert.equal(images.length,1);
+    const path="rank-coins/shop-"+product.id;
+    assert.equal(images[0].src,path+".png");
+    assert.equal(images[0].decoding,"async");
+    expected.add(product.id);
+    if(product.orb){
+      assert.equal(vars.get("--marks"),'url("'+path+'-marks.png")');
+      expected.add(product.id+"-marks");
+    }
+  }
+  delete ctx.Image;
+  const included=read("desktop/Directory.Build.targets").match(/<ShopPrintName Include="([^"]+)"/);
+  assert.deepEqual(new Set(included[1].split(";")),expected,"All shelf images must ship in the desktop build");
+}
+// Sales and duplicate trades can be searched or closed before the next frame.
+// A queued observer must never fill a detached row using the new list's data.
+{
+  const observed=new Set(),filled=[];
+  ctx.IntersectionObserver=class {
+    constructor(callback,{root}){this.callback=callback;this.root=root;}
+    observe(node){observed.add(node);}
+    unobserve(node){observed.delete(node);}
+  };
+  const list={querySelectorAll:()=>rows};
+  const rows=Array.from({length:3},()=>({parentElement:list,removeAttribute(){this.loaded=true;}}));
+  const observer=t.observeRows(list,row=>filled.push(row));
+  assert.equal(observer.root,list);
+  assert.equal(observed.size,3);
+  rows[2].parentElement=null;
+  observer.callback(rows.map((target,i)=>({target,isIntersecting:i!==1})));
+  assert.deepEqual(filled,[rows[0]]);
+  assert(rows[0].loaded && !observed.has(rows[0]));
+  assert(observed.has(rows[1]) && !rows[1].loaded);
+  delete ctx.IntersectionObserver;
+}
 const stock=()=>t.inventory(ctx.collectionReceipts());
 const reload=()=>{ctx.state=JSON.parse(saved);};
 const box=(finish,seed=32)=>({at:seed,uniqueBox:{item:"Temporalis",seed,finish,foil:finish!=="standard"}});

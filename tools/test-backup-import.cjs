@@ -34,18 +34,21 @@ context.state.poe2CardsEnabled=true;
 context.applyImportedState({logs:[],poe2CardsEnabled:false});
 assert.equal(context.state.poe2CardsEnabled,true,"Keep local opt-in across restores");
 assert.throws(() => context.applyImportedState({logs:[],poe2Cards:{welcomeClaimed:"no"}}));
-context.applyImportedState({logs:[],poe2Cards:{welcomeClaimed:true}});
+assert.throws(() => context.applyImportedState({logs:[],poe2Cards:{tybtClaimed:1}}));
+context.applyImportedState({logs:[],poe2Cards:{welcomeClaimed:true,tybtClaimed:true}});
 assert.equal(context.state.poe2Cards.welcomeClaimed,true);
-for (const older of [{logs:[]},{logs:[],poe2Cards:{elapsed:42,welcomeClaimed:false}}]) {
+for (const older of [{logs:[]},{logs:[],poe2Cards:{elapsed:42,welcomeClaimed:false,tybtClaimed:false}}]) {
   context.applyImportedState(older);
   assert.equal(context.state.poe2Cards.welcomeClaimed,true);
   assert.equal(JSON.parse(stored).poe2Cards.welcomeClaimed,true);
+  assert.equal(context.state.poe2Cards.tybtClaimed,true);
+  assert.equal(JSON.parse(stored).poe2Cards.tybtClaimed,true);
   assert.equal(context.state.poe2Cards.elapsed,older.poe2Cards?.elapsed);
 }
 console.log('Backup import: invalid inputs preserve data; storage failure preserves session; valid import succeeds.');
 
 const progress={
-  elapsed:3150000, packMisses:5, welcomeClaimed:true, claimedSleeves:['clear','cinder'],
+  elapsed:3150000, packMisses:5, welcomeClaimed:true, tybtClaimed:true, claimedSleeves:['clear','cinder'],
   sleeves:{'Voices/gold':'cinder'}, sleeveFits:{'Voices/gold':'perfect'}, slots:{4:'Voices/gold'},
   exchanges:[{from:'chaos',to:'divine',debit:300,credit:10}],
   packs:[{at:100,uniqueBox:{seed:4,purchase:{type:'divine'}}},
@@ -90,5 +93,9 @@ for(const standalone of [true,false]) {
   assert.deepEqual(restored.logs,[{id:'loot',at:14,drops:[{name:'unrelated'}]},{id:'untouched'}]);
   assert.deepEqual(restored.poe2Cards,queued);
   assert.deepEqual(JSON.parse(JSON.stringify(context.cardBackupSnapshot(restored))),JSON.parse(file.json));
+  const older = structuredClone(snapshot);
+  delete older.poe2Cards.tybtClaimed;
+  context.applyImportedState(older);
+  assert.equal(JSON.parse(stored).poe2Cards.tybtClaimed,true);
 }
 console.log('Cards backup, automatic recovery, legacy receipts, replacement and isolation passed.');

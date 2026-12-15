@@ -383,6 +383,38 @@ assert.equal(inventory().next.seed,9876);
 console.log("PASS welcome code, free pack types, save rollback, existing progress, reloading and repeat claims.");
 console.log("PASS PoE 2 runtime, partial intervals, missed ticks, pack queue, trades, loose and bound sleeves, removal, unlocks, slots, persistence, rollback and isolation.");
 
+// TYBT and WELCOME can be redeemed independently, once each.
+ctx.state={logs:[],activeGame:"poe1"};
+assert(!test.redeemReward("TYBT"));
+ctx.state.activeGame="poe2";
+assert(!test.redeemReward("TYBT1"));
+failed=true;
+assert.throws(()=>test.redeemReward("TYBT"),/full/);
+assert.equal(ctx.state.poe2Cards,undefined);
+failed=false;
+assert(test.redeemReward("  tyBt "));
+assert.equal(inventory().sealed,3);
+assert.equal(inventory().queue.get("standard").count,3);
+assert.equal(new Set(ctx.state.poe2Cards.packs.map(p=>p.uniqueBox.seed)).size,3);
+assert(Object.values(inventory().funds).every(v=>v===0));
+assert(!test.redeemReward("TYBT"));
+reload();
+assert(!test.redeemReward("tybt"));
+for(let i=0;i<3;i++)assert.equal(test.collectPack(inventory().next).length,11);
+reload();
+assert.equal(inventory().sealed,0);
+assert(!test.redeemReward("TYBT"));
+assert(test.redeemReward("WELCOME"));
+assert.equal(inventory().sealed,12);
+ctx.state.poe2Cards=prior;
+assert(test.redeemReward("WELCOME"));
+assert(test.redeemReward("TYBT"));
+assert.equal(inventory().sealed,16);
+assert.equal(inventory().queue.get("standard").count,14);
+assert.equal(ctx.cardPackMisses(),3);
+assert.equal(ctx.state.poe2Cards.elapsed,prior.elapsed);
+console.log("PASS TYBT grants three free Standard Packs, survives reload and respects previous rewards.");
+
 // A pre-upgrade clock keeps its partial interval and starts at the first odds.
 const interval=600000;
 ctx.state={activeGame:"poe2",poe2CardsEnabled:true,logs:[],poe2Cards:{elapsed:7*interval+123}};

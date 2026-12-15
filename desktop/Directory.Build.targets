@@ -4,9 +4,17 @@
     <CardResources>$(MSBuildThisFileDirectory)obj/card-media/resources.props</CardResources>
   </PropertyGroup>
   <Import Project="$(CardResources)" Condition="'$(CardResources)' != '' and Exists('$(CardResources)')" />
+  <!-- These local PNGs are embedded with the other on-demand wrapper resources. -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'ExileLedger'">
+    <ShopPrintName Include="standard;celestial;eclipse;currency;mirror;jester;celestial-marks;eclipse-marks;currency-marks;mirror-marks" />
+    <ShopPrint Include="@(ShopPrintName->'$(MSBuildThisFileDirectory)obj/card-media/shop-%(Identity).png')" />
+    <EmbeddedResource Include="@(ShopPrint->Exists())" LogicalName="www.rank-coins.%(Filename)%(Extension)" />
+  </ItemGroup>
   <Target Name="CheckCardMedia" BeforeTargets="PrepareForPublish"
           Condition="'$(MSBuildProjectName)' == 'ExileLedger' and '$(Configuration)' == 'Release'">
     <Error Condition="!Exists('$(CardResources)') or !Exists('$(MSBuildThisFileDirectory)../rank-coins/mirror.js')"
            Text="Missing release artwork. Run tools/pack-card-media.cjs with the approved art, audio and emblem inputs." />
+    <Error Condition="!Exists('%(ShopPrint.Identity)')"
+           Text="Missing %(ShopPrint.Filename).png. Run node tools/build-pack-previews.cjs after preparing the card media." />
   </Target>
 </Project>

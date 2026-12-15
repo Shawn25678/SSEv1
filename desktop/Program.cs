@@ -174,6 +174,7 @@ sealed class TrackerWindow : Form
     bool _appReady;
     string _indexPage = "";
     Task? _webReady;
+    bool? _streamCardArt;
     string _companionViewAction = "open-dashboard";
     long _companionOpeningUntil;
     GameLauncherForm? _launcher;
@@ -3778,7 +3779,6 @@ sealed class TrackerWindow : Form
 
     void OnLoad(object? sender, EventArgs e)
     {
-        string index;
         try
         {
             _testerAccess = new FoundingTesterAccess(AppDataDir());
@@ -3787,7 +3787,6 @@ sealed class TrackerWindow : Form
                 Poe1BrowserLogin.ProfileDir();
                 DropUnusedJsonFolder();
             }
-            index = ExtractWebFiles();
         }
         catch (Exception ex)
         {
@@ -3799,7 +3798,6 @@ sealed class TrackerWindow : Form
             Close();
             return;
         }
-        _indexPage = index;
         // Standalone Cards never creates the game launcher, watches the config or
         // process, installs a keyboard hook or registers a global shortcut.
         if (BetaAccess)
@@ -3814,7 +3812,6 @@ sealed class TrackerWindow : Form
         var appData = AppDataDir();
         _launcher = new GameLauncherForm(GameHasFocus, () => _gameMenus.Hidden, UpdateLauncherShortcut,
             Path.Combine(appData, "launcher-position.json"),
-            Path.Combine(appData, "www", "still-sane-sigil.png"),
             () => OpenCompanionView("dash"), RedeemTesterCode);
         ApplyTesterAppearance();
         _gameMenuConfigPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
@@ -3919,23 +3916,46 @@ sealed class TrackerWindow : Form
         return $"if (window === window.top) window.sseStartup = {startup};";
     }
 
-    async Task StartWebAsync()
+    static async Task<string> PrepareWebAsync(WebView2 web)
     {
         var userData = AppDataDir();
         var options = new CoreWebView2EnvironmentOptions("--disable-features=msSmartScreenProtection,CalculateNativeWinOcclusion --disable-background-networking --disable-sync --disable-backgrounding-occluded-windows");
-        _web.DefaultBackgroundColor = Color.FromArgb(12, 10, 8);
+        async Task StartBrowserAsync()
+        {
+            var env = await CoreWebView2Environment.CreateAsync(null, userData, options);
+            if (!web.IsDisposed && !web.Disposing) await web.EnsureCoreWebView2Async(env);
+        }
+
+        // Only file I/O leaves the UI thread. Navigation must wait for both jobs.
+        var files = Task.Run(ExtractWebFiles);
+        await Task.WhenAll(files, StartBrowserAsync());
+        return await files;
+    }
+
+    async Task StartWebAsync()
+    {
         try
         {
-            _env = await CoreWebView2Environment.CreateAsync(null, userData, options);
-            await _web.EnsureCoreWebView2Async(_env);
+            _indexPage = await PrepareWebAsync(_web);
+            if (IsDisposed || Disposing) return;
+            _env = _web.CoreWebView2.Environment;
         }
         catch (WebView2RuntimeNotFoundException)
         {
+            if (IsDisposed || Disposing) return;
             MessageBox.Show(
                 "This app needs the Microsoft Edge WebView2 Runtime, which is usually already on Windows 11.\n\nInstall it from:\nhttps://aka.ms/webview2runtime",
                 "Still Sane, Exile?",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
+            Close();
+            return;
+        }
+        catch (Exception ex)
+        {
+            if (IsDisposed || Disposing) return;
+            MessageBox.Show("Still Sane could not start its local interface:\n\n" + ex.Message,
+                "Still Sane, Exile?", MessageBoxButtons.OK, MessageBoxIcon.Error);
             Close();
             return;
         }
@@ -4273,7 +4293,9 @@ sealed class TrackerWindow : Form
                 if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var cardsPage)
                     || !cardsPage.IsFile || !SamePath(cardsPage.LocalPath, _indexPage)) return;
                 var cache = Path.Combine(AppDataDir(), "www", "card-art");
-                var manifest = await Task.Run(() => CardMedia.Prepare(cache));
+                // The binder needs the index immediately, but only a handful of images.
+                var streaming = _streamCardArt ??= CardMedia.TryStreamImages(_web.CoreWebView2, cache);
+                var manifest = streaming ? CardMedia.Index() : await Task.Run(() => CardMedia.Prepare(cache));
                 Reply(id ?? "", true, 200, manifest);
                 return;
             }

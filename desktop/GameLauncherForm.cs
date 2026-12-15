@@ -39,7 +39,7 @@ sealed class GameLauncherForm : Form
     sealed record Preferences(double X = 0.98, double Y = 0.3, bool Locked = true, bool CloseWithGame = false);
 
     public GameLauncherForm(Func<bool> gameFocused, Func<bool> menuHidden, Action<bool> focusChanged,
-        string settingsPath, string imagePath, Action openApp, Action redeemTesterCode)
+        string settingsPath, Action openApp, Action redeemTesterCode)
     {
         _gameFocused = gameFocused;
         _menuHidden = menuHidden;
@@ -56,7 +56,16 @@ sealed class GameLauncherForm : Form
                 _preferences = stored with { X = Math.Clamp(stored.X, 0, 1), Y = Math.Clamp(stored.Y, 0, 1) };
         }
         catch { /* First launch or invalid local preferences: use defaults. */ }
-        try { using var source = Image.FromFile(imagePath); _image = new Bitmap(source); }
+        // The launcher is usable while the WebView is still preparing its files.
+        try
+        {
+            using var icon = typeof(GameLauncherForm).Assembly.GetManifestResourceStream("www.still-sane-sigil.png");
+            if (icon != null)
+            {
+                using var source = Image.FromStream(icon);
+                _image = new Bitmap(source);
+            }
+        }
         catch { /* SSE initials remain available if the icon is missing. */ }
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;

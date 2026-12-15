@@ -13593,10 +13593,7 @@ function applyImportedState(next) {
     claimed: next.claimed || {},
     theme: migrateTheme(next.theme),
   };
-  // A pre-reward backup must not re-enable a spent welcome code on this profile.
-  if (state.poe2Cards?.welcomeClaimed) {
-    imported.poe2Cards = { ...imported.poe2Cards, welcomeClaimed: true };
-  }
+  imported.poe2Cards = preservePackClaims(imported.poe2Cards);
   restorePoe1WealthState(imported);
   localStorage.setItem(STORAGE_KEY, JSON.stringify(imported));
   state = imported;
@@ -13606,11 +13603,20 @@ function applyImportedState(next) {
   render();
 }
 
+// Restoring an older backup must not make a spent pack code usable again.
+function preservePackClaims(cards) {
+  for (const key of ["welcomeClaimed", "tybtClaimed"]) {
+    if (state.poe2Cards?.[key]) cards = { ...cards, [key]: true };
+  }
+  return cards;
+}
+
 function validateCardProgress(collection) {
   if (collection && ((!Number.isSafeInteger(collection.elapsed ?? 0) || collection.elapsed < 0) ||
       (collection.packMisses != null && (!Number.isInteger(collection.packMisses) ||
         collection.packMisses < 0 || collection.packMisses >= CARD_PACK_ODDS.length)) ||
       (collection.welcomeClaimed != null && typeof collection.welcomeClaimed !== "boolean") ||
+      (collection.tybtClaimed != null && typeof collection.tybtClaimed !== "boolean") ||
       (collection.packs != null && (!Array.isArray(collection.packs) || collection.packs.some(row =>
         !Number.isInteger(row?.uniqueBox?.seed) || row.uniqueBox.seed < 0 || row.uniqueBox.seed >= 4294967296))))) {
     throw new Error("Invalid card progress");
@@ -13674,7 +13680,7 @@ function importCardBackup(snapshot) {
     return rest;
   });
   const saved = standaloneBeta ? JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}") : state;
-  const poe2Cards = state.poe2Cards?.welcomeClaimed ? { ...cards, welcomeClaimed: true } : cards;
+  const poe2Cards = preservePackClaims(cards);
   const next = { ...saved, logs: withoutCards(saved.logs), poe2Cards };
   localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   state = standaloneBeta ? { ...state, logs: withoutCards(state.logs), poe2Cards } : next;

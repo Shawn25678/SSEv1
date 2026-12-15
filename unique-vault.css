@@ -3564,6 +3564,13 @@
   align-content:start;grid-template-rows:none;grid-auto-rows:max-content;row-gap:12px;
   padding:12px 9px;overflow-anchor:none;
 }
+/* The loose stash is three cards across. Reserve the same 2:3 height for
+   rows outside the viewport so the scroll thumb stays put as they appear. */
+#unique-vault .uv-stash-grid .uv-stack-line {
+  grid-column:1/-1;width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
+  column-gap:9px;place-items:center;content-visibility:auto;overflow-clip-margin:10px;
+  contain-intrinsic-block-size:auto min(calc((100cqw - 18px)/2),max(144px,33cqh),222px);
+}
 #unique-vault .uv-stash:not(.uv-checklist) .uv-stash-grid .uv-slot {
   width:min(100%,max(96px,22cqh),148px);touch-action:pan-y;
 }
@@ -4082,7 +4089,8 @@
 }
 #unique-vault :is(.uv-album .uv-loose-pack,.uv-product-art):has(.uv-table-print) {box-shadow:none}
 #unique-vault :is(.uv-loose-pack,.uv-product-art):has(.uv-table-print)::after {display:none}
-#unique-vault :is(.uv-loose-pack,.uv-product-art):has(.uv-table-print) .uv-wrapper-art {visibility:hidden}
+#unique-vault :is(.uv-loose-pack,.uv-product-art):has(.uv-table-print) .uv-wrapper-art {display:none}
+#unique-vault [data-pack=jester] .uv-table-print {object-fit:cover;object-position:var(--jester-pose,0%) 50%}
 #unique-vault :is(.uv-album .uv-loose-pack,.uv-product-art):not(:has(.uv-table-print)) .uv-wrapper-art {
   inset:0 -100% -100% 0;transform-origin:0 0;transform:scale(.5);
 }

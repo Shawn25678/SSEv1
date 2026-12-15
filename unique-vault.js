@@ -496,7 +496,10 @@
     date.setHours(0,0,0,0);
     return date.getTime();
   }
-  const welcomePacks=[...Array(10).fill("standard"),"celestial","eclipse"];
+  const packRewards=new Map([
+    ["WELCOME",{claim:"welcomeClaimed",packs:[...Array(10).fill("standard"),"celestial","eclipse"]}],
+    ["TYBT",{claim:"tybtClaimed",packs:Array(3).fill("standard")}]
+  ]);
   // The gift has a normal pack receipt, but is never a paid order or a repeat buy.
   const offers=[...packs.filter(p=>p!==jesterPack),booster];
   const shopProducts=stock=>stock.jesterClaimed ? offers : [jesterPack,...offers];
@@ -826,12 +829,13 @@
       if(claims.includes(sleeve.id))return false;
       return saveBinder({claimedSleeves:[...claims,sleeve.id]});
     }
-    if(token!=="WELCOME" || state.poe2Cards?.welcomeClaimed)return false;
+    const reward=packRewards.get(token);
+    if(!reward || state.poe2Cards?.[reward.claim])return false;
     // Type-only receipts use the normal pack queue and carry no shop charge.
     const at=Date.now();
-    const seeds=crypto.getRandomValues(new Uint32Array(welcomePacks.length));
-    const rows=welcomePacks.map((type,i)=>({at,uniqueBox:{seed:seeds[i],purchase:{type}}}));
-    return saveBinder({welcomeClaimed:true,packs:[...rows,...timedCardPacks()]});
+    const seeds=crypto.getRandomValues(new Uint32Array(reward.packs.length));
+    const rows=reward.packs.map((type,i)=>({at,uniqueBox:{seed:seeds[i],purchase:{type}}}));
+    return saveBinder({[reward.claim]:true,packs:[...rows,...timedCardPacks()]});
   }
 
   const validBox = box => box && Number.isInteger(box.seed) && box.seed>=0 && box.seed<4294967296;
@@ -2642,7 +2646,7 @@
     return marks?[...prints,extra,marks.tile]:[...prints,extra];
   }
 
-  function foilSleeve(canvas,images,product) {
+  function foilSleeve(canvas) {
     const gl=canvas.getContext("webgl2",{alpha:true,antialias:true,depth:true,premultipliedAlpha:true});
     if(!gl)return;
     const vertex=`#version 300 es
@@ -2884,20 +2888,31 @@ void main(){
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,faces,gl.STATIC_DRAW);
     const loc=name=>gl.getUniformLocation(program,name);
-    gl.uniform1i(loc("grade"),product===jesterPack?5:[undefined,"exalted","divine","mirror","chaos"].indexOf(product.orb));
-    gl.uniform1i(loc("marked"),images.length===4?1:0);
-    images.forEach((img,i)=>{
-      gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
-      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,img);
-      const wrapping=i===3?gl.REPEAT:gl.CLAMP_TO_EDGE;
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,wrapping);
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,wrapping);
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
-      gl.generateMipmap(gl.TEXTURE_2D);
-      gl.uniform1i(loc(["frontPrint","backPrint","foilPrint","orbPrint"][i]),i);
-    });
+    const textures=[],sources=[];
+    function print(images,product,originals=images){
+      gl.uniform1i(loc("grade"),product===jesterPack?5:[undefined,"exalted","divine","mirror","chaos"].indexOf(product.orb));
+      gl.uniform1i(loc("marked"),images.length===4?1:0);
+      images.forEach((img,i)=>{
+        // The front and back are shared across pack types. Only the foil
+        // and the label with current odds normally need a new upload.
+        if(sources[i]===originals[i])return;
+        gl.activeTexture(gl.TEXTURE0+i);
+        if(!textures[i]){
+          textures[i]=gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D,textures[i]);
+          const wrapping=i===3?gl.REPEAT:gl.CLAMP_TO_EDGE;
+          gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,wrapping);
+          gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,wrapping);
+          gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+          gl.uniform1i(loc(["frontPrint","backPrint","foilPrint","orbPrint"][i]),i);
+        }
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,img);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        sources[i]=originals[i];
+      });
+    }
     const turn=loc("turn"),tear=loc("tear");
-    return (a,b,lift,side,release,fixedWidth=0)=>{
+    function draw(a,b,lift,side,release,fixedWidth=0){
       const d=Math.min(2,(devicePixelRatio||1)*1.45);
       const w=fixedWidth || Math.max(1,Math.round(canvas.clientWidth*d));
       const h=fixedWidth ? Math.round(w*1.62*1.284/1.36) : Math.max(1,Math.round(canvas.clientHeight*d));
@@ -2906,54 +2921,37 @@ void main(){
       gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
       gl.uniform2f(turn,a,b);gl.uniform3f(tear,lift,side,release);
       gl.drawElements(gl.TRIANGLES,faces.length,gl.UNSIGNED_SHORT,0);
-    };
+    }
+    return {canvas,gl,sources,print,draw};
   }
 
 
-  // Cache wrapper prints so the table needs no live WebGL contexts. The
-  // lenticular pack has three exposures and repaints only when the pose changes.
-  const tabletopPrints=new Map();
-  async function tablePrint(node,product){
-    const plate=preparePlate(product);
-    if(!tabletopPrints.has(product)){
-      tabletopPrints.set(product,wrapperPrints(node,plate).then(images=>{
-        const work=document.createElement("canvas");
-        try {
-          const draw=foilSleeve(work,images,product);
-          if(!draw)return null;
-          const angles=product===jesterPack?[-.17,-.035,.12]:[-.07];
-          return angles.map(angle=>{
-            draw(angle,.018,0,1,0,544);
-            const copy=document.createElement("canvas");
-            copy.width=work.width;copy.height=work.height;
-            copy.getContext("2d").drawImage(work,0,0);
-            return copy;
-          });
-        } finally {
-          work.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext();
-        }
-      }).catch(()=>null));
-    }
-    const prints=await tabletopPrints.get(product);
-    if(!node.isConnected)return;
-    const face=prints?.[0].cloneNode();
-    const ctx=face?.getContext("2d");
-    if(ctx){
-      face.className="uv-table-print";
-      face.setAttribute("aria-hidden","true");
-      ctx.drawImage(prints[0],0,0);
-      node.appendChild(face);
-    }
+  // Small pack views use the original foil renderer's preprinted fronts.
+  // Only a pack being turned or opened needs a live mesh and full-size art.
+  function tablePrint(node,product){
+    const src="rank-coins/shop-"+product.id;
+    const face=new Image();
+    face.className="uv-table-print";
+    face.alt="";
+    face.decoding="async";
+    if(product.orb)node.style.setProperty("--marks",'url("'+src+'-marks.png")');
+    face.onerror=()=>{
+      // Unpackaged previews can still build the wrapper with CSS.
+      face.remove();
+      if(!node.isConnected)return;
+      node.style.removeProperty("--marks");
+      preparePlate(product);
+      if(product===jesterPack)loadJesterArt().catch(()=>{});
+    };
+    face.src=src+".png";
+    node.appendChild(face);
     const preview=product===jesterPack && node.closest(".uv-preview-pack");
     if(!preview)return;
     let pose=0;
     function showPose(next){
       if(next===pose)return;
       pose=next;
-      if(ctx){
-        ctx.clearRect(0,0,face.width,face.height);
-        ctx.drawImage(prints[pose],0,0);
-      }else node.style.setProperty("--jester-pose",pose*50+"%");
+      node.style.setProperty("--jester-pose",pose*50+"%");
     }
     preview.onpointermove=e=>{
       if(instantTurns())return;
@@ -2964,11 +2962,18 @@ void main(){
     preview.onpointerleave=()=>showPose(0);
   }
 
+  // Reuse a single detached renderer for rapid pack browsing. There is no
+  // idle animation. Release its GPU memory on timeout or on leaving Cards.
+  let spareFilm,filmTimer;
+  function discardFilm(){
+    clearTimeout(filmTimer);
+    spareFilm?.gl.getExtension("WEBGL_lose_context")?.loseContext();
+    spareFilm=null;
+  }
   function fitWrapper(wrap,run) {
     let frame=0,previous=0,draw=null,observer=null,exited=false;
     let hand=null,x=0,y=0,a=-.17,b=.054,progress=0,amount=0,side=1,exitAt=null;
-    const canvas=document.createElement("canvas");
-    canvas.className="uv-sleeve";canvas.setAttribute("aria-hidden","true");
+    let film;
     const wake=()=>{if(draw && !frame && !exited)frame=requestAnimationFrame(move);};
     function move(now){
       frame=0;
@@ -2991,18 +2996,41 @@ void main(){
       if(exited)return;
       exited=true;cancelAnimationFrame(frame);observer?.disconnect();
       wrap.classList.remove("has-sleeve");
-      if(canvas.isConnected){
-        canvas.remove();
-        canvas.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext();
+      if(!film)return;
+      const {canvas,gl}=film;
+      canvas.removeEventListener("webglcontextlost",dispose);
+      canvas.remove();
+      if(!gl.isContextLost()){
+        discardFilm();
+        spareFilm=film;
+        filmTimer=setTimeout(discardFilm,12000);
       }
+      film=draw=null;
     }
-    canvas.addEventListener("webglcontextlost",dispose,{once:true});
-    wrapperPrints(wrap,preparePlate(run.product)).then(images=>{
+    wrapperPrints(wrap,preparePlate(run.product)).then(async images=>{
       if(exited || !wrap.isConnected || run.phase!=="sealed")return;
-      wrap.appendChild(canvas);
-      draw=foilSleeve(canvas,images,run.product);
-      if(!draw)return dispose();
-      observer=new ResizeObserver(wake);observer.observe(wrap);wake();
+      clearTimeout(filmTimer);
+      film=spareFilm;
+      spareFilm=null;
+      if(!film || film.gl.isContextLost())film=foilSleeve(document.createElement("canvas"));
+      if(!film)return dispose();
+      const {canvas,sources}=film;
+      canvas.className="uv-sleeve";canvas.setAttribute("aria-hidden","true");
+      canvas.addEventListener("webglcontextlost",dispose,{once:true});
+      // Prepare just the two shared raster images asynchronously. The SVG
+      // foil and 67 artwork need the original alpha and colour handling.
+      const ready=await Promise.all(images.map(async (image,i)=>{
+        if(i>=2 || run.product===jesterPack || sources[i]===image || typeof createImageBitmap!=="function")return image;
+        try{return await createImageBitmap(image,{premultiplyAlpha:"none"});}
+        catch{return image;}
+      }));
+      try{
+        if(exited || !wrap.isConnected || run.phase!=="sealed")return dispose();
+        film.print(ready,run.product,images);
+        draw=film.draw;
+        wrap.appendChild(canvas);
+        observer=new ResizeObserver(wake);observer.observe(wrap);wake();
+      }finally{ready.forEach((img,i)=>{if(img!==images[i])img.close();});}
     }).catch(dispose);
     return {wake,dispose,
       turn(angle){hand=angle;wake();},
@@ -4334,13 +4362,14 @@ void main(){
       if(!rows.length||stopped)return;
       panels.set(container,rows);
       for(const row of rows){
-        if(!row.src)continue;
+        if(!row.src || row.bitmap)continue;
         (row.verso?getLogo(row.layer):decode(row.src)).then(img=>{
           if(stopped||!img||rows!==panels.get(container))return;
           row.shift=row.verso?[0,0]:artCentre(row.src,img);
           row.bitmap=img;impression(row,.25,-.14);wake();
         }).catch(()=>{}); // The static print and original icon stay visible.
       }
+      if(rows.some(row=>row.depth))wake();
     }
     function relight(){
       if(stopped)return;
@@ -4365,7 +4394,7 @@ void main(){
       stopped=true;rest();cancelAnimationFrame(frame);events.abort();panels.clear();
       if(lose&&!gl.isContextLost())gl.getExtension("WEBGL_lose_context")?.loseContext();
     }
-    return {mount,clear,wake,draw,turn,dispose,ember(host){if(cardHidden()||!dialog.isConnected)return;for(const r of panels.get(host)||[])if(r.index===2&&!r.verso)impression(r,r.ax??.25,r.ay??-.14);},reprint(){for(const [host,rows] of panels){for(const row of rows)impression(row,row.ax??x,row.ay??y);}},
+    return {mount,clear,wake,draw,turn,dispose,prints:container=>panels.get(container),ember(host){if(cardHidden()||!dialog.isConnected)return;for(const r of panels.get(host)||[])if(r.index===2&&!r.verso)impression(r,r.ax??.25,r.ay??-.14);},reprint(){for(const [host,rows] of panels){for(const row of rows)impression(row,row.ax??x,row.ay??y);}},
       ripple(panel,host,e){
         if(stopped || opening || motion.matches || gl.isContextLost() || cardHidden())return false;
         const row=panels.get(panel)?.find(r=>r.mirror && r.ink===mirrorInk && host.contains(r.plate));
@@ -4407,10 +4436,15 @@ void main(){
     };
   }
 
-  function applyPrints(container) {
+  function applyPrints(container,scrolling=false) {
+    // Only fresh stacks need new ink. Keep the existing surfaces and decoded
+    // images for cards that are still visible after a scroll.
+    const prior=scrolling && press?.prints(container);
     const rows=[];
     for(const layer of container.querySelectorAll(".uv-engrave canvas,.uv-seal")){
       if(layer.closest(".departing"))continue;
+      const saved=prior && prior.find(row=>row.layer===layer);
+      if(saved){rows.push(saved);continue;}
       const verso=layer.classList.contains("uv-seal");
       const plate=layer.closest(verso?".uv-verso":".uv-card"),id=plate.dataset.print;
       plate.classList.remove("uv-printed","uv-struck");
@@ -5481,9 +5515,9 @@ void main(){
       }
       find("walletblank").hidden=balances.some(button=>!button.hidden);
     }
-    search.oninput=()=>{filterWallet();grid.scrollTop=0;};
+    search.oninput=()=>{grid.scrollTop=0;filterWallet();};
     filterWallet();
-    grid.scrollTop=scroll;
+    if(scroll)grid.scrollTop=scroll;
     find("bulktoggle").onclick=()=>{
       shop.bulk=shop.bulk?null:{to:"divine"};
       shop.search="";
@@ -5767,6 +5801,7 @@ void main(){
   function paintShop() {
     if(shop.swapping)return paintExchange();
     const {selling,confirm}=shop;
+    if(!shop.product && find("shop").open)find("shopinner").scrollTop=0;
     find("bank").innerHTML=find("wallet").innerHTML;
     find("shopwallet").hidden=selling;
     if(shop.product)return shop.product.update();
@@ -5776,7 +5811,6 @@ void main(){
     find("sell").hidden=!selling || !!confirm;
     find("shoptools").hidden=find("stock").hidden=selling || !!confirm;
     find("reviewshop").hidden=!confirm;
-    find("shopinner").scrollTop=0;
     if (confirm) return;
     if (selling) return paintSales();
     find("stock").innerHTML=`<div class="uv-offers">${shopProducts(snapshot).map(p=>{
@@ -5837,8 +5871,23 @@ void main(){
   function saleBid(row) {
     return (row.unavailable || payout(row.credit))+(row.source===row.unavailable?"":"<small>"+row.source+"</small>");
   }
+  // Only create thumbnail images near the viewport. Filtering and keyboard
+  // navigation still work on every row, even before its picture is loaded.
+  function observeRows(list,fill) {
+    const observer=new IntersectionObserver(entries=>{
+      for(const {target,isIntersecting} of entries){
+        if(!isIntersecting || target.parentElement!==list)continue;
+        observer.unobserve(target);
+        fill(target);
+        target.removeAttribute("data-deferred");
+      }
+    },{root:list,rootMargin:"280px 0px"});
+    for(const node of list.querySelectorAll("[data-deferred]"))observer.observe(node);
+    return observer;
+  }
   function renderSales() {
     const list=find("salelist"),group=find("salegroup").value;
+    if(list.childElementCount)list.scrollTop=0;
     // Keep names, checkboxes and quantities available for keyboard navigation
     // and batch operations. Decode art and build prices as rows approach view.
     shop.saleObserver?.disconnect();
@@ -5869,18 +5918,11 @@ void main(){
     updateSale();
     filterSales();
     if(lazy && shown>16){
-      shop.saleObserver=new IntersectionObserver((entries,observer)=>{
-        if(shop?.saleObserver!==observer)return;
-        for(const {target,isIntersecting} of entries){
-          if(!isIntersecting)continue;
-          observer.unobserve(target);
-          const row=shop.rows[target.dataset.sale];
-          target.querySelector(".uv-mini").innerHTML=artwork(row.item);
-          target.querySelector(".uv-bid").innerHTML=saleBid(row);
-          target.removeAttribute("data-deferred");
-        }
-      },{root:list,rootMargin:"280px 0px"});
-      for(const node of list.querySelectorAll("[data-deferred]"))shop.saleObserver.observe(node);
+      shop.saleObserver=observeRows(list,target=>{
+        const row=shop.rows[target.dataset.sale];
+        target.querySelector(".uv-mini").innerHTML=artwork(row.item);
+        target.querySelector(".uv-bid").innerHTML=saleBid(row);
+      });
     }
   }
   // Preserve the loaded artwork and quantities while typing. Batch selection
@@ -5906,7 +5948,6 @@ void main(){
     const all=find("selectsale");
     all.textContent="Select all"+(available?" · "+available:"");
     all.disabled=!available;
-    list.scrollTop=0;
   }
   function updateSale(changed) {
     const group=find("salegroup").value;
@@ -6087,7 +6128,7 @@ void main(){
       else if(button.dataset.ownedpack){closeShop();unseal(button.dataset.ownedpack);}
       else if(button.dataset.buy)reviewShop(button.dataset.buy);
     };
-    find("salequery").oninput=filterSales;
+    find("salequery").oninput=()=>{find("salelist").scrollTop=0;filterSales();};
     find("salegroup").onchange=()=>{shop.cart.clear();renderSales();};
     find("salelist").onclick=e=>{
       const node=e.target.closest("[data-sale]");
@@ -6123,9 +6164,9 @@ void main(){
     return `<span class="uv-mini">${deferArt?"":artwork(row.item)}</span>
       <span class="uv-ident"><b>${esc(row.item.name)}</b><small>${faceName(row.item,row.rank)}</small></span>`;
   }
-  function tradeEntry(row){
+  function tradeEntry(row,deferArt=false){
     const credit=row.credit ?? tradeCredit(row.item,row.rank);
-    return spareEntry(row)+'<span class="uv-trade-value">'+(credit?cardAmount(credit):"Unpriced")+'</span>';
+    return spareEntry(row,deferArt)+'<span class="uv-trade-value">'+(credit?cardAmount(credit):"Unpriced")+'</span>';
   }
   function openExchange() {
     if (opening || view || activeGame()!=="poe2") return;
@@ -6140,6 +6181,7 @@ void main(){
   }
   function leaveExchange() {
     if (!exchange) return;
+    exchange.observer?.disconnect();
     exchange=null;
     find("trade").hidden=true;
     find("spares").replaceChildren();
@@ -6170,13 +6212,18 @@ void main(){
       if(rows.some(row=>row.copies.includes(box)))picks.push(box);
     }
     const review=resort && exchange?.review && picks.length===TRADE_SIZE;
+    exchange?.observer?.disconnect();
     exchange={rows,picks,review};
     const available=rows.reduce((n,row)=>n+row.copies.length,0);
     find("available").textContent=available+(available===1?" spare":" spares");
-    find("spares").innerHTML=rows.map((row,i)=>`
-      <button type="button" class="uv-copy" data-print="${finishes[row.rank].id}" data-uv-add="${i}">
-        ${tradeEntry(row)}<span class="uv-left"></span><span aria-hidden="true">+</span>
+    const list=find("spares"),lazy=rows.length>40 && typeof IntersectionObserver!=="undefined";
+    list.innerHTML=rows.map((row,i)=>`
+      <button type="button" class="uv-copy" data-print="${finishes[row.rank].id}" data-uv-add="${i}" ${lazy && i>=16?"data-deferred":""}>
+        ${tradeEntry(row,lazy && i>=16)}<span class="uv-left"></span><span aria-hidden="true">+</span>
       </button>`).join("");
+    if(lazy)exchange.observer=observeRows(list,target=>{
+      target.querySelector(".uv-mini").innerHTML=artwork(rows[target.dataset.uvAdd].item);
+    });
     filterSpares();
     updateTrade();
     if(prior.length!==exchange.picks.length)find("warning").textContent="Your collection changed. Check the remaining cards.";
@@ -6924,6 +6971,8 @@ void main(){
   }
   function toggleStashOrder(field){
     if(tray!=="cards" || dragging)return;
+    // Reset before changing the buttons so this doesn't force a second layout.
+    find("owned").scrollTop=0;
     const same=field===stashSort;
     stashOrder=!same?"high":stashOrder==="high"?"low":"";
     stashSort=stashOrder?field:"";
@@ -6936,7 +6985,6 @@ void main(){
       button.title=next;
       button.querySelector("span").textContent=!active?"↕":high?"↓":"↑";
     }
-    find("owned").scrollTop=0;
     paintOwned();
   }
   // Keep native scrolling and one keyboard stop per stack. Only paint
@@ -6953,25 +7001,33 @@ void main(){
     button.innerHTML=card(item,rank)+printBadge(row.value,item)+(qty>1?'<span class="uv-stack">×'+qty+'</span>':"");
     wearSleeve(button,key);
   }
-  function scrollStacks(grid,rows){
-    if(rows.length<=15 || typeof IntersectionObserver==="undefined"){
+  function scrollStacks(grid,rows,grouped){
+    if(!grouped){
       rows.forEach((row,i)=>fillStack(grid.children[i],row));
       applyPrints(grid);
       return;
     }
+    let pending=false;
     stashObserver=new IntersectionObserver((entries,observer)=>{
-      if(observer!==stashObserver)return;
+      // Inspect temporarily hides the binder. Retain its visible cards on return.
+      if(observer!==stashObserver || find("main").hidden)return;
       let foils=false;
-      for(const {target,isIntersecting} of entries){
+      for(const {target:line,isIntersecting} of entries)for(const target of line.children){
         const row=rows[target.dataset.stackIndex];
         if(isIntersecting===target.hasChildNodes())continue;
         if(isIntersecting)fillStack(target,row);
         else target.replaceChildren();
         if(faceRank(row.item,row.rank))foils=true;
       }
-      if(foils)applyPrints(grid);
+      if(foils && !pending){
+        pending=true;
+        requestAnimationFrame(()=>{
+          pending=false;
+          if(observer===stashObserver)applyPrints(grid,true);
+        });
+      }
     },{root:grid,rootMargin:"165px 0px"});
-    for(const slot of grid.children)stashObserver.observe(slot);
+    for(const line of grid.children)stashObserver.observe(line);
   }
   function paintOwned() {
     if(!inDrawer())return;
@@ -7004,9 +7060,11 @@ void main(){
       find("range").textContent=shown.length?(start+1)+"–"+(start+shown.length)+" of "+rows.length:"0 matches";
     }
     const grid=find("owned");
-    const scroll=index?0:grid.scrollTop;
+    // Replacing the stacks in one pass preserves the native scroll position.
+    // Sort, search and drawer changes reset it before editing the grid.
     clearStacks();
-    grid.innerHTML=shown.map(({item,rank,qty,key,slot},i)=>{
+    const grouped=!index && shown.length>15 && typeof IntersectionObserver!=="undefined";
+    const buttons=shown.map(({item,rank,qty,key,slot},i)=>{
       // Missing on the cover means absent from the book. A loose copy
       // can still be inspected and placed without granting a new card.
       const loose=index && !qty && snapshot.counts.get(item.id);
@@ -7018,14 +7076,20 @@ void main(){
       return `<button type="button" draggable="false" class="uv-slot ${qty?faceRank(item,rank)?"is-foil":"is-owned":""}" data-uv-id="${esc(item.id)}" data-rank="${rank}"
         ${!index?`data-stack-index="${i}" data-print-key="${esc(key)}"`:""} aria-label="${esc(label(item)+", "+status)}">${index?
           card(item,rank)+badge+(qty>1?`<span class="uv-stack">×${qty}</span>`:""):""}</button>`;
-    }).join("") || `<div class="uv-emptytray">${insignia}<b>${!index && !query?"Your stash is empty":"No matching cards"}</b>
+    });
+    // One observer target per row. Keep every button in tab order and let the
+    // browser skip layout on distant rows, including while sorting the stash.
+    const lines=[];
+    if(grouped)for(let i=0;i<buttons.length;i+=3){
+      lines.push('<div class="uv-stack-line">'+buttons.slice(i,i+3).join("")+'</div>');
+    }
+    grid.innerHTML=(grouped?lines:buttons).join("") || `<div class="uv-emptytray">${insignia}<b>${!index && !query?"Your stash is empty":"No matching cards"}</b>
       <p>${!index && !query?"New cards go here until you place them.":"Try a different search."}</p>
       ${index || query?'<button type="button" class="uv-button" data-v-resetstash>Clear filters</button>':""}</div>`;
-    grid.scrollTop=scroll;
     if(index){
       shown.forEach(({key},i)=>{if(key)wearSleeve(grid.children[i],key);});
       applyPrints(grid);
-    }else if(rows.length)scrollStacks(grid,rows);
+    }else if(rows.length)scrollStacks(grid,rows,grouped);
   }
   function resetStash(scope){
     page=0;filter=scope;find("owned").scrollTop=0;
@@ -7106,7 +7170,7 @@ void main(){
       const token=code.value.trim().toUpperCase(),sleeve=CARD_SLEEVES.find(s=>s.code===token);
       try {
         if(!redeemReward(token)){
-          note.textContent=token==="WELCOME" || sleeve ? "Code already redeemed." : token?"Invalid code.":"Enter a code.";
+          note.textContent=packRewards.has(token) || sleeve ? "Code already redeemed." : token?"Invalid code.":"Enter a code.";
           code.setAttribute("aria-invalid","true");
           code.focus();
           code.select();
@@ -7128,7 +7192,7 @@ void main(){
       }
       paintPackCount();
       refresh(true);
-      showToast("Code redeemed. Your packs are on the table.");
+      showToast(token==="TYBT" ? "3 Standard Packs added." : "Code redeemed. Your packs are on the table.");
       code.focus({preventScroll:true});
     };
     find("wardrobe").onclick=e=>{
@@ -8222,6 +8286,7 @@ void main(){
     surface=null;
     press?.dispose();
     press=undefined;
+    discardFilm();
     wrapperImages=null;
     packMesh=null;
     bitmaps.clear();
