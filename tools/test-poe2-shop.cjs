@@ -19,7 +19,7 @@ const start=app.indexOf("function activeGame()");
 vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),ctx);
 vm.runInContext(app.slice(app.indexOf("function ninjaUniqueType("),app.indexOf("function poe1UniqueTablesFor(")),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
- "loadCatalog();window.shop={nextPackId,highDrop,burstStrength,burstColours,cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,openOwned(d){dialog=d;try{unseal();}finally{dialog=null;}},get market(){return market}};"),ctx);
+ "loadCatalog();window.shop={serial,jesterPack,claimJesterPack,shopProducts,doubleResin,dropInfo,canPull,nextPackId,highDrop,burstStrength,burstColours,cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,openOwned(d){dialog=d;try{unseal();}finally{dialog=null;}},get market(){return market}};"),ctx);
 const t=ctx.window.shop;
 const stock=()=>t.inventory(ctx.collectionReceipts());
 const reload=()=>{ctx.state=JSON.parse(saved);};
@@ -27,7 +27,93 @@ const box=(finish,seed=32)=>({at:seed,uniqueBox:{item:"Temporalis",seed,finish,f
 const gold="Temporalis/gold",holo="Temporalis/holo";
 const quote=(key,n=1)=>t.quoteSale(new Map([[key,n]]),stock());
 const item=t.pool.get("Temporalis");
-assert.deepEqual(Array.from(t.packs,p=>p.divines),[1,2,3,5,67]);
+assert.deepEqual(Array.from(t.packs,p=>p.divines),[1,2,3,5,67,undefined]);
+// The 67 Pack has one durable free receipt, an exclusive promo and one normal Holofoil.
+{
+  const prior=ctx.state, priorRate=t.market.exaltedPerDivine;
+  const {jesterPack:gift,doubleResin:promo}=t;
+  ctx.state={activeGame:"poe2",poe2CardsEnabled:false,logs:[],poe2Cards:{packMisses:5}};
+  assert(!t.claimJesterPack());
+  ctx.state.poe2CardsEnabled=true;
+  assert(t.shopProducts(stock()).includes(gift));
+  assert(!t.paymentFor(gift,stock()));
+  assert(!t.buyPack(gift.id,{id:gift.id,cost:0,needed:0,quantity:1,funds:stock().funds}));
+  fail=true;
+  assert.throws(()=>t.claimJesterPack(),/full/);
+  assert.equal(stock().sealed,0);
+  fail=false;
+  assert(t.claimJesterPack());
+  assert(!t.claimJesterPack());
+  reload();
+  assert.equal(stock().sealed,1);
+  assert(!t.shopProducts(stock()).includes(gift));
+  assert.equal(t.packFor(stock().next),gift);
+  assert.equal(ctx.cardPackMisses(),5);
+  assert(Object.values(stock().funds).every(v=>v===0));
+  const receipt=stock().next;
+  fail=true;
+  assert.throws(()=>t.collectPack(receipt),/full/);
+  assert.equal(stock().next,receipt);
+  fail=false;
+  const chances=[],cards=t.collectPack(receipt,stock(),chances);
+  assert.equal(cards.length,2);
+  assert.equal(cards[0].item,promo.id);
+  assert.equal(cards[1].finish,"holo");
+  assert.equal(cards[1].purchase.type,gift.id);
+  assert.equal(chances[0],1);
+  assert(chances[1]>0 && chances[1]<1);
+  assert(!t.collectPack(receipt));
+  assert(!t.pool.has(promo.id));
+  assert(t.canPull(promo,0) && !t.canPull(promo,1) && !t.canPull(promo,2));
+  assert(!t.market.items.has(promo.id) && !t.market.gaps.has(promo) && !t.market.specials.has(promo.id));
+  for(const seed of [0,1,4999,5000,0xFFFFFFFE,0xFFFFFFFF]){
+    const [roll]=t.packCards(seed,gift);
+    assert.equal(roll.finish,"holo");
+    assert(!t.specialOnly.includes(roll.item));
+    assert.notEqual(roll.item,promo.id);
+  }
+  reload();
+  assert.equal(stock().counts.size,2);
+  assert.equal(stock().sealed,0);
+  assert(!t.claimJesterPack());
+  assert.equal(stock().counts.get(promo.id).copies,1);
+  assert.deepEqual({...t.serial(promo,0)},{mark:"1",total:"1"});
+  assert.notEqual(t.serial(t.pool.get(cards[1].item),1).total,"1");
+  assert.equal(stock().counts.get(cards[1].item).byFinish[1].length,1);
+  ctx.loadPoe2Script=()=>new Promise(()=>{});
+  for(const rate of [0,50,67,152,1700]){
+    t.market.exaltedPerDivine=rate;
+    assert.equal(t.offerFor(promo,0).amount,67);
+    assert.match(t.cardPriceLine(promo,0),/67 Ex/);
+    assert.equal(t.offerFor(promo,1).credit.exalted,0);
+    assert.equal(t.offerFor(promo,0).ticks,0);
+    assert.match(t.cardPriceLine(promo,0),/Collector value/);
+  }
+  delete ctx.loadPoe2Script;
+  const key=promo.id+"/standard",foilKey=cards[1].item+"/holo";
+  assert(!quote(key));
+  assert(!t.quoteSale(new Map([[key,1]]),stock(),"stash",cards[0]));
+  assert(!t.quoteSale(new Map([[foilKey,1],[key,1]]),stock()));
+  const stale=quote(foilKey);
+  stale.lines[0].key=key;
+  assert(!t.sellCards(stale));
+  ctx.state.poe2Cards.slots={0:key};
+  assert(!t.quoteSale(new Map([[key,1]]),stock(),"binder"));
+  assert(!t.quoteSale(new Map([[key,1]]),stock(),0));
+  assert.equal(stock().funds.exalted,0);
+  assert.equal(stock().counts.size,2);
+  assert(!t.claimJesterPack());
+  assert(t.sellCards(quote(foilKey)));
+  reload();
+  assert.equal(stock().counts.size,1);
+  assert.equal(stock().counts.get(promo.id).copies,1);
+  assert.equal(t.readBinder(stock().counts).slots.get(0),key);
+  assert(!t.claimJesterPack());
+  assert.equal(ctx.state.poe2Cards.packMisses,5);
+  ctx.state=prior;
+  t.market.exaltedPerDivine=priorRate;
+  console.log("PASS 67 Pack free claim, rollback, protected 1/1, 67 Ex collector value, regular Holofoil, sales and persistence.");
+}
 // The mixed inventory button opens a dedicated chooser without spending a
 // pack. Adding a new timed pack updates the same dialog.
 {
@@ -69,7 +155,7 @@ const currencyRows=()=>Array.from(t.currencies.values(),(item,i)=>({
   name:item.name,divine:item.art==="mirror"?575:item.art==="hinekoras-lock"?179:(i+1)/70
 }));
 // The front and the printed odds must stay in sync with sealed packs and cards.
-assert.deepEqual(Array.from(t.packs,p=>p.orb),[undefined,"exalted","divine","chaos","mirror"]);
+assert.deepEqual(Array.from(t.packs,p=>p.orb),[undefined,"exalted","divine","chaos","mirror",undefined]);
 const wrapperOdds=[["90%","≈10%","≈1/416,667"],["60%","≈40%","≈1/20,833"],["0%","≈99.99%","≈1/8,333"]];
 for(const [i,pack] of regular.entries()){
   const svg=decodeURIComponent(t.foilPlate(pack));

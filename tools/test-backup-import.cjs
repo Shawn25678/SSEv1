@@ -11,6 +11,7 @@ const context = vm.createContext({
   migrateTheme: t => t || {}, applyTheme() {}, render() {}, syncAppScale() { sizeSyncs++; },
   localStorage: { setItem(key, value) { if (failSave) throw Error('quota'); stored = value; } }
 });
+vm.runInContext(source.slice(source.indexOf('const CARD_PACK_ODDS'),source.indexOf('const CARD_SLEEVES')),context);
 vm.runInContext(fn, context);
 vm.runInContext(source.slice(source.indexOf('function restorePoe1WealthState('), source.indexOf('function uid(')), context);
 for (const invalid of [null, [], {}, { logs: {} }, { logs: [null] }, { logs: [{ drops: {} }] }, { logs: [{ drops: [null] }] }, { logs: [], hunted: {} }, { logs: [], customBosses: [null] }, { logs: [], theme: [] }]) {
@@ -44,7 +45,7 @@ for (const older of [{logs:[]},{logs:[],poe2Cards:{elapsed:42,welcomeClaimed:fal
 console.log('Backup import: invalid inputs preserve data; storage failure preserves session; valid import succeeds.');
 
 const progress={
-  elapsed:150000, welcomeClaimed:true, claimedSleeves:['clear','cinder'],
+  elapsed:3150000, packMisses:5, welcomeClaimed:true, claimedSleeves:['clear','cinder'],
   sleeves:{'Voices/gold':'cinder'}, sleeveFits:{'Voices/gold':'perfect'}, slots:{4:'Voices/gold'},
   exchanges:[{from:'chaos',to:'divine',debit:300,credit:10}],
   packs:[{at:100,uniqueBox:{seed:4,purchase:{type:'divine'}}},
@@ -57,6 +58,9 @@ const queued={...progress,packs:[legacy,...progress.packs]};
 assert.deepEqual(JSON.parse(JSON.stringify(snapshot)),{sseCardBackup:1,poe2Cards:queued});
 assert.equal(context.cardBackupSnapshot({logs:[]}),null);
 assert.throws(()=>context.cardBackupSnapshot({poe2Cards:{packs:[{uniqueBox:{seed:-1}}]}}));
+for (const packMisses of [-1, 6, 1.5, "4"]) {
+  assert.throws(()=>context.readCardBackup({sseCardBackup:1,poe2Cards:{packs:[],packMisses}}), /Invalid card progress/);
+}
 const file={json:JSON.stringify(snapshot),path:'cards.json'};
 context.localStorage.getItem=()=>stored;
 stored=null;

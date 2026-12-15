@@ -20,7 +20,7 @@ vm.runInContext(app.slice(app.indexOf("function recordBossKill("),app.indexOf("a
 const active=app.indexOf("function activeGame()");
 vm.runInContext(app.slice(active,app.indexOf("\n}",active)+2),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
-  "loadCatalog(); window.test={specialOnly, inventory, recentStash, readBinder, binderCollection, stashRows, fileStash, changeBinder, collectPack, tradeCopies, sleeveFor, sleeveFitFor, setSleeve, claimSleeve, CARD_SLEEVES, redeemWelcome};"),ctx);
+  "loadCatalog(); window.test={specialOnly, inventory, recentStash, readBinder, binderCollection, stashRows, fileStash, changeBinder, collectPack, tradeCopies, sleeveFor, sleeveFitFor, setSleeve, claimSleeve, CARD_SLEEVES, redeemReward};"),ctx);
 const test=ctx.window.test;
 const inventory=()=>test.inventory(ctx.collectionReceipts());
 const book=()=>test.readBinder(inventory().counts);
@@ -37,7 +37,7 @@ tick(0);
 tick(350000,true);
 assert.equal(randomCalls,0);
 reload();
-draws=[.099999,.10,.9,.0];
+draws=[1/6-Number.EPSILON,1/6,1/5,.0];
 tick(249999);
 assert.equal(randomCalls,0);
 tick(1);
@@ -163,8 +163,10 @@ assert.equal(book().slots.size,2);
 assert.equal(sleeveCard(holo,"fake"),false);
 assert.equal(test.claimSleeve("clear"),false);
 assert.equal(test.claimSleeve("fake"),false);
-for (const sleeve of test.CARD_SLEEVES.slice(1)) {
+for (const sleeve of test.CARD_SLEEVES.filter(s=>s.minutes)) {
+  // Each sleeve fixture starts just before its unlock with a fresh pack clock.
   ctx.state.poe2Cards.elapsed=sleeve.minutes*60000-1;
+  ctx.state.poe2Cards.packMisses=0;
   assert.equal(sleeveCard(holo,sleeve.id),false);
   assert.equal(test.claimSleeve(sleeve.id),false);
   const r=ctx.advanceCardTime(1);
@@ -312,38 +314,116 @@ assert.deepEqual(Object.fromEntries(test.fileStash("upgrade")),{14:holo});
 assert.equal(stacks("loose","standard")[0].qty,2);
 console.log("PASS stash auto-placement, best finish, filtering, manual duplicates and in-place upgrades.");
 
+// Code-only designs cannot be earned by time or a normal claim. They
+// preserve old fits, allow multiple cards, and redeem once per collection.
+{
+  ctx.state={activeGame:"poe1",logs:[],poe2CardsEnabled:true,poe2Cards:{elapsed:4000*60000,packMisses:4,
+    packs:[receipt("standard",77),receipt("holo",78)],sleeves:{[std]:"prism"}}};
+  assert(!test.redeemReward("RESIN"));
+  ctx.state.activeGame="poe2";
+  assert(!test.claimSleeve("resin"));
+  assert(!sleeveCard(std,"resin"));
+  assert(!test.redeemReward("resins"));
+  failed=true;
+  assert.throws(()=>test.redeemReward("Resin"),/full/);
+  assert.equal(ctx.state.poe2Cards.claimedSleeves,undefined);
+  failed=false;
+  assert(test.redeemReward("  ReSiN "));
+  assert.equal(ctx.cardPackMisses(),4);
+  assert.equal(test.sleeveFor(std).id,"prism");
+  assert.equal(inventory().sealed,0);
+  assert.equal(ctx.state.poe2Cards.welcomeClaimed,undefined);
+  assert(sleeveCard(std,"resin","perfect"));
+  assert(sleeveCard(holo,"resin","loader"));
+  reload();
+  assert.equal(test.sleeveFor(std).name,"Double Resin");
+  assert.equal(test.sleeveFitFor(holo),"loader");
+  assert(sleeveCard(std,"bare"));
+  assert.equal(test.sleeveFor(holo).id,"resin");
+  assert(!test.redeemReward("resin"));
+  assert(test.redeemReward("WELCOME"));
+  assert(sleeveCard(std,"resin","penny"));
+  assert.equal(inventory().sealed,12);
+  console.log("PASS Double Resin code restriction, legacy claims, rollback, reuse, persistence and independent Welcome packs.");
+}
 // Welcome receipts are free and have the same pack types as their shop equivalents.
 ctx.state={logs:[],activeGame:"poe1"};
-assert.equal(test.redeemWelcome("WELCOME"),false);
+assert.equal(test.redeemReward("WELCOME"),false);
 ctx.state.activeGame="poe2";
-for(const code of ["",null,"welcome1","xyz"])assert.equal(test.redeemWelcome(code),false);
+for(const code of ["",null,"welcome1","xyz"])assert.equal(test.redeemReward(code),false);
 assert.equal(ctx.state.poe2Cards,undefined);
 ctx.crypto.getRandomValues=a=>{for(let i=0;i<a.length;i++)a[i]=54321+i;return a;};
 failed=true;
-assert.throws(()=>test.redeemWelcome("WELCOME"),/full/);
+assert.throws(()=>test.redeemReward("WELCOME"),/full/);
 assert.equal(ctx.state.poe2Cards,undefined);
 failed=false;
-assert(test.redeemWelcome("  wELcome  "));
+assert(test.redeemReward("  wELcome  "));
 assert.equal(inventory().sealed,12);
 assert.deepEqual(Object.fromEntries([...inventory().queue].map(([id,q])=>[id,q.count])),{standard:10,celestial:1,eclipse:1});
 assert(Object.values(inventory().funds).every(v=>v===0));
 assert.equal(new Set(ctx.state.poe2Cards.packs.map(p=>p.uniqueBox.seed)).size,12);
-assert.equal(test.redeemWelcome("WELCOME"),false);
+assert.equal(test.redeemReward("WELCOME"),false);
 reload();
-assert.equal(test.redeemWelcome("WELCOME"),false);
+assert.equal(test.redeemReward("WELCOME"),false);
 const divineGift=test.collectPack(inventory().queue.get("eclipse").next);
 assert.equal(divineGift.length,11);
 assert(divineGift.at(-1).foil);
 for(let i=0;i<11;i++)assert.equal(test.collectPack(inventory().next).length,11);
 reload();
-assert.equal(test.redeemWelcome("WELCOME"),false);
+assert.equal(test.redeemReward("WELCOME"),false);
 assert.equal(inventory().sealed,0);
-const prior={elapsed:43123,packs:[{at:5,uniqueBox:{seed:9876}}],claimedSleeves:["clear"]};
+const prior={elapsed:1843123,packMisses:3,packs:[{at:5,uniqueBox:{seed:9876}}],claimedSleeves:["clear"]};
 ctx.state.poe2Cards=prior;
-assert(test.redeemWelcome("WELCOME"));
+assert(test.redeemReward("WELCOME"));
 assert.equal(ctx.state.poe2Cards.elapsed,prior.elapsed);
+assert.equal(ctx.cardPackMisses(),3,"Welcome packs don't reset timed odds");
 assert.equal(ctx.state.poe2Cards.claimedSleeves,prior.claimedSleeves);
 assert.equal(inventory().sealed,13);
 assert.equal(inventory().next.seed,9876);
 console.log("PASS welcome code, free pack types, save rollback, existing progress, reloading and repeat claims.");
-console.log("PASS PoE 2 runtime, exact 10% boundaries, partial intervals, missed ticks, pack queue, trades, loose and bound sleeves, removal, unlocks, slots, persistence, rollback and isolation.");
+console.log("PASS PoE 2 runtime, partial intervals, missed ticks, pack queue, trades, loose and bound sleeves, removal, unlocks, slots, persistence, rollback and isolation.");
+
+// A pre-upgrade clock keeps its partial interval and starts at the first odds.
+const interval=600000;
+ctx.state={activeGame:"poe2",poe2CardsEnabled:true,logs:[],poe2Cards:{elapsed:7*interval+123}};
+tick(0);
+assert.equal(ctx.cardPackMisses(),0);
+const chances=[1/6,1/5,1/4,1/3,1/2];
+draws=chances.slice();
+const callsBefore=randomCalls;
+tick(interval-124);
+assert.equal(randomCalls,callsBefore);
+for(const [i,chance] of chances.entries()){
+  tick(i ? interval : 1);
+  reload();
+  assert.equal(ctx.cardPackMisses(),i+1,`Roll at the exact ${chance} boundary misses`);
+  assert.equal(inventory().sealed,0);
+}
+ctx.state.poe2CardsEnabled=false;
+tick(3*interval);
+assert.equal(ctx.cardPackMisses(),5);
+ctx.state.poe2CardsEnabled=true;
+tick(0);
+tick(interval-1);
+assert.equal(inventory().sealed,0);
+tick(1);
+reload();
+assert.equal(randomCalls,callsBefore+5,"Sixth roll is guaranteed without another random draw");
+assert.equal(inventory().sealed,1);
+assert.equal(ctx.cardPackMisses(),0);
+
+// An early win at any step restarts at 1/6, including inside a delayed tick.
+for (const [i,chance] of chances.entries()) {
+  draws=[...Array(i).fill(.99),chance-Number.EPSILON,1/6];
+  const result=ctx.advanceCardTime(interval*(i+2));
+  assert.equal(result.won,1);
+  assert.equal(ctx.cardPackMisses(),1);
+  draws=[0];
+  ctx.advanceCardTime(interval);
+  assert.equal(ctx.cardPackMisses(),0);
+}
+draws=Array(10).fill(.99);
+const catchUp=ctx.advanceCardTime(12*interval);
+assert.equal(catchUp.won,2,"Two hours of misses still award two packs");
+assert.equal(ctx.cardPackMisses(),0);
+console.log("PASS rising pack odds, sixth-roll guarantee, disabled time, early resets, reload and delayed rolls.");

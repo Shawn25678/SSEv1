@@ -885,6 +885,18 @@
   mix-blend-mode:screen;
 }
 #unique-vault .uv-verso.uv-struck .uv-logo-ink{display:none}
+#unique-vault .uv-ok-hand {
+  display:block;position:absolute;inset:0;
+  background:linear-gradient(117deg,transparent 38%,#78f5ec20 47%,#ffe7a22e 49%,transparent 59%)
+    calc(100% - var(--px,46%)) var(--py,48%) / 250% 160%,
+    var(--jester-hand,none) center/99% auto no-repeat,linear-gradient(#071617,#010506 30% 70%,#071617);
+  box-shadow:inset 0 0 8cqw #000;
+}
+#unique-vault .uv-ok-hand::after {
+  content:"";position:absolute;inset:12% 5%;border-block:1px solid #edbe68;
+  background:linear-gradient(90deg,transparent,#8afff2,transparent) center top/90% 1px no-repeat;
+  mask:linear-gradient(90deg,transparent,#000 40% 60%,transparent);
+}
 #unique-vault .uv-verso .uv-cover{
   background-size:269.47% 108.13%;background-position:1.45% 18.18%;
   mask-image:linear-gradient(90deg,#000 3.5%,transparent 6% 94%,#000 96.5%),linear-gradient(180deg,#000 3.5%,transparent 7% 93%,#000 96.5%);
@@ -1637,6 +1649,27 @@
   display:flex;align-items:baseline;color:#ddd1be;white-space:nowrap;font:500 3.9cqw/1 Georgia,'Times New Roman',serif;
   letter-spacing:.19cqw;font-variant-numeric:lining-nums tabular-nums;
 }
+/* One translucent foil stamp for each card from the 67 Pack. The moving
+   reflection shares the card's tilt and stops at the artwork window. */
+#unique-vault .uv-series-67 {
+  z-index:3;inset:var(--header-height) var(--art-edge) calc(100% - var(--window));
+  pointer-events:none;overflow:hidden;mix-blend-mode:screen;
+  mask-image:radial-gradient(ellipse at 50% 52%,#0002 10%,#0004 35%,#000b 65%,#000);
+}
+#unique-vault .uv-series-67::before {
+  content:"";position:absolute;inset:-20%;transform:rotate(-17deg);
+  mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 86 62'%3E%3Cdefs%3E%3Cpath id='s' fill='white' fill-rule='evenodd' d='M15 0C6 2 1 8 1 15C1 24 14 24 15 15C16 9 10 7 6 10C7 7 10 4 15 2ZM8 11C12 11 12 20 8 20C4 20 4 11 8 11ZM18 1H32V3C26 12 26 16 26 21H21C22 15 25 10 29 5H21L17 8ZM38 7L39 10L42 11L39 12L38 15L37 12L34 11L37 10Z'/%3E%3C/defs%3E%3Cuse href='%23s' x='0' y='5'/%3E%3Cuse href='%23s' x='43' y='36'/%3E%3C/svg%3E") center/36cqw auto repeat;
+  background:linear-gradient(112deg,#ff935455 21%,#ffc477aa 29%,#95fff996 34%,#8e6bea50 37%,#ddb0f781 45%,#feeb8fc4 49%,#fffedd 50%,#97ffeebd 53%,#7a9ef777 60%,#ffa09388 66%,#ffd79963 72%);
+  background-size:230% 160%;
+  background-position:var(--series-x,var(--px)) var(--py);
+  opacity:.73;
+}
+#unique-vault .uv-series-67 + .uv-imprint .uv-number>span {
+  font-size:2.83cqw;font-weight:700;text-transform:uppercase;letter-spacing:.25cqw;text-shadow:none;
+  color:#a2f1db;background:linear-gradient(111deg,#86dccb,#fff5ba 46%,#bcffff 62%,#baa4ff);
+  background-clip:text;-webkit-text-fill-color:transparent;
+}
+#unique-vault .uv-binder .uv-slot:not(.is-owned,.is-foil,:hover,:focus-visible) .uv-series-67 {visibility:hidden}
 #unique-vault .uv-number b{font-weight:600;color:var(--glow)}
 #unique-vault .uv-number i{margin:0 .7cqw;font-style:normal;color:var(--trim);opacity:.77}
 #unique-vault .uv-number>span{font:600 2.77cqw/1 'Segoe UI',Arial,sans-serif;letter-spacing:.45cqw;color:var(--trim);margin-right:1.8cqw}
@@ -2033,6 +2066,44 @@
   --edge:#ce9cfb;--shine:white;--cut:#6859ad;
   --band:conic-gradient(from 60deg at var(--px,45%) var(--py,38%),#fece8c,#ec95e0,#ad9bff,#c7f5ff,#57dac0,#eff5a2,#ffb090,#f6bef5,#b3ebff,#fece8c);
 }
+/* Double Resin hangs from the upper corners, clear of the name and rules. */
+#unique-vault .uv-jacket[data-sleeve=resin] {
+  --edge:#ffad40;--shine:#fff0af;--cut:#9b3812;
+  --band:linear-gradient(128deg,#ffe4a0,#d16916 13%,#ffbd4f 29%,#742607 41%,#ffe491 59%,#d16a10 84%,#ffdb7c);
+}
+#unique-vault .uv-jacket[data-sleeve=resin]::before {padding:max(1px,.75cqw)}
+#unique-vault .uv-resin-pair {
+  display:block;position:absolute;inset:0;
+  background:radial-gradient(ellipse 18% 20% at 6% 21%,#ff951c47,transparent),
+    radial-gradient(ellipse 18% 20% at 94% 21%,#ff951c47,transparent),
+    linear-gradient(90deg,#e2781545,transparent 5% 95%,#e2781545);
+  box-shadow:inset 0 0 3cqw #ed711733;
+}
+/* This foil belongs to the plastic, on both faces. Keep the title and
+   the reading area quiet and track the existing sleeve reflection. */
+#unique-vault .uv-resin-pair::before {
+  content:"";position:absolute;inset:1px;pointer-events:none;
+  background:
+    linear-gradient(var(--film-angle,118deg),#f3913c55 22%,#ffb076bf 30%,#ffdc8a 34%,#6ee8ed99 39%,
+      #a89effb3 43%,#f999a9d6 46%,#ffe5a6 49%,#fffff4 50%,#80f8f2 53%,#9192ffa1 59%,
+      #f591bd8f 63%,#ffa54fda 69%,#ffbb6e66 78%)
+    var(--film-x,46%) var(--film-y,44%)/220% 150% no-repeat;
+  mask:var(--resin-sheet,none) center/43cqw 43cqw repeat,
+    linear-gradient(#0009,#0003 8%,#0003 14%,#000 23%,#0009 41%,#000d 60%,#0003 69% 91%,#0008);
+  mask-composite:intersect;mix-blend-mode:screen;
+  opacity:calc(.41 + var(--film-strength,0) * .48);
+  transition:opacity .35s ease-out;
+}
+#unique-vault [data-glint] .uv-resin-pair::before {transition-duration:.045s}
+#unique-vault .uv-jacket .uv-resin-pair img {
+  position:absolute;display:block;top:14.8%;width:19%;height:auto;
+  filter:drop-shadow(0 .6cqw .5cqw #0a0101) drop-shadow(0 0 .75cqw #ffac4c99);
+}
+#unique-vault .uv-resin-left {left:1.5%;transform:rotate(-9deg)}
+#unique-vault .uv-resin-right {right:1.5%;transform:scaleX(-1) rotate(-9deg)}
+#unique-vault [data-fit=loader] .uv-resin-pair img {top:18.5%;width:16%}
+#unique-vault [data-fit=loader] .uv-resin-left {left:4%}
+#unique-vault [data-fit=loader] .uv-resin-right {right:4%}
 /* The trimmed edge extends beyond the rounded card, even on the inner sleeve. */
 #unique-vault .uv-jacket[data-fit=perfect] {inset:-1.03% -1.03% -.62%;--seal:max(1px,.31cqw)}
 #unique-vault .uv-jacket::before,#unique-vault .uv-jacket::after {
@@ -2476,6 +2547,17 @@
   --metal-light:#ffe3aa;--aura:#65ceb1;--wash:#194e41;--etch:var(--plate-currency);
   --dye:linear-gradient(90deg,#279881,#85d7ae 29%,#ecc269 52%,#5ab687 74%,#267462);--marks:var(--marks-currency);
 }
+#unique-vault [data-pack=jester] {
+  --metal-light:#ffdb87;--aura:#7afce3;--wash:#083936;--etch:var(--plate-jester,none);
+}
+#unique-vault [data-pack=jester] .uv-foil-front .uv-wrap-image {
+  background:var(--etch) left center/200% 118% no-repeat,
+    var(--jester-strip,none) var(--jester-pose,0%) top/300% 90% no-repeat,#051a19;
+}
+#unique-vault [data-pack=jester] .uv-foil-back .uv-wrap-image {
+  background:var(--jester-hand,none) center top/60% auto no-repeat,#041311;
+}
+#unique-vault [data-pack=jester] .uv-crimp {filter:hue-rotate(106deg) saturate(.62) brightness(1.18)}
 #unique-vault [data-pack=booster] {--metal-light:#ffe2b1;--aura:#d99455;--wash:#731322}
 /* The 3D display and the small carton on the mat share one printed stock. */
 #unique-vault :is([data-carton],.uv-carton) {
@@ -2554,6 +2636,13 @@
 #unique-vault .uv-shop footer small {color:#b8aa9a;font-size:12px;text-align:right}
 #unique-vault .uv-shop-packs {display:flex;flex-direction:column;min-height:calc(100% - 39px);box-sizing:border-box;padding:1.5% 1.7% .6%}
 #unique-vault .uv-offers {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;flex:1}
+@container (min-width:760px) {
+  #unique-vault .uv-offers:has(>[data-pack=jester]) {grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
+  #unique-vault .uv-offers:has(>[data-pack=jester]) h4 {font-size:clamp(13px,1.56cqw,21px)}
+  #unique-vault .uv-offers:has(>[data-pack=jester]) article>strong {font-size:clamp(10px,1.02cqw,13px)}
+  #unique-vault .uv-offers:has(>[data-pack=jester]) article>.uv-button {padding-inline:3px;font-size:clamp(11px,1.27cqw,16px)}
+}
+#unique-vault .uv-offers [data-pack=jester] .uv-unit-price {color:#98eee1;text-align:center;min-height:26px}
 #unique-vault .uv-offers article {
   display:flex;align-items:center;justify-content:center;position:relative;isolation:isolate;
   flex-direction:column;padding:clamp(10px,3cqh,22px) 5% 12px;min-width:0;overflow:hidden;
@@ -3092,6 +3181,11 @@
   }
   #unique-vault [data-pack=mirror] .uv-pack-pick[data-pick="0"] {grid-row:auto}
 }
+#unique-vault [data-pack=jester] .uv-pack-spread {
+  grid-template-columns:repeat(2,minmax(0,1fr));gap:5%;
+  width:min(91%,max(300px,calc((100cqh - 260px)*1.33)),660px);
+}
+#unique-vault [data-pack=jester] .uv-pack-pick[data-pick="0"] {grid-area:auto;width:100%}
 /* The bonus has a separate place beside the two rows of item cards. */
 #unique-vault .uv-pack-pick[data-pick="0"] {
   grid-row:span 2;align-self:center;min-width:0;

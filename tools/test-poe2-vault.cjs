@@ -70,9 +70,16 @@ assert(!suite.instantTurns());
 const dir="desktop/obj/card-media/";
 if(fs.existsSync(dir+"resources.props")){
   const bundle=JSON.parse(fs.readFileSync(dir+"index.json","utf8"));
-  assert.equal(Object.keys(bundle).length,suite.catalogue.length);
+  const promo=suite.catalogue.find(item=>item.id==="The_Double_Resin");
+  const imported=suite.catalogue.filter(item=>item!==promo);
+  assert.equal(Object.keys(bundle).length,imported.length);
+  vm.runInContext(fs.readFileSync("rank-coins/resin.js","utf8"),ctx);
+  assert.equal(ctx.window.SSEResin,"data:image/webp;base64,"+fs.readFileSync(dir+bundle.Revered_Resin+".webp","base64"));
+  assert.equal(decodeURIComponent(artFor(promo).src).match(/<image /g).length,2);
+  vm.runInContext(fs.readFileSync("rank-coins/sixty-seven.js","utf8"),ctx);
+  for(const name of ["front","level","left","back"])assert(ctx.window.SSEJesterArt[name].startsWith("data:image/webp;base64,"));
   suite.setIndex(bundle);
-  for(const item of suite.catalogue){
+  for(const item of imported){
     const file=bundle[item.id]+".webp";
     assert.equal(artFor(item).src,"card-art/"+file,item.id);
     assert.equal(require("node:crypto").createHash("sha256").update(fs.readFileSync(dir+file)).digest("hex").slice(0,24),bundle[item.id]);

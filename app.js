@@ -2205,7 +2205,12 @@ function recordBossKill(log) {
 // Track elapsed runtime, never a wall-clock timestamp from a previous session.
 // The desktop WebView starts with SSE and stays loaded when parked in the tray.
 const CARD_INTERVAL = 10 * 60 * 1000;
-const CARD_PACK_CHANCE = .10;
+// Each of the six ten-minute slots is equally likely to be the first win.
+const CARD_PACK_ODDS = [1/6, 1/5, 1/4, 1/3, 1/2, 1];
+function cardPackMisses() {
+  const n = state.poe2Cards?.packMisses;
+  return Number.isInteger(n) && n >= 0 && n < CARD_PACK_ODDS.length ? n : 0;
+}
 const CARD_SLEEVES = [
   { id:"clear", name:"Clear", minutes:0 },
   { id:"verdigris", name:"Verdigris", minutes:30 },
@@ -2213,7 +2218,8 @@ const CARD_SLEEVES = [
   { id:"cinder", name:"Cinder", minutes:360 },
   { id:"glacier", name:"Glacier", minutes:720 },
   { id:"sun", name:"Sunforged", minutes:1440 },
-  { id:"prism", name:"Prismatic", minutes:3000 }
+  { id:"prism", name:"Prismatic", minutes:3000 },
+  { id:"resin", name:"Double Resin", code:"RESIN" }
 ];
 function cardTurnsSetting() {
   return '<label class="settings-check card-turns-option"><input type="checkbox" data-card-turns ' +
@@ -2254,14 +2260,19 @@ function advanceCardTime(delta) {
   const first = Math.floor(before / CARD_INTERVAL), last = Math.floor(elapsed / CARD_INTERVAL);
   const packs = timedCardPacks();
   const wins = [];
+  let packMisses = cardPackMisses();
   for (let i = first + 1; i <= last; i++) {
-    if (Math.random() < CARD_PACK_CHANCE) {
+    const chance = CARD_PACK_ODDS[packMisses];
+    if (chance === 1 || Math.random() < chance) {
       wins.unshift({at:Date.now() - (elapsed - i * CARD_INTERVAL), uniqueBox:{seed:crypto.getRandomValues(new Uint32Array(1))[0]}});
+      packMisses = 0;
+    } else {
+      packMisses++;
     }
   }
-  const unlocks = CARD_SLEEVES.filter(s => s.minutes * 60000 > before && s.minutes * 60000 <= elapsed);
+  const unlocks = CARD_SLEEVES.filter(s => !s.code && s.minutes * 60000 > before && s.minutes * 60000 <= elapsed);
   // Save the earned packs and time in the same record. A pack is never a kill.
-  state.poe2Cards = {...state.poe2Cards, elapsed, packs:wins.length ? wins.concat(packs) : packs};
+  state.poe2Cards = {...state.poe2Cards, elapsed, packMisses, packs:wins.length ? wins.concat(packs) : packs};
   return {rolls:last-first, won:wins.length, unlocks};
 }
 
@@ -13597,6 +13608,8 @@ function applyImportedState(next) {
 
 function validateCardProgress(collection) {
   if (collection && ((!Number.isSafeInteger(collection.elapsed ?? 0) || collection.elapsed < 0) ||
+      (collection.packMisses != null && (!Number.isInteger(collection.packMisses) ||
+        collection.packMisses < 0 || collection.packMisses >= CARD_PACK_ODDS.length)) ||
       (collection.welcomeClaimed != null && typeof collection.welcomeClaimed !== "boolean") ||
       (collection.packs != null && (!Array.isArray(collection.packs) || collection.packs.some(row =>
         !Number.isInteger(row?.uniqueBox?.seed) || row.uniqueBox.seed < 0 || row.uniqueBox.seed >= 4294967296))))) {
