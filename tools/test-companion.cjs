@@ -85,3 +85,52 @@ expected.logs[0].uniqueBox.item='Thunderstep';
 assert.deepEqual(JSON.parse(saved),expected);
 assert.equal(beta.loadState().poe2CardsBetaEnabled,true);
 console.log('Cards-only save, legacy pack ownership and normal profile isolation passed.');
+
+// App maintenance is shared with Cards-only. A reset must be confirmed
+// by the desktop host. A manual download never accepts a URL from the page.
+const sent=[];
+const elements={
+  'settings-reset-data-btn':{},'settings-check-btn':{},'settings-update-btn':{},
+  'update-status':{},toast:{},returnButton:{}
+};
+Object.assign(beta, {
+  window:{chrome:{webview:{postMessage:message=>sent.push({...message})}}},
+  document:{getElementById:id=>elements[id],querySelectorAll:()=>[elements['settings-reset-data-btn'],elements.returnButton]},
+  APP_VERSION:'1.0.0', updateCache:{at:1,newer:false}, updateCheckPending:null, updateInstalling:false,
+  cardsEnabled:()=>false,
+  checkAppUpdate:force=>sent.push({check:force}), startAppUpdate:()=>sent.push({install:true})
+});
+for (const name of ['validateCardProgress','readCardBackup','cardBackupSnapshot','requestLocalReset','handleAppAction','paintUpdatePanel','updateVersionLabel']) vm.runInContext(fn(name),beta);
+const click=id=>beta.handleAppAction({id,dataset:{}});
+beta.paintUpdatePanel();
+assert.equal(elements['settings-update-btn'].hidden,true);
+assert.match(elements['update-status'].textContent,/Up to date/);
+assert.equal(click('settings-import-btn'),false);
+click('settings-update-btn');
+click('settings-check-btn');
+beta.updateCache={at:2,newer:true,latest:'1.0.1'};
+beta.updateCheckPending={};
+beta.paintUpdatePanel();
+assert.equal(elements['settings-check-btn'].disabled,true);
+click('settings-update-btn');
+beta.updateCheckPending=null;
+beta.paintUpdatePanel();
+assert.equal(elements['settings-update-btn'].hidden,false);
+assert.match(elements['update-status'].textContent,/1\.0\.1/);
+click('settings-update-btn');
+beta.updateInstalling=true;
+beta.paintUpdatePanel();
+assert.equal(elements.returnButton.disabled,true);
+assert.equal(elements['settings-reset-data-btn'].disabled,true);
+click('settings-reset-data-btn');
+beta.updateInstalling=false;
+beta.paintUpdatePanel();
+assert.equal(elements['settings-reset-data-btn'].disabled,false);
+beta.handleAppAction({dataset:{toast:'update-download',url:'ignored'}});
+click('settings-reset-data-btn');
+const reset=sent.pop();
+assert.equal(reset.type,'reset-local-data');
+assert.deepEqual(JSON.parse(reset.cardBackup),{sseCardBackup:1,poe2Cards:{elapsed:550,packs:[{at:8,uniqueBox:{seed:11,item:'Thunderstep'}}]}});
+assert.deepEqual(sent,[{check:true},{install:true},{type:'update-download'}]);
+assert.deepEqual(JSON.parse(saved),expected);
+console.log('Cards-only update, retry and desktop reset controls passed.');

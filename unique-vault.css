@@ -667,7 +667,10 @@
 #unique-vault .uv-pack-below .uv-verso {box-shadow:0 2px 3px #0e0804b3}
 #unique-vault .uv-pull .uv-card {box-shadow:0 12px 31px #000a;}
 #unique-vault .uv-pack-magic {position:absolute;inset:-34% auto auto -110%;width:320%;height:168%;pointer-events:none;}
-#unique-vault .uv-currency-magic {mask-image:radial-gradient(ellipse 40% 39% at center,#000 76%,transparent)}
+#unique-vault .uv-pack-magic.uv-starburst {
+  inset:49.6% auto auto 50%;translate:-50% -50%;width:207%;height:auto;aspect-ratio:9/8;
+  mask-image:linear-gradient(transparent,#000 5% 95%,transparent);
+}
 #unique-vault .uv-pack-body:has(.uv-pack-spread) {grid-template-rows:81px minmax(0,1fr) 75px;}
 #unique-vault .uv-pack-tally {text-align:center;}
 #unique-vault .uv-pack-tally h3 {font:normal 28px/1.2 Georgia,serif;color:#ffe0aa;margin:0;}
@@ -3100,7 +3103,11 @@
   --glow:#d8edff;--trim:#9cc0eb;--tint:#303b60;
   --body-ink:#1f2d51;--pinline:#bbd9ff;
   --metal:linear-gradient(126deg,#435580,#d7fffc 8%,#f8fcff 16%,#7f83bf 26%,#cff7ff 38%,#716da2 49%,#fff1c6 57%,#92d5fc 68%,#544b81 77%,#f3eaff 88%,#7085aa);
-  --flat-look:linear-gradient(123deg,#090c1b,#293d65 24%,#17243e 33%,#0c1429 51%,#40386d 66%,#0b101e 82%);
+  --flat-look:
+    linear-gradient(130deg,#05092955,#14133179),
+    radial-gradient(ellipse at 50% 50%,#081122ba,transparent 63%),
+    linear-gradient(119deg,transparent 15%,#fff9 16%,transparent 17%,#fff9 20%,transparent 32%,transparent 60%,#ecfaff88 71%,transparent 72%,#fff8 73%,transparent 74%),
+    linear-gradient(167deg,#121a31,#465771 29%,#c8d6e4 47%,#141d34 48%,#202b42 60%,color-mix(in srgb,var(--ink) 23%,#5b697c) 82%,#172441);
   --flash-tint:#c0e1ff;--film:linear-gradient(115deg,#85cfff,#fff,#958cf4,#b9faef,#effaff);
 }
 #unique-vault .uv-card[data-look="mirror"][data-print][data-faction] .uv-crown::before {
@@ -3114,11 +3121,19 @@
     radial-gradient(ellipse at 50% 0%,#22305a,#0b0b1b 80%);
 }
 #unique-vault .uv-card[data-look="mirror"][data-currency] .uv-subject::before {display:none}
+#unique-vault .uv-water {
+  position:absolute;left:50%;translate:-50% -50%;aspect-ratio:1.15;overflow:hidden;
+  border-radius:50%;mix-blend-mode:screen;z-index:2;pointer-events:none;
+}
+#unique-vault .uv-water i {
+  position:absolute;translate:-50% -50%;width:100%;height:100%;border-radius:50%;
+  opacity:0;border:2px solid #e5faff;box-shadow:0 0 6px #79caff,inset 0 0 5px #69caff;
+}
 #unique-vault .uv-card[data-print][data-look="mirror"]:not(.uv-printed) .uv-subject {
   filter:drop-shadow(0 0 .7cqw #82edff) drop-shadow(-.6cqw 0 2cqw #427fff) drop-shadow(.8cqw 0 4cqw #8659ec);
 }
 #unique-vault .uv-card[data-print="gold"][data-look="mirror"]:not(.uv-printed) .uv-engrave {
-  background:var(--flat-look);
+  background:var(--flat-look) var(--px) var(--py)/125% 124%;
 }
 #unique-vault .uv-card[data-print="gold"][data-look="mirror"]:not(.uv-printed) .uv-engrave canvas {opacity:.29}
 /* Leave the name concealed on the checklist, with just the series

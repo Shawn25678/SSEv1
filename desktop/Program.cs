@@ -24,21 +24,37 @@ static class Program
         SingleInstance = new Mutex(true, @"Local\StillSaneExile.SingleInstance", out var created);
         if (!created) { SingleInstance.Dispose(); return; }
         bool resetRequested, modeChanged;
+        CardResetBackup? savedCards;
         try
         {
             ApplicationConfiguration.Initialize();
-            if (args is [ResetLocalDataOption])
+            (string Json, string Path)? restore = null;
+            if (args is [ResetLocalDataOption] or [ResetLocalDataOption, _, _])
             {
-                try { AppDataProfile.ClearLocalData(); }
+                var verified = args.Length == 1;
+                try
+                {
+                    if (!verified)
+                    {
+                        var backup = new CardResetBackup(args[1], args[2]);
+                        var folder = TrackerWindow.CardBackupFolder();
+                        restore = (backup.Read(folder), Path.Combine(folder, backup.Name));
+                        verified = true;
+                    }
+                    AppDataProfile.ClearLocalData();
+                }
                 catch (Exception)
                 {
-                    MessageBox.Show("SSE could not clear all local data. Close any Path of Exile sign-in window, then try the reset again.",
+                    MessageBox.Show(verified
+                        ? "SSE could not clear all local data. Close any Path of Exile sign-in window, then try the reset again."
+                        : "The card backup is missing or changed. No data was cleared.",
                         "Still Sane, Exile?", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             }
-            using var window = new TrackerWindow();
+            using var window = new TrackerWindow { CardsToRestore = restore };
             Application.Run(window);
             resetRequested = window.ResetLocalDataRequested;
+            savedCards = window.ResetBackup;
             modeChanged = window.ModeChanged;
         }
         finally
@@ -49,7 +65,17 @@ static class Program
         if (!resetRequested && !modeChanged) return;
         try
         {
-            using var restarted = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, resetRequested ? ResetLocalDataOption : string.Empty));
+            var start = new ProcessStartInfo(Environment.ProcessPath!);
+            if (resetRequested)
+            {
+                start.ArgumentList.Add(ResetLocalDataOption);
+                if (savedCards != null)
+                {
+                    start.ArgumentList.Add(savedCards.Name);
+                    start.ArgumentList.Add(savedCards.Digest);
+                }
+            }
+            using var restarted = Process.Start(start);
         }
         catch (Exception)
         {
@@ -62,6 +88,8 @@ static class Program
 sealed class TrackerWindow : Form
 {
     internal bool ResetLocalDataRequested { get; private set; }
+    internal CardResetBackup? ResetBackup { get; private set; }
+    internal (string Json, string Path)? CardsToRestore { get; set; }
     internal bool ModeChanged { get; private set; }
     static readonly HttpClient Http = CreateHttp();
     static readonly SemaphoreSlim Gate = new(3, 3);
@@ -3887,11 +3915,26 @@ sealed class TrackerWindow : Form
                 web.CloseDefaultDownloadDialog();
         };
         await _web.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(CompanionStartupScript());
+        string? restoreId = null;
+        if (CardsToRestore is { } cards)
+        {
+            // Expose the verified snapshot only to the first local app page.
+            var uri = JsonSerializer.Serialize(new Uri(_indexPage).AbsoluteUri);
+            var data = JsonSerializer.Serialize(new { json = cards.Json, path = cards.Path });
+            restoreId = await _web.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
+                $"if (window === window.top && location.href === new URL({uri}).href) window.sseCardRestore = {data};");
+            CardsToRestore = null;
+        }
         if (BetaAccess)
             _web.CoreWebView2.NavigationStarting += (_, ev) => ev.Cancel = !IsCompanionPage(ev.Uri);
         _web.CoreWebView2.WebMessageReceived += OnWebMessage;
         _web.CoreWebView2.NavigationCompleted += (_, ev) =>
         {
+            if (restoreId != null && ev.IsSuccess)
+            {
+                _web.CoreWebView2.RemoveScriptToExecuteOnDocumentCreated(restoreId);
+                restoreId = null;
+            }
             if (!BetaAccess && ev.IsSuccess && _focusedGame.Length > 0)
                 PushJson(new { type = "active-game", game = _focusedGame });
             if (ev.IsSuccess) ApplyTesterAppearance();
@@ -3923,6 +3966,7 @@ sealed class TrackerWindow : Form
         return type switch
         {
             "window-drag" or "window-hide" or "ui-painted" or "beta-return" or "app-scale" => true,
+            "update-check" or "update-install" or "update-download" or "reset-local-data" => true,
             "poe2-card-alert" or "poe2-pack-art" or "poe2-unique-art" or "poe2-items" or "rate-status" => true,
             "icon" => Value("game") == "poe2",
             "trade" => Value("game") == "poe2" && Value("rarity") == "Unique"
@@ -3962,17 +4006,7 @@ sealed class TrackerWindow : Form
             }
             if (type == "reset-local-data")
             {
-                if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var source)
-                    || !source.IsFile || !SamePath(source.LocalPath, _indexPage)) return;
-                if (MessageBox.Show(this,
-                    "Clear SSE settings, history, filters, and saved sign-in for both games?\n\n"
-                    + "Your tester activation and exported files will be kept. SSE will restart.",
-                    "Clear all local data?", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
-                    MessageBoxDefaultButton.Button2) == DialogResult.Yes)
-                {
-                    ResetLocalDataRequested = true;
-                    BeginInvoke(Close);
-                }
+                ConfirmLocalReset(root);
                 return;
             }
             if (type == "close-with-game")
@@ -4099,6 +4133,12 @@ sealed class TrackerWindow : Form
                 });
                 return;
             }
+            // Use only the fixed SSE installer link, even for a manual retry.
+            if (type == "update-download")
+            {
+                if (IsCompanionPage(e.Source)) BeginInvoke(() => OpenTradeUrl(AppUpdate.InstallerUrl));
+                return;
+            }
             if (type == "update-check")
             {
                 try
@@ -4113,6 +4153,7 @@ sealed class TrackerWindow : Form
             }
             if (type == "update-install")
             {
+                if (!IsCompanionPage(e.Source)) return;
                 try
                 {
                     var json = await AppUpdate.InstallJsonAsync();
@@ -4798,6 +4839,61 @@ sealed class TrackerWindow : Form
         }
         }
         return null;
+    }
+
+    // Ask on the native side in both modes. A failed backup is never consent
+    // to discard the collection, and Cancel is the default action.
+    void ConfirmLocalReset(JsonElement root)
+    {
+        if (ResetLocalDataRequested || ModeChanged) return;
+        const string scope = "SSE will clear settings, history, filters and saved sign-in for both games and restart. "
+            + "Tester access and exported files will stay on this PC.";
+        var cards = root.TryGetProperty("cardBackup", out var value) ? value.GetString() : null;
+        if (!string.IsNullOrEmpty(cards))
+        {
+            try
+            {
+                var folder = CardBackupFolder();
+                var keep = new TaskDialogCommandLinkButton("Save cards and reset",
+                    "Keep your collection, packs, wallet and rewards. SSE will save a backup in " + folder + " and restore your cards after restarting.");
+                var discard = new TaskDialogCommandLinkButton("Clear everything without a backup",
+                    "Permanently delete your card collection, packs, wallet and rewards too.");
+                var cancel = TaskDialogButton.Cancel;
+                var choice = TaskDialog.ShowDialog(this, new TaskDialogPage
+                {
+                    Caption = "Clear all local data?",
+                    Heading = "Save your card collection before resetting SSE?",
+                    Text = scope,
+                    Icon = TaskDialogIcon.Warning,
+                    Buttons = { keep, discard, cancel },
+                    DefaultButton = cancel,
+                    AllowCancel = true
+                });
+                if (choice == keep) ResetBackup = CardResetBackup.Save(folder, cards);
+                else if (choice != discard) return;
+            }
+            catch (Exception)
+            {
+                MessageBox.Show(this, "SSE could not save and verify your card backup. No data was cleared. Check your backup folder and try again.",
+                    "Reset cancelled", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+        }
+        else if (MessageBox.Show(this, scope, "Clear all local data?", MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+
+        ResetLocalDataRequested = true;
+        BeginInvoke(Close);
+    }
+
+    internal static string CardBackupFolder()
+    {
+        // A custom backup folder under the browser profile would be erased.
+        var folder = Path.GetFullPath(LastBackupFolder());
+        var data = Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppDataDir())) + Path.DirectorySeparatorChar;
+        if (folder.StartsWith(data, StringComparison.OrdinalIgnoreCase)) folder = DownloadsFolder();
+        if (folder.StartsWith(data, StringComparison.OrdinalIgnoreCase)) throw new IOException();
+        return folder;
     }
 
     static string LastBackupFolder() => CustomBackupFolder() ?? DownloadsFolder();

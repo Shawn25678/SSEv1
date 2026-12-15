@@ -549,6 +549,10 @@
     }
     return true;
   }
+  function exaltedTicks(base,bonus){
+    const cents=Math.round((base+Number.EPSILON*base)*100);
+    return (base<.01 ? Math.round(base*SCALE) : cents*(SCALE/100))*bonus;
+  }
   function offerFor(item,rank) {
     const credit=wallet();
     if(item.bonus){
@@ -566,10 +570,9 @@
     // Value large offers in Divines first to avoid rounding a whole Divine
     // down to Exalts when the rate has more than two decimal places.
     const bonus=finishBonus[rank],base=priced ? value : fallbackOffers[data.tier] ?? 2;
-    const cents=Math.round((base+Number.EPSILON*base)*100);
     const perDiv=Math.round(rate*SCALE);
     const ticks=priced && safeAmount(perDiv) && data.divine*bonus>=1 ?
-      Math.round(data.divine*bonus*perDiv) : (base<.01 ? Math.round(base*SCALE) : cents*(SCALE/100))*bonus;
+      Math.round(data.divine*bonus*perDiv) : exaltedTicks(base,bonus);
     if(!safeAmount(ticks))return {amount:0,unit:"exalted",source:"Price out of range",priced:false,
       unavailable:"Price out of range"};
     const source=trade ? trade.source : data.divine ? marketLabel(data.divine,rate)+" market"+(priced?"":" · estimated offer") :
@@ -1169,7 +1172,36 @@
 
   // Use the same half-turn for the wrapper mesh, its CSS fallback, and
   // both faces of a print. Pointer capture keeps the grip at the thin edge.
-  function bindTurn(host,{back,flip,allow=()=>true,rotate,tap=false}){
+  function tapMirror(panel,host,e){
+    const face=host.querySelector('.uv-card[data-faction="mirror"]');
+    if(!face || opening || cardHidden())return false;
+    if(face.classList.contains("uv-printed"))return press?.ripple(panel,host,e);
+    // Without WebGL, clip two expanding highlights to the static glass.
+    const img=face.querySelector(".uv-model img");
+    if(!img?.naturalWidth)return false;
+    const rect=img.getBoundingClientRect(),size=Math.min(rect.width,rect.height);
+    const x=(e.clientX-rect.left-rect.width/2)/size;
+    const y=(e.clientY-rect.top-rect.height/2)/size+.04;
+    if(!(Math.hypot(x,1.15*y)<.3))return false;
+    const parent=img.parentElement;
+    parent.querySelector(".uv-water")?.remove();
+    const lens=document.createElement("span");
+    lens.className="uv-water";
+    lens.style.width=Math.min(img.offsetWidth,img.offsetHeight)*.6+"px";
+    lens.style.top=(parent.offsetHeight/2-.04*Math.min(img.offsetWidth,img.offsetHeight))+"px";
+    for(const delay of [0,125]){
+      const ring=document.createElement("i");
+      ring.style.left=(.5+x/.6)*100+"%";
+      ring.style.top=(.5+1.15*y/.6)*100+"%";
+      lens.appendChild(ring);
+      const wave=ring.animate([{transform:"scale(.04)",opacity:1},{transform:"scale(1.85)",opacity:0}],
+        {duration:940,delay,fill:"forwards"});
+      if(delay)wave.onfinish=()=>lens.remove();
+    }
+    parent.appendChild(lens);
+    return true;
+  }
+  function bindTurn(host,{back,flip,allow=()=>true,rotate,tap=false,glassPanel}){
     let grip=null,frame=0,swallow=false;
     const pose=angle=>{
       host.style.setProperty("--hand-turn",angle*180+"deg");
@@ -1243,6 +1275,10 @@
     host.addEventListener("click",e=>{
       if(swallow && e.detail){
         e.stopImmediatePropagation();e.preventDefault();swallow=false;
+      }else if(glassPanel && e.detail && !back() && !reduced() && tapMirror(glassPanel,host,e)){
+        // Only the glass intercepts a tap. Dragging, the frame, the back
+        // and keyboard activation keep their normal turn/advance behaviour.
+        e.stopImmediatePropagation();e.preventDefault();
       }else if(tap){
         e.stopImmediatePropagation();toggle();
       }
@@ -1497,73 +1533,34 @@
     return !locked;
   }
 
-  // Unique rules in filter order. Only the socketed Ring rule can precede
-  // these two base lists. All remaining unique rules play the same alert.
-  const topUniqueBases=new Set([
-    "Aberrant Sledge","Abyss Tablet","Adorned Coat","Array Buckler","Assassin Garb","Blacksteel Tower Shield",
-    "Chain Tiara","Commander Sword","Conqueror Plate","Desolate Crossbow","Emerald","Engraved Bracers",
-    "Explorer Armour","Fanatic Bow","Fierce Greathelm","Furtive Wraps","Gargantuan Mana Flask","Garment",
-    "Giant Maul","Glacial Fortress","Golden Charm","Grand Manchettes","Heartwood Shortbow","Heroic Armour",
-    "Incense Relic","Intricate Crest Shield","Lamellar Mail","Lattice Sandals","Lavish Crown","Mail Belt",
-    "Maji Platemail","Morning Star","Ornate Gauntlets","Ornate Ringmail","Perching Staff","Plumed Cap",
-    "Primed Quiver","Pronged Spear","Ring","Riveted Mitts","Ruby","Runic Fork","Sanctuary Sword","Sapphire",
-    "Shrine Sceptre","Silver Charm","Siphoning Wand","Stoic Sceptre","Stone Charm","Tethering Bands",
-    "Thawing Charm","Time-Lost Diamond","Totemic Greatclub","Tribal Bow","Twilight Longsword","Two-Stone Ring",
-    "Ultimate Mana Flask","Unset Ring","Vase Relic","Veridical Chain","Viper Cap"
-  ]);
-  const secondUniqueBases=new Set([
-    "Amethyst Charm","Ancestral Mail","Ancient Mail","Anemic Flask","Antidote Charm","Antler Focus",
-    "Ashbark Talisman","Barbed Spear","Bloodletting Dagger","Bold Sabatons","Braced Sabatons","Brimmed Helm",
-    "Broadhead Quiver","Champion Cuirass","Changeling Talisman","Chieftain Cuirass","Chronal Sceptre",
-    "Cinched Boots","Cleric Vestments","Corsair Cap","Corvus Mantle","Crucible Tower Shield","Crumbling Maul",
-    "Decorated Helm","Deified Crest Shield","Delirium Tablet","Diamond","Double Belt","Doubled Gauntlets",
-    "Dousing Charm","Druidic Staff","Dualstring Bow","Emblem Crest Shield","Embroidered Gloves",
-    "Engraved Focus","Face Mask","Feathered Tiara","Featherweight Boots","Felt Cap","Fine Belt","Fine Bracers",
-    "Flanged Mace","Frayed Shoes","Frigid Wand","Fur Plate","Gauze Wraps","Gelid Staff","Gilded Vestments",
-    "Gladiator Armour","Gold Circlet","Goldcast Cuffs","Grand Regalia","Grand Spear","Greatbow","Heavy Bow",
-    "Heavy Crown","Helix Spear","Heraldric Tower Shield","Hooded Mask","Iron Buckler","Iron Cuirass",
-    "Iron Greaves","Ironclad Vestments","Irradiated Tablet","Jade Tiara","Kalguuran Forgehammer","Lace Hood",
-    "Layered Gauntlets","Lazuli Ring","Leatherbound Hood","Lizardscale Boots","Loaded Belt","Magus Tiara",
-    "Mail Vestments","Marabout Garb","Martyr Crown","Monument Greaves","Ornate Buckler","Overseer Tablet",
-    "Pathfinder Coat","Pauascale Gloves","Penetrating Quiver","Pilgrim Vestments","Plate Belt","Pointed Maul",
-    "Primal Markings","Primordial Blade","Pyrophyte Staff","Quilted Vest","Ravenous Staff","Reckoner Jacket",
-    "Recurve Bow","Ringmail Gauntlets","Ritual Tablet","Roaring Staff","Rope Cuffs","Ruby Charm",
-    "Sacral Quiver","Sacred Focus","Scale Mail","Scalper's Jacket","Scarlet Pendant","Scholar's Raiment",
-    "Seaglass Spear","Seal Relic","Searing Wand","Secured Leggings","Serpentscale Coat","Shaman Mantle",
-    "Shortbow","Shrouded Vest","Sickle Sword","Smuggler Coat","Sombre Gloves","Spined Bracers","Spiral Wraps",
-    "Spiritbone Crown","Staunching Charm","Stellar Amulet","Stitched Gloves","Stocky Mitts","Stone Greaves",
-    "Strider Vest","Studded Greatclub","Suede Bracers","Tapestry Relic","Tattered Robe","Tempered Mitts",
-    "Temple Tablet","Threaded Shoes","Tideseer Mantle","Timeless Jewel","Topaz Charm","Torn Gloves",
-    "Toxic Quiver","Transcendent Mana Flask","Tribal Mask","Trimmed Greaves","Twisted Wand",
-    "Ultimate Life Flask","Veiled Mask","Velvet Cap","Venerable Defender","Vermeil Circlet","Vicious Talisman",
-    "Visceral Quiver","Volant Quiver","Voodoo Focus","Votive Raiment","Warding Quarterstaff",
-    "Warrior Greathelm","Waxed Jacket","Winged Spear","Wrapped Sandals","Zealot Bow"
-  ]);
   function uniqueSound(item,rank){
-    // Use the same league quote and finish multiplier as the sale. An offline
-    // estimate cannot promote a drop. Reading these quotes never queues trade.
+    // Match the sell value of one print, including its finish. Only use
+    // observed prices. Checking an alert must never start a trade search.
     const quote=cachedTrade(item) || marketRow(item.id);
-    if(Number.isFinite(quote?.divine) && quote.divine*finishBonus[rank]>1)return 6;
-    const base=listingAliases.get(item.id)?.[1] || item.base;
-    if(base==="Ring" && item.mods?.some(m=>m.startsWith("Has 1 Jewel Socket")))return 1;
-    if(topUniqueBases.has(base))return 6;
-    return secondUniqueBases.has(base)?1:3;
+    const bonus=finishBonus[rank],rate=market.exaltedPerDivine;
+    const divine=quote?.divine*bonus;
+    if(Number.isFinite(divine) && divine>=1)return 6;
+    const value=quote?.value ?? quote?.divine*rate;
+    if(!Number.isFinite(value) || value<=0)return 0;
+    const ticks=exaltedTicks(value,bonus),perDiv=Math.round(rate*SCALE);
+    if(safeAmount(perDiv) && ticks>=perDiv)return 6;
+    return ticks>=15*SCALE?1:3;
   }
 
   // Single, endgame currency drops. Keep saved clip keys and effects separate
   // from shared filter sound numbers. Later groups win on Reveal all.
   const cueGroups=[
-    {key:7,name:"Uniques · Other bases",alert:3,example:"Bramblejack",fallback:0},
+    {key:7,name:"Uniques · Under 15 Ex",alert:3,example:"Bramblejack",fallback:0},
     {key:0,name:"Other tiers B–D",alert:2,visual:0,units:[
       "alch","regal","vaal","artificers","greater-orb-of-transmutation",
       "perfect-orb-of-transmutation","greater-orb-of-augmentation","greater-regal-orb","greater-jewellers-orb",
       "scrap","whetstone","etcher","bauble","gcp"]},
     {key:1,name:"Exalted & Chaos",alert:2,visual:1,units:["exalted","chaos"]},
-    {key:8,name:"Uniques · Tier 2 & socketed rings",alert:1,example:"Blackbraid",fallback:1},
+    {key:8,name:"Uniques · 15 Ex to under 1 Div",alert:1,example:"Blackbraid",fallback:1},
     {key:5,name:"Tier A",alert:1,visual:0,units:[
       "chance","annul","perfect-orb-of-augmentation","perfect-regal-orb",
       "greater-exalted-orb","greater-chaos-orb","architects-orb"]},
-    {key:9,name:"Uniques · Tier 1 or over 1 Div",alert:6,example:"Voices",fallback:2},
+    {key:9,name:"Uniques · 1 Div or more",alert:6,example:"Voices",fallback:2},
     {key:6,name:"Other tier S orbs",alert:6,visual:0,units:[
       "perfect-exalted-orb","perfect-chaos-orb","perfect-jewellers-orb",
       "fracturing-orb","orb-of-extraction"]},
@@ -1576,11 +1573,11 @@
   const uniqueCues=new Map(cueGroups.filter(c=>c.example).map(c=>[c.alert,c]));
   function pullCue(item,rank=0){
     if(!item)return;
-    return item.bonus?cueByUnit.get(item.art):uniqueCues.get(uniqueSound(item,rank));
+    return item.bonus?cueByUnit.get(item.art):uniqueCues.get(uniqueSound(item,rank)||3);
   }
   // Keep the alert threshold independent of the light on each finish.
   function lootColour(item,rank){
-    if(mirrorFoil(item))return item.art==="hinekoras-lock"?"#56dcd6":"#71c5ff";
+    if(mirrorFoil(item))return holoPalette(item).base;
     if(rank===2)return "#ff5428";
     if(rank===1){
       const ink=holoPalette(item);
@@ -2086,6 +2083,7 @@
     find("nextcard").onclick=button.onclick=advance;
     button.focus({preventScroll:true});
     bindTurn(button,{
+      glassPanel:item.art==="mirror"?scene:null,
       allow:()=>run.phase==="cards" && run.index===index,
       back:()=>button.hasAttribute("data-back"),
       flip:()=>button.toggleAttribute("data-back"),
@@ -2114,20 +2112,22 @@
       surface?.center();
     };
     if(!find("soundpanel").open)run.alerts.cue(cue?.key);
-    if(!reduced())packSpark(run,rank,slot,item,valuable);
+    if(!reduced())packSpark(run,rank,slot,item);
   }
 
-  function packSpark(run,rank,slot,item,valuable) {
+  function packSpark(run,rank,slot,item) {
     cancelAnimationFrame(run.frame);run.resumeSpark=null;
     slot.querySelector(".uv-pack-magic")?.remove();
-    const tier=cueTier(item);
-    if(!rank && !valuable)return;
+    const strength=burstStrength(item,rank);
+    if(!rank && !strength)return;
     const canvas=document.createElement("canvas");
     canvas.className="uv-pack-magic";
-    if(valuable)canvas.classList.add("uv-currency-magic");
+    if(strength)canvas.classList.add("uv-starburst");
     slot.prepend(canvas);
-    const paint=drawMagic(canvas,rank,item,tier,valuable),start=performance.now();
+    const paint=strength?starburst(canvas,item,rank,strength):drawMagic(canvas,rank,item);
+    const start=performance.now();
     const revealAt=run.index===run.cards.length-1 ? .23 : .13;
+    let lastPrint=start;
     function light(now){
       if(run!==packRun || run.phase!=="cards" || !canvas.isConnected)return;
       if(cardHidden()){run.resumeSpark=light;return;}
@@ -2146,8 +2146,13 @@
         }
         return;
       }
-      const w=canvas.clientWidth,h=canvas.clientHeight;
-      if(t>=revealAt)paint?.(t+1.43,w,h,h/1000);
+      if(mirrorFoil(item) && now-lastPrint>=32){
+        lastPrint=now;press?.ember(find("pack"));
+      }
+      if(t>=revealAt){
+        if(strength)paint?.(t-revealAt);
+        else paint?.(t+1.43,canvas.clientWidth,canvas.clientHeight,canvas.clientHeight/1000);
+      }
       run.frame=requestAnimationFrame(light);
     }
     run.frame=requestAnimationFrame(light);
@@ -2981,7 +2986,10 @@ void main(){
   ]);
   const neutralHolo=holoInk("neutral","#ceb681","#adbad4","#ffe2ae",
     "grayscale(.85) brightness(1.26)");
+  const mirrorInk=holoInk("mirror","#71c5ff","#8b70ff","#ecf8ff",neutralHolo.header);
+  const lockInk=holoInk("lock","#56dcd6","#328ac8","#ecfffc",neutralHolo.header);
   function holoPalette(item) {
+    if(mirrorFoil(item))return item.art==="hinekoras-lock"?lockInk:mirrorInk;
     return holoInks.get(edition[item.id]?.faction) || holoByName.get(item.name) || neutralHolo;
   }
   function cardDescription(item,rank) {
@@ -3425,11 +3433,13 @@ void main(){
     for(let i=260;i<bank.length;i++){
       const [u,v,s,h,w]=bank[i];
       const x=490*(u-.5),y=422*(v-.5);
-      const k=(.18+.82*w*w)*(.27+.72*s);
-      if((i-260)%11===0)star(x,y,2+8*s,k>.59?white:sun,k);
-      else {dot(x,y,.45+1.27*h*h,sun,k);if(h>.72)glow(x,y,4+h*6,sun,.3*k)}
+      const k=(.3+.7*w*w)*(.53+.60*s);
+      const tint=i%4===0?sun:i%3===0?"#a0d3ff":white;
+      if((i-260)%9===0)star(x,y,2.5+8*s,tint,k);
+      else {dot(x,y,.6+1.35*h*h,tint,k);if(h>.65)glow(x,y,4+h*6,tint,.46*k)}
     }
-    glow(-158,167,300,'#ff7119',.15,145);
+    glow(-158,167,300,'#7e55ff',.22,145);
+    glow(-140,-94,244,'#3459ff',.14,110);
     glow(213,-195,280,'#fb8743',.19,200);glow(-190,211,170,rose,.1);
     g.restore();
     const backdrop=field.cloneNode();
@@ -3524,6 +3534,7 @@ uniform vec3 gesture;
 out vec4 pixel;
 uniform sampler2D art, die, stars;
 uniform vec2 lean, fit, size;
+uniform vec3 ripple;
 uniform vec4 artBox;
 uniform int kind;
 uniform bool verso;
@@ -3758,18 +3769,33 @@ void main(){
     float strip=gleam(ray+.09,.013)+.53*gleam(ray-.18,.034);
     vec3 iridescence=.58+.42*cos(6.28318*(ray*2.3+.44*q.y+vec3(.13,.75,.46)));
     vec3 colourCut=mix(silver,iridescence,.79);
-    vec3 sky=mix(vec3(.13,.25,.55),vec3(.41,.17,.50),smoothstep(-.31,.34,q.x-q.y*.58));
-    face=vec3(.012,.019,.061)+sky*(.08+.16*pane)+silver*(.02*grain+.064*pane);
-    face+=colourCut*(.14*strip+.10*pane);
+    // Silvered glass. The reflected horizon and two windows follow tilt,
+    // while the distant stars stay registered to the card.
+    vec2 env=q+vec2(.47*lean.x-.22*lean.y,.31*lean.y+.16*lean.x);
+    float horizon=env.y-.23*env.x+.13*env.x*env.x+.012;
+    float seam=max(aa*1.6,.005);
+    float sky=1.-smoothstep(-seam,seam,horizon);
+    float light=mix(.065+.34*gleam(horizon-.33,.145),
+                    .12+.55*gleam(horizon+.03,.14),sky);
+    float windowPos=ray+.11*horizon;
+    float windowA=smoothstep(-.373,-.341,windowPos)*(1.-smoothstep(-.29,-.173,windowPos));
+    float windowB=smoothstep(.144,.28,windowPos)*(1.-smoothstep(.28,.295,windowPos));
+    float trim=gleam(windowPos+.394,seam)+.58*gleam(windowPos-.31,seam);
+    light+=.47*windowA+.39*windowB+.29*trim+.1*pane+.12*strip;
+    vec3 platinum=mix(vec3(.65,.74,.86),vec3(.99,1.,1.),sat(light*1.4));
+    vec3 night=mix(vec3(.009,.016,.054),lowTint*.18+.015,smoothstep(-.43,.43,q.x-.45*q.y));
+    face=night+sourceTint*(.052+.09*windowB)+platinum*light*(.49+.24*sat(light));
+    face*=.59+.41*smoothstep(.13,.41,length(q));
+    face+=colourCut*(.12*strip+.074*trim)+silver*.012*grain;
     float glow=texture(die,(a-.5)*.625+.5).a;
-    vec3 aura=mix(vec3(.37,.25,1.),vec3(.16,.78,1.),.5+.5*sin(9.*q.x-5.*q.y+.4+2.*lean.x));
+    vec3 aura=mix(lowTint,sourceTint,.5+.5*sin(9.*q.x-5.*q.y+.4+2.*lean.x));
     face+=(aura+.35*colourCut*pane)*glow*(1.42+.35*strip)+silver*.65*glow*glow;
-    face+=texture(stars,vec2(uv.x,(uv.y-.425)*1.87129+.5)).rgb;
+    face+=1.18*texture(stars,vec2(uv.x,(uv.y-.425)*1.87129+.5)).rgb;
     // Anchor the fine silver specks to the same fixed background.
     vec2 cell=q*21.,id=floor(cell);
     vec2 spot=fract(cell)-.17-.66*vec2(hash(id),hash(id+16.));
     float dust=gleam(length(spot),max(.046,aa*19.))*smoothstep(.66,1.,hash(id-9.));
-    face+=silver*dust*.5;
+    face+=silver*dust*.85;
     // Keep the original chasing and stones. Reflect light in the glass
     // independently of the brass relief, in the moving item's UV space.
     vec2 lens=(a-vec2(.5,.46))*vec2(1.,1.15);
@@ -3778,6 +3804,23 @@ void main(){
     float glintLine=gleam(reflection+.09,.026)+.45*gleam(reflection-.11,.07);
     metal=ink.rgb*(1.04+.13*pane)+glint*(gold*(.20*strip+.36*spec)+colourCut*.19*bevel);
     metal+=bowl*(silver*glintLine*.24+iridescence*.15);
+    // Refract the silver inside the glass. The rim and the jewel settings
+    // stay rigid, even when the raised print moves under the pointer.
+    if(ripple.z>=0. && bowl>0.){
+      vec2 delta=a-ripple.xy;
+      float r=length(delta),age=ripple.z;
+      float d=r-.59*age;
+      float envelope=smoothstep(.0,.055,age)*(1.-smoothstep(.40,1.12,age))*
+                     gleam(d+.064,.108)*(1.-smoothstep(.018,.072,d))*bowl;
+      float phase=68.*d;
+      float slope=sin(phase)*envelope;
+      vec2 normal=delta/max(.012,r);
+      vec3 bent=sampleArt(a+.029*slope*normal,mip).rgb;
+      metal=mix(metal,bent*(1.08+.12*pane),.89*envelope);
+      metal*=1.+.46*slope;
+      metal+=envelope*(silver*.20+vec3(.69,.94,1.)*.78*pow(max(0.,cos(phase)),6.)+
+                       vec3(.22,.51,.97)*max(0.,-slope));
+    }
     over=contour*mix(gold,silver,.52)*(.15+.43*strip);
     scatter=0.;
   }
@@ -3811,7 +3854,7 @@ void main(){
     float path=.037+.022*paperNoise(vec2(31.*v,2.*fireTime+side))
                   +.012*paperNoise(vec2(118.*v,4.*fireTime));
     float filament=rail-path;
-    vec3 edgeLight=kind==3?vec3(.26,.63,1.):vec3(1.,.49,.20);
+    vec3 edgeLight=kind==3?sourceTint:vec3(1.,.49,.20);
     face+=pulse*(edgeLight*.57*gleam(filament,.015)+vec3(.95,.98,1.)*gleam(filament,max(.0014,.72/size.x)));
   }
   vec3 excess=max(face-.80,.0);
@@ -3855,7 +3898,7 @@ void main(){
     if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
     gl.useProgram(program);
     const loc=k=>gl.getUniformLocation(program,k);
-    const un={time:loc("fireTime"),verso:loc("verso"),kind:loc("kind"),lean:loc("lean"),fit:loc("fit"),size:loc("size"),gesture:loc("gesture"),artBox:loc("artBox")};
+    const un={time:loc("fireTime"),verso:loc("verso"),kind:loc("kind"),lean:loc("lean"),fit:loc("fit"),size:loc("size"),gesture:loc("gesture"),artBox:loc("artBox"),ripple:loc("ripple")};
     const tints=["sourceTint","lowTint","highTint"].map(loc);
     gl.uniform1i(loc("art"),0);gl.uniform1i(loc("die"),1);
     const plateTexture=texture(cosmosPlate(),1),artworks=new Map(),panels=new Map();
@@ -4013,6 +4056,10 @@ void main(){
         ay=ay*(1-row.depth)+row.y;
       }
       if(row.mirror){
+        const drop=row.drop,age=drop?(performance.now()-drop.start)*.001:-1;
+        if(drop && (age>=1.12 || motion.matches))row.drop=null;
+        if(row.drop)gl.uniform3f(un.ripple,drop.u,drop.v,age);
+        else gl.uniform3f(un.ripple,0,0,-1);
         if(!starMap){
           paintStars=makeStarfall();
           starMap=gl.createTexture();
@@ -4145,6 +4192,19 @@ void main(){
       if(lose&&!gl.isContextLost())gl.getExtension("WEBGL_lose_context")?.loseContext();
     }
     return {mount,clear,wake,draw,turn,dispose,ember(host){if(cardHidden()||!dialog.isConnected)return;for(const r of panels.get(host)||[])if(r.index===2&&!r.verso)impression(r,r.ax??.25,r.ay??-.14);},reprint(){for(const [host,rows] of panels){for(const row of rows)impression(row,row.ax??x,row.ay??y);}},
+      ripple(panel,host,e){
+        if(stopped || opening || motion.matches || gl.isContextLost() || cardHidden())return false;
+        const row=panels.get(panel)?.find(r=>r.mirror && r.ink===mirrorInk && host.contains(r.plate));
+        if(!row?.box || !row.plate.classList.contains("uv-printed"))return false;
+        const rect=row.plate.getBoundingClientRect();
+        const fit=row.rest+(row.raised-row.rest)*row.depth;
+        const u=.5-row.shift[0]+((e.clientX-rect.left)/rect.width-row.box[0])/(fit*row.bitmap.naturalWidth);
+        const v=.5-row.shift[1]+1.5*((e.clientY-rect.top)/rect.height-row.box[1])/(fit*row.bitmap.naturalHeight);
+        if(!(Math.hypot(u-.5,(v-.46)*1.15)<.30))return false;
+        row.drop={u,v,start:performance.now()};
+        wake();
+        return true;
+      },
       aim(target,event){
         if(motion.matches||stopped||opening||gl.isContextLost())return false;
         const button=view?.comparing ? event.target.closest("[data-uv-compare]") : target;
@@ -4228,13 +4288,147 @@ void main(){
     const k=clamp01((t-a)/(b-a));
     return k*k*(3-2*k);
   }
-  function drawMagic(layer,rank,item,tier=-1,valuable=false) {
+  // Only confirmed unique prices scale the burst. Unpriced pulls keep their
+  // normal alert and finish. Currency tiers never use the unique sale value.
+  function burstStrength(item,rank){
+    if(item.bonus)return cueByUnit.get(item.art)?.alert===6?1:0;
+    const alert=uniqueSound(item,rank);
+    return alert===6?1:alert===1 ? .68 : alert===3 ? .38 : 0;
+  }
+  function burstColours(item,rank,strength){
+    if(mirrorFoil(item))return cueTier(item)===4?["#4e98ff","#bdefff"]:["#15dec8","#bcfff3"];
+    if(item.bonus)return ["#ffefd4","#ffffff"];
+    if(rank===2)return ["#ff4824","#ffbb56"];
+    if(rank===1){
+      const ink=holoPalette(item);
+      return ink===neutralHolo?["#71b6ff","#d8fbff"]:[ink.base,ink.high];
+    }
+    return strength===1?["#fff6d9","#ffffff"]:strength>.5?["#ffa221","#ffe5a3"]:["#f4a456","#ffce93"];
+  }
+
+  // The card occupies the central 320 × 480 units. Precompute the light
+  // sprites and the direction of each spark once per pull.
+  function starburst(canvas,item,rank,strength){
+    const g=canvas.getContext("2d");
+    if(!g)return;
+    const [ink,bright]=burstColours(item,rank,strength);
+    const scale=Math.min(1.5,Math.max(.5,canvas.clientWidth*(devicePixelRatio||1)/720));
+    canvas.width=Math.round(720*scale);canvas.height=Math.round(640*scale);
+    g.setTransform(canvas.width/720,0,0,canvas.height/640,canvas.width/2,canvas.height/2);
+    g.globalCompositeOperation="lighter";
+    const rand=seeded(812505),count=Math.ceil(145*(.45+.55*strength));
+    const sparks=Array.from({length:count},()=>{
+      const a=rand(),angle=a*tau,dx=Math.cos(angle),dy=Math.sin(angle);
+      const edge=Math.min(159/Math.abs(dx),239/Math.abs(dy));
+      return {a,dx,dy,angle,edge,b:rand(),z:rand(),h:rand(),j:rand(),k:rand()};
+    });
+    const sprites=new Map();
+    function glow(x,y,w,h,col,alpha){
+      if(alpha<.004)return;
+      let sprite=sprites.get(col);
+      if(!sprite){
+        sprite=document.createElement("canvas");
+        sprite.width=sprite.height=128;
+        const ctx=sprite.getContext("2d"),f=ctx.createRadialGradient(64,64,0,64,64,64);
+        for(const [n,v] of [[0,"ff"],[.1,"d2"],[.28,"6f"],[.56,"20"],[1,"00"]])f.addColorStop(n,col+v);
+        ctx.fillStyle=f;ctx.fillRect(0,0,128,128);sprites.set(col,sprite);
+      }
+      g.globalAlpha=clamp01(alpha);g.drawImage(sprite,x-w,y-h,2*w,2*h);
+    }
+    function glint(x,y,r,alpha){
+      glow(x,y,r*2.4,r*2.4,bright,.52*alpha);
+      g.globalAlpha=clamp01(alpha);g.fillStyle="#fff";
+      g.beginPath();g.moveTo(x,y-r);
+      g.quadraticCurveTo(x+.07*r,y-.09*r,x+.79*r,y);
+      g.quadraticCurveTo(x+.09*r,y+.05*r,x,y+r);
+      g.quadraticCurveTo(x-.07*r,y+.09*r,x-.79*r,y);
+      g.quadraticCurveTo(x-.09*r,y-.05*r,x,y-r);g.fill();
+    }
+    function shaft(s,t){
+      const {angle,dx,dy,edge,b,z,h,j,k}=s;
+      const v=clamp01((t-.145*h)/(.69+z*.61));
+      const power=smooth(0,.19,v)*(1-smooth(.19,1,v))*strength;
+      if(power<.006)return;
+      const distance=Math.min(300/Math.abs(dy)-edge,336/Math.abs(dx)-edge,
+        strength*(78+b*b*195)*(.10+.90*(1-(1-v)**4)));
+      if(distance<3)return;
+      g.save();g.translate(edge*dx,edge*dy);g.rotate(angle);
+      const beam=g.createLinearGradient(0,0,distance,0);
+      beam.addColorStop(0,bright);beam.addColorStop(.12,ink+"e0");
+      beam.addColorStop(.42,ink+"77");beam.addColorStop(.86,ink+"14");beam.addColorStop(1,ink+"00");
+      g.fillStyle=beam;
+      for(const [w,opacity] of [[6+19*k,.066],[2+4*k,.105],[.28+.83*j,.28]]){
+        g.globalAlpha=power*opacity*(.45+j*.75);
+        g.beginPath();g.moveTo(-1,-w*.45);g.lineTo(distance,-w);
+        g.lineTo(distance,w);g.lineTo(-1,w*.45);g.fill();
+      }
+      g.restore();
+    }
+    function spark(s,i,t){
+      const {a,b,z,h,j,k,dx,dy,edge}=s;
+      const time=(t-.055-.36*k*k)/(.65+1.33*h);
+      if(time<=0 || time>=1)return;
+      const reach=Math.min(317/Math.abs(dx)-edge,strength*(46+189*z*z));
+      const dist=edge+reach*(1-(1-time)**(1.95+2*k));
+      const curve=(k-.5)*time*time*49;
+      const x=dist*dx+curve*dy,y=dist*dy-curve*dx+time*time*(30*b-35);
+      const envelope=smooth(0,.115,time)*(1-smooth(.13,1,time))*smooth(0,49,304-Math.abs(y))*strength;
+      if(envelope<.007)return;
+      const twinkle=.56+.44*Math.cos(11*a+time*(13+11*j));
+      const intensity=envelope*(.32+twinkle*.64),r=.42+1.23*j*j;
+      const length=(2+17*b**3)*(1-time)**3*strength;
+      if(length>1.1){
+        const trail=g.createLinearGradient(x,y,x-dx*length,y-dy*length);
+        trail.addColorStop(0,bright);trail.addColorStop(.44,ink+"a5");trail.addColorStop(1,ink+"00");
+        g.globalAlpha=envelope*.92;g.lineWidth=r;g.strokeStyle=trail;
+        g.beginPath();g.moveTo(x,y);g.lineTo(x-dx*length,y-dy*length);g.stroke();
+      }
+      glow(x,y,r*6,r*6,ink,intensity*.78);
+      g.fillStyle=bright;g.globalAlpha=intensity;
+      g.beginPath();g.arc(x,y,r,0,tau);g.fill();
+      if(i%6===0)glint(x,y,(4+6*k)*(.24+.76*twinkle),envelope*.91);
+    }
+    const rim=[[-159,-237,.16,1],[159,237,.2,1],[159,-237,.48,.68],
+      [-159,237,.58,.68],[-160,-46,.3,.52],[160,46,.32,.52]];
+    return t=>{
+      g.clearRect(-360,-320,720,640);
+      const pulse=smooth(0,.17,t)*(1-smooth(.23,1.68,t));
+      const power=strength*(.87*pulse+.52*Math.exp(-(((t-.21)/.115)**2)));
+      const travel=smooth(.07,1.11,t),sweep=Math.sin(Math.PI*travel)**.7*strength;
+      glow(0,0,350,320,ink,power*.85);
+      for(const side of [-1,1]){
+        glow(side*153,-16,123,414,ink,power);
+        glow(side*156,120,158,234,bright,power*.44);
+        glow(0,side*234,300,86,ink,.65*power);
+        glow(side*157,side*90,175,234,ink,.58*power);
+        glow(side*159,0,11,337,bright,power*.85);
+        const y=side*(222-444*travel);
+        glow(side*160,y,12,102,ink,sweep*.92);
+        glow(side*160,y,2,84,bright,sweep*.88);
+        glow(side*160,y,46,46,bright,.32*sweep);
+      }
+      for(let i=0;i<sparks.length;i++){
+        if(t<1.5 && i<126)shaft(sparks[i],t);
+        spark(sparks[i],i,t);
+      }
+      for(const [x,y,start,width] of rim){
+        const dt=t-start,alpha=strength*Math.exp(-((dt/(dt<0 ? .092 : .22))**2));
+        if(alpha<.004)continue;
+        const z=(.74+.26*alpha)*width;
+        glow(x,y,89*z,83*z,ink,alpha*.65);glow(x,y,135*z,2.6,bright,alpha*.94);
+        glow(x,y,3.2,92*z,bright,alpha*.93);
+        g.save();g.translate(x,y);g.rotate(.74+.98*dt);
+        glow(0,0,1.7,56*z,bright,alpha*.78);glow(0,0,53*z,1.5,bright,alpha*.78);g.restore();
+        glint(x,y,18*z,alpha);
+      }
+    };
+  }
+
+  function drawMagic(layer,rank,item) {
     const g=layer.getContext("2d"),rand=seeded(231*rank+127);
     const special=finishes[rank].id==="gold",ink=holoPalette(item);
     const palette=rank ? [ink.base,ink.low,ink.high,"#fff2dc"] : ["#e08439","#ffd48b","#f7a248"];
-    if(tier===2)palette.splice(0,palette.length,"#ffe38f","#fff5d8","#e28b56","#ffc2c9");
-    else if(tier===3)palette.splice(0,palette.length,"#f6b85d","#ffecd3","#d3a3ff","#fff8cc");
-    else if(mirrorFoil(item))palette.splice(0,palette.length,"#b7eaff","#a198f4","#f2dbab","#ffffff");
+    if(mirrorFoil(item))palette.splice(0,palette.length,"#b7eaff","#a198f4","#f2dbab","#ffffff");
     else if(special)palette.splice(0,palette.length,"#ff9067","#963128","#ff9067","#fff2dc");
     // Match the reveal and the steady rim, including when sound is muted.
     if(valuable)palette.unshift(lootColour(item,rank),"#ffffff");
@@ -4293,26 +4487,7 @@ void main(){
       }
       light(0,cardY,395,490,colour,.32*lit+.52*impact);
       g.save();g.translate(0,cardY);
-      if(valuable){
-        // Twin shafts of loot light flank the card. Mirror adds a counter-
-        // rotating outer ring and a second, delayed blue flash.
-        const bloom=smooth(-.14,.17,age)*(1-smooth(.68,2.1,age));
-        const rise=smooth(-.14,.95,age);
-        const beamWidth=tier===4?88:72;
-        for(const sign of [-1,1]){
-          const x=sign*(199+54*rise);
-          light(x,0,beamWidth,585,colour,.61*bloom);
-          light(x,-44,8,590,"#ffffff",.9*bloom);
-          light(x,294-620*rise,2.2,172,"#ffffff",bloom);
-          light(x,294-620*rise,52,2.4,"#ffffff",bloom);
-          light(x,343-720*rise,beamWidth*1.27,52,palette[2],.74*bloom);
-        }
-        effectRing(260+32*rise,.62*bloom,t*2.7);
-        if(tier===4){
-          effectRing(338-19*rise,.66*bloom,-t*3);
-          light(0,0,604,88,"#97dfff",.58*bloom*(1-smooth(0,.54,Math.abs(age-.63))));
-        }
-      }else if(rank>0&&!special)effectRing(268+85*release,.32*power,t);
+      if(rank>0&&!special)effectRing(268+85*release,.32*power,t);
       if(age>-.16) {
         const spread=smooth(-.16,.88,age);
         if(!special)effectRing(119+385*spread,(1-spread)*.82,t);
@@ -4551,7 +4726,8 @@ void main(){
     panel.toggleAttribute("data-back",back);
     panel.toggleAttribute("data-comparing",!!comparing);
     find("finish").hidden=!!comparing;
-    find("finish").title=back ? f.back : mirrorFoil(item)?"Tilt the card to move the light across the cut glass.":f.note;
+    find("finish").title=back ? f.back : item.art==="mirror" && !reduced()?"Click the glass for ripples. Click the frame to turn the card.":
+      mirrorFoil(item)?"Tilt the card to move the light across the cut glass.":f.note;
     const stage=find("stage");
     stage.setAttribute("aria-label",faceName(item,index)+" · "+label(item)+(back?" · Show front":" · Show back")+" · Drag or use arrow keys");
     stage.setAttribute("aria-description",back?f.back:cardDescription(item,index));
@@ -6805,7 +6981,8 @@ void main(){
     const inBox=tray==="box",stash=inDrawer(),index=tray==="index";
     find("stash").classList.toggle("uv-checklist",index);
     find("drawertitle").textContent=index?"Collection":"Card stash";
-    find("stashclose").hidden=find("stashnav").hidden=!index;
+    find("stashclose").setAttribute("aria-label",index?"Close collection":"Close card stash");
+    find("stashnav").hidden=!index;
     find("checktabs").hidden=find("type").hidden=find("stashgroup").hidden=!index;
     find("stashsort").hidden=index;
     find("index").setAttribute("aria-expanded",String(index));
@@ -6870,15 +7047,16 @@ void main(){
     const onMat=target=>target.matches("[data-v-main],[data-v-list],.uv-ledger");
     let matPress=null;
     main.addEventListener("pointerdown",e=>{
-      matPress=tray==="cards" && e.isPrimary && e.button===0 && onMat(e.target)
-        ? {x:e.clientX,y:e.clientY} : null;
+      matPress=(tray==="cards" || tray==="rewards") && e.isPrimary && e.button===0 && onMat(e.target)
+        ? {tray,x:e.clientX,y:e.clientY} : null;
     });
     main.addEventListener("pointercancel",()=>{matPress=null;});
     main.addEventListener("click",e=>{
       const start=matPress;
       matPress=null;
-      if(start && tray==="cards" && onMat(e.target) &&
-         Math.hypot(e.clientX-start.x,e.clientY-start.y)<6)closeStash();
+      if(!start || tray!==start.tray || !onMat(e.target) || Math.hypot(e.clientX-start.x,e.clientY-start.y)>=6)return;
+      if(tray==="rewards")closeRewards();
+      else closeStash();
     });
     find("packpile").onclick=e=>{
       const stack=e.target.closest("[data-stack-open]");
@@ -7304,7 +7482,7 @@ void main(){
           <div class="uv-stash-head">
             <h3 id="uv-drawer-title" data-v-drawertitle>Card stash</h3>
             <span data-v-stashcount></span>
-            <button type="button" data-v-stashclose aria-label="Close collection" hidden>×</button>
+            <button type="button" data-v-stashclose aria-label="Close card stash">×</button>
           </div>
           <div class="uv-tabs uv-stash-tabs" data-v-checktabs role="group" aria-label="Binder collection" hidden>
             <button type="button" data-uv-filter="owned">In binder</button>
@@ -7607,7 +7785,7 @@ void main(){
       selectCardTab(tab);
       tab.focus({preventScroll:true});
     };
-    bindTurn(find("stage"),{back:()=>!!view?.back,flip:flipCard,tap:true,rotate:angle=>turnCard(find("stage"),angle)});
+    bindTurn(find("stage"),{back:()=>!!view?.back,flip:flipCard,tap:true,glassPanel:find("stage"),rotate:angle=>turnCard(find("stage"),angle)});
     bindTurn(find("compare"),{
       back:()=>!!view?.back,flip:flipCard,
       rotate:angle=>turnCard(find("compare"),angle),

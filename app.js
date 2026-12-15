@@ -590,6 +590,8 @@ function applyTheme() {
   }
 }
 
+const cardRestoreNotice = restoreResetCards(window.sseCardRestore);
+delete window.sseCardRestore;
 let state = loadState();
 if (standaloneBeta) state.poe2CardsEnabled = state.poe2CardsBetaEnabled !== false;
 applyTheme();
@@ -859,14 +861,27 @@ function paintUpdatePanel() {
   const status = document.getElementById("update-status");
   const btn = document.getElementById("settings-update-btn");
   const check = document.getElementById("settings-check-btn");
+  const pending = !!updateCheckPending;
   if (status) {
-    status.textContent = updateInstalling ? "Downloading update…" : updateVersionLabel();
+    let label = updateVersionLabel();
+    if (standaloneBeta) {
+      if (pending) label = "Checking for updates…";
+      else if (updateCache.failed) label = "Couldn’t check for updates.";
+      else if (updateCache.at && !updateCache.newer) label += " · Up to date";
+    }
+    status.textContent = updateInstalling ? "Downloading update…" : label;
   }
   if (btn) {
     btn.hidden = !updateCache.newer;
-    btn.disabled = updateInstalling;
+    btn.disabled = updateInstalling || pending;
   }
-  if (check) check.hidden = !window.chrome?.webview;
+  if (check) {
+    check.hidden = !window.chrome?.webview;
+    check.disabled = updateInstalling || pending;
+  }
+  for (const action of document.querySelectorAll("#settings-reset-data-btn, [data-beta-return], [data-cards-restore]")) {
+    action.disabled = updateInstalling;
+  }
 }
 
 function checkAppUpdate(force) {
@@ -879,14 +894,15 @@ function checkAppUpdate(force) {
       .then((data) => {
         if (!data?.latest) throw new Error("No release information received");
         updateCache = { at: Date.now(), newer: !!data.newer, latest: String(data.latest) };
-        paintUpdatePanel();
         return updateCache;
       })
       .catch(() => {
         updateCache.at = Date.now();
+        updateCache.failed = true;
         return null;
       })
-      .finally(() => { updateCheckPending = null; });
+      .finally(() => { updateCheckPending = null; paintUpdatePanel(); });
+    paintUpdatePanel();
   }
   return updateCheckPending.then(result => {
     if (force) {
@@ -910,6 +926,22 @@ async function startAppUpdate() {
     showToast(err.message === "update failed" ? "SSE couldn’t start the update." : err.message,
       [{ id: "update-download", label: "Download installer" }]);
   }
+}
+
+// These actions use the same updater and native confirmation in both modes.
+function handleAppAction(button) {
+  if (!button) return false;
+  if (button.id === "settings-check-btn") {
+    checkAppUpdate(true);
+  } else if (button.id === "settings-update-btn") {
+    if (updateCache.newer && !updateCheckPending) startAppUpdate();
+  } else if (button.id === "settings-reset-data-btn") {
+    if (!updateInstalling) requestLocalReset();
+  } else if (button.dataset.toast === "update-download") {
+    document.getElementById("toast").hidden = true;
+    window.chrome?.webview?.postMessage({ type: "update-download" });
+  } else return false;
+  return true;
 }
 
 function quitApp() {
@@ -13507,6 +13539,7 @@ function renderEcon() {
 
 function applyImportedState(next) {
   if (!next || typeof next !== "object" || Array.isArray(next)) throw new Error("Invalid file");
+  if (Object.hasOwn(next, "sseCardBackup")) return importCardBackup(next);
   // Validate before touching the current session or its saved copy.
   if (!Array.isArray(next.logs)) throw new Error("Backup must contain a loot log");
   for (const key of ["hunted", "customBosses"]) {
@@ -13524,13 +13557,7 @@ function applyImportedState(next) {
   if ((next.customBosses || []).some(boss => !boss || typeof boss !== "object" || Array.isArray(boss) || (boss.uniques != null && (!Array.isArray(boss.uniques) || boss.uniques.some(item => !item || typeof item !== "object"))))) {
     throw new Error("Invalid custom boss");
   }
-  const collection = next.poe2Cards;
-  if (collection && ((!Number.isSafeInteger(collection.elapsed ?? 0) || collection.elapsed < 0) ||
-      (collection.welcomeClaimed != null && typeof collection.welcomeClaimed !== "boolean") ||
-      (collection.packs != null && (!Array.isArray(collection.packs) || collection.packs.some(row =>
-        !Number.isInteger(row?.uniqueBox?.seed) || row.uniqueBox.seed < 0 || row.uniqueBox.seed >= 4294967296))))) {
-    throw new Error("Invalid card progress");
-  }
+  validateCardProgress(next.poe2Cards);
   const imported = {
     ...defaultState(),
     ...next,
@@ -13554,6 +13581,80 @@ function applyImportedState(next) {
   if (state.activeGame === "poe2" && prices.league !== leagueId()) hydratePriceCache();
   applyTheme();
   render();
+}
+
+function validateCardProgress(collection) {
+  if (collection && ((!Number.isSafeInteger(collection.elapsed ?? 0) || collection.elapsed < 0) ||
+      (collection.welcomeClaimed != null && typeof collection.welcomeClaimed !== "boolean") ||
+      (collection.packs != null && (!Array.isArray(collection.packs) || collection.packs.some(row =>
+        !Number.isInteger(row?.uniqueBox?.seed) || row.uniqueBox.seed < 0 || row.uniqueBox.seed >= 4294967296))))) {
+    throw new Error("Invalid card progress");
+  }
+}
+
+// Old kill rewards are real receipts. Move only their card fields to the
+// front of the pack queue, in collectionReceipts() order, with no loot logs.
+function cardBackupSnapshot(profile) {
+  const cards = profile.poe2Cards;
+  const legacy = (profile.logs || []).filter(row => row?.uniqueBox);
+  if (!cards && !legacy.length) return null;
+  validateCardProgress(cards);
+  const packs = [...legacy, ...(cards?.packs || [])].map(({ at, uniqueBox }) => ({ at, uniqueBox }));
+  const snapshot = { sseCardBackup: 1, poe2Cards: { ...cards, packs } };
+  readCardBackup(snapshot);
+  return snapshot;
+}
+
+function readCardBackup(snapshot) {
+  const cards = snapshot?.poe2Cards;
+  if (snapshot?.sseCardBackup !== 1 || !Array.isArray(cards?.packs)) throw new Error("Invalid card backup");
+  validateCardProgress(cards);
+  if ((cards.exchanges != null && !Array.isArray(cards.exchanges)) ||
+      (cards.claimedSleeves != null && !Array.isArray(cards.claimedSleeves))) throw new Error("Invalid card history");
+  return cards;
+}
+
+function requestLocalReset() {
+  try {
+    if (cardsEnabled()) syncCardClock(true);
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+    const backup = cardBackupSnapshot(state) || cardBackupSnapshot(saved);
+    window.chrome?.webview?.postMessage({ type: "reset-local-data", cardBackup: backup && JSON.stringify(backup) });
+  } catch {
+    showToast("Couldn’t read your card collection. Nothing was cleared.");
+  }
+}
+
+function restoreResetCards(recovery) {
+  if (!recovery) return "";
+  try {
+    // A failed/partial profile reset must not overwrite a surviving save.
+    if (localStorage.getItem(STORAGE_KEY) !== null) throw new Error("Existing save");
+    const cards = readCardBackup(JSON.parse(recovery.json));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ poe2Cards: cards }));
+    return "Cards restored. Backup saved to " + recovery.path;
+  } catch {
+    return "Cards couldn’t be restored automatically. Your backup is in " + recovery.path;
+  }
+}
+
+function importCardBackup(snapshot) {
+  const cards = readCardBackup(snapshot);
+  if (!confirm("Replace your current collection, packs, wallet and rewards with this card backup? Other SSE data will stay as it is.")) return false;
+  // Restoring replaces the card ledger. Strip the old reward from each kill
+  // without losing the kill itself or duplicating its cards in the new queue.
+  const withoutCards = logs => (logs || []).map(row => {
+    if (!row?.uniqueBox) return row;
+    const { uniqueBox, ...rest } = row;
+    return rest;
+  });
+  const saved = standaloneBeta ? JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}") : state;
+  const poe2Cards = state.poe2Cards?.welcomeClaimed ? { ...cards, welcomeClaimed: true } : cards;
+  const next = { ...saved, logs: withoutCards(saved.logs), poe2Cards };
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  state = standaloneBeta ? { ...state, logs: withoutCards(state.logs), poe2Cards } : next;
+  render();
+  return true;
 }
 
 function samePath(a, b) {
@@ -13651,7 +13752,7 @@ async function importBackup() {
           return;
         }
         const next = typeof res.json === "string" ? JSON.parse(res.json) : res.json;
-        applyImportedState(next);
+        if (applyImportedState(next) === false) return;
         showToast(res?.path ? "Imported from " + res.path : "Backup imported.");
       } catch {
         showToast("Could not import that file.");
@@ -13666,7 +13767,9 @@ function importData(file) {
   const reader = new FileReader();
   reader.onload = () => {
     try {
-      applyImportedState(JSON.parse(reader.result));
+      const next = JSON.parse(reader.result);
+      if (standaloneBeta && next?.sseCardBackup !== 1) throw new Error("Expected card backup");
+      if (applyImportedState(next) === false) return;
       showToast("Backup imported.");
     } catch {
       showToast("Could not import that file.");
@@ -17031,14 +17134,31 @@ function renderBeta() {
       <label><input type="checkbox" data-cards-enabled ${cardsEnabled() ? "checked" : ""}> Card collection</label>
       <p>Game shortcuts, overlays and tracking are off. Your collection stays saved when you switch back.</p>
       <button type="button" data-beta-return class="btn ghost">Return to normal use</button>
+      ${window.chrome?.webview ? `<div class="cards-app-row">
+        <div><h3>SSE updates</h3><p id="update-status" role="status"></p></div>
+        <div class="cards-app-actions">
+          <button class="btn ghost" id="settings-check-btn" type="button">Check for updates</button>
+          <button class="btn gold" id="settings-update-btn" type="button" hidden>Update</button>
+        </div>
+      </div>
+      <div class="cards-app-row">
+        <div><h3>Local data</h3><p id="cards-reset-scope">Reset both games’ SSE data. You can save your cards first.</p></div>
+        <div class="cards-app-actions cards-reset-actions">
+          <button class="btn ghost" data-cards-restore type="button">Restore cards</button>
+          <button class="btn ghost" id="settings-reset-data-btn" aria-describedby="cards-reset-scope" type="button">Clear all local data</button>
+        </div>
+      </div>` : ""}
     </section>`;
+    checkAppUpdate();
   }
 }
 
 function onBetaClick(event) {
   const button = event.target.closest("button");
   if (!button) return;
-  if (button.matches("[data-beta-return],[data-title-quit]")) {
+  if (button.matches("[data-cards-restore]")) {
+    document.getElementById("import-file")?.click();
+  } else if (button.matches("[data-beta-return],[data-title-quit]")) {
     if (cardsEnabled()) syncCardClock(true);
     window.chrome?.webview?.postMessage({type:button.matches("[data-beta-return]") ? "beta-return" : "window-hide"});
   } else if (button.dataset.view === "settings" || (button.dataset.view === "cards" && cardsEnabled())) {
@@ -17132,6 +17252,7 @@ function render() {
 }
 
 function onClick(event) {
+  if (handleAppAction(event.target.closest("button"))) return;
   if (standaloneBeta) return onBetaClick(event);
   const replay = event.target.closest("[data-wealth-replay]");
   if (replay) {
@@ -17294,12 +17415,6 @@ function onClick(event) {
     if (toastAct.dataset.toast === "undo") undoLastDrop();
     if (toastAct.dataset.toast === "loot") openLoot(toastAct.dataset.boss, toastAct.dataset.log);
     if (toastAct.dataset.toast === "update") startAppUpdate();
-    if (toastAct.dataset.toast === "update-download") {
-      chrome.webview.postMessage({
-        type: "open-url",
-        url: "https://github.com/Shawn25678/SSEv1/releases/latest/download/StillSaneExile-Setup.exe",
-      });
-    }
     return;
   }
   const jewelCheck = event.target.closest("[data-jewel-check]");
@@ -17749,18 +17864,6 @@ function onClick(event) {
   const backupWhere = event.target.closest("[data-backup-where]");
   if (backupWhere) {
     setBackupFolder(backupWhere.dataset.backupWhere);
-    return;
-  }
-  if (event.target.closest("#settings-reset-data-btn")) {
-    window.chrome?.webview?.postMessage({ type: "reset-local-data" });
-    return;
-  }
-  if (event.target.closest("#settings-check-btn")) {
-    checkAppUpdate(true);
-    return;
-  }
-  if (event.target.closest("#settings-update-btn")) {
-    startAppUpdate();
     return;
   }
   if (event.target.closest("#settings-export-btn")) {
@@ -18492,6 +18595,7 @@ function seedReliquaryLore() {
 }
 
 window.addEventListener("pagehide", () => { if (cardsEnabled()) syncCardClock(true); });
+if (cardRestoreNotice) showToast(cardRestoreNotice);
 document.addEventListener("visibilitychange", () => { if (cardsEnabled()) syncCardClock(document.hidden); });
 if (standaloneBeta) {
   document.body.classList.add("cards-only", "fx-quality-" + fxQuality());

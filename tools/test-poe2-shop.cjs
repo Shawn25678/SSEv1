@@ -19,7 +19,7 @@ const start=app.indexOf("function activeGame()");
 vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),ctx);
 vm.runInContext(app.slice(app.indexOf("function ninjaUniqueType("),app.indexOf("function poe1UniqueTablesFor(")),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
- "loadCatalog();window.shop={cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,openOwned(d){dialog=d;try{unseal();}finally{dialog=null;}},get market(){return market}};"),ctx);
+ "loadCatalog();window.shop={burstStrength,cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,openOwned(d){dialog=d;try{unseal();}finally{dialog=null;}},get market(){return market}};"),ctx);
 const t=ctx.window.shop;
 const stock=()=>t.inventory(ctx.collectionReceipts());
 const reload=()=>{ctx.state=JSON.parse(saved);};
@@ -991,6 +991,7 @@ assert.equal(pick(1,"binder").last,1);
     id=>t.cueTier(t.currencies.get("currency-"+id))),[0,1,1,2,3,4]);
   assert.equal(t.currencies.size,34);
   for(const coin of t.currencies.values())assert(t.cueTier(coin)>=0);
+  for(const coin of t.currencies.values())assert.equal(t.burstStrength(coin,0),t.pullCue(coin)?.alert===6?1:0,coin.id);
   const alerts={
     0:["transmute","aug","lesser-jewellers-orb"],
     1:["chance","annul","perfect-orb-of-augmentation","perfect-regal-orb","greater-exalted-orb",
@@ -1015,40 +1016,43 @@ assert.equal(pick(1,"binder").last,1);
   assert.equal(t.topAlert(samples,6).group,undefined);
   assert.equal(t.topAlert(samples,7).highlight,-1);
   const sound=(id,rank=0)=>t.pullCue(t.pool.get(id),rank).alert;
-  // Market prices take priority even for bases that normally play 1 or 3.
+  // One alert ladder for every unique, including socketed rings and jewels.
   assert.equal(sound("Blackbraid"),6);
   assert.equal(sound("Headhunter",2),6);
   assert.equal(sound("Bramblejack"),3);
-  assert.equal(sound("Eshteras_Path"),1);
-  assert.equal(sound("Kalandras_Touch",2),6);
-  assert.equal(sound("Voices",2),6);
   const beforeAlerts=ctx.prices;
   const pricedCard=t.pool.get("Bramblejack");
-  for(const [divine,expected] of [[.2,[3,3,3]],[.21,[3,3,6]],[.5,[3,3,6]],[.51,[3,6,6]],[1,[3,6,6]],[1.001,[6,6,6]]]){
+  for(const [divine,expected] of [
+    [.0299,[3,3,3]],[.03,[3,3,1]],[.075,[3,1,1]],[.1499,[3,1,1]],[.15,[1,1,1]],
+    [.2,[1,1,6]],[.5,[1,6,6]],[.9999,[1,6,6]],[1,[6,6,6]],[1.001,[6,6,6]]
+  ]){
     const row={name:pricedCard.name,baseType:pricedCard.base,listings:20,divine};
     ctx.prices={...market(),tables:{UniqueArmours:[row]}};
     t.syncMarket();
-    assert.deepEqual([0,1,2].map(rank=>sound(pricedCard.id,rank)),expected);
+    assert.deepEqual([0,1,2].map(rank=>sound(pricedCard.id,rank)),expected,String(divine));
+    assert.deepEqual([0,1,2].map(rank=>t.burstStrength(pricedCard,rank)),expected.map(n=>n===6?1:n===1 ? .68 : .38),String(divine));
   }
+  // No item-base exceptions or high alerts from unpriced estimates.
   ctx.prices=market();
   t.syncMarket();
-  assert.equal(sound("Blackbraid"),1);
-  assert.equal(sound("Headhunter",2),3);
-  assert.equal(sound("Temporalis",2),3);
-  assert.equal(sound("Windripper"),1);
-  assert.equal(sound("Bramblejack",2),3);
-  const baseSounds=Array.from(t.pool.values(),c=>t.pullCue(c).alert);
-  assert.deepEqual([1,3,6].map(n=>baseSounds.filter(sound=>sound===n).length),[168,254,69]);
+  for(const card of t.pool.values())assert.equal(t.pullCue(card).alert,3,card.id);
+  for(const card of t.pool.values())assert.equal(t.burstStrength(card,0),0,card.id);
   const mix=[{item:"Eshteras_Path"},{item:"Bramblejack",finish:"holo",foil:true},{item:"currency-aug"}];
-  assert.equal(t.topAlert(mix,0).group.alert,1);
-  ctx.cardTradeQuote=x=>x===pricedCard?{unit:"exalted",amount:55,at:Date.now()}:undefined;
-  ctx.cardPriceRevision=1;
+  assert.equal(t.topAlert(mix,0).group.alert,3);
+  ctx.cardPriceRevision=0;
+  for(const [amount,expected] of [[14.99,3],[15,1],[55,1],[99.99,1],[100,6]]){
+    ctx.cardTradeQuote=x=>x===pricedCard?{unit:"exalted",amount,at:Date.now()}:undefined;
+    ctx.cardPriceRevision++;
+    t.syncMarket();
+    assert.equal(sound("Bramblejack"),expected,amount+" Ex");
+    assert.equal(t.topAlert(mix,0).highlight,1);
+    assert.equal(t.topAlert(mix,0).group.alert,amount>=50?6:1);
+  }
+  ctx.prices=market(152.4);
   t.syncMarket();
-  assert.equal(sound("Bramblejack",0),3);
+  assert.equal(sound("Bramblejack"),1);
   assert.equal(sound("Bramblejack",1),6);
-  assert.equal(t.topAlert(mix,0).highlight,1);
-  assert.equal(t.topAlert(mix,0).group.alert,6);
-  ctx.cardTradeQuote=x=>x===pricedCard?{unit:"divine",amount:2,at:Date.now()}:undefined;
+  ctx.cardTradeQuote=x=>x===pricedCard?{unit:"divine",amount:1,at:Date.now()}:undefined;
   assert.equal(sound("Bramblejack"),6);
   delete ctx.cardTradeQuote;
   delete ctx.cardPriceRevision;

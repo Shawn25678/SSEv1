@@ -42,3 +42,49 @@ for (const older of [{logs:[]},{logs:[],poe2Cards:{elapsed:42,welcomeClaimed:fal
   assert.equal(context.state.poe2Cards.elapsed,older.poe2Cards?.elapsed);
 }
 console.log('Backup import: invalid inputs preserve data; storage failure preserves session; valid import succeeds.');
+
+const progress={
+  elapsed:150000, welcomeClaimed:true, claimedSleeves:['clear','cinder'],
+  sleeves:{'Voices/gold':'cinder'}, sleeveFits:{'Voices/gold':'perfect'}, slots:{4:'Voices/gold'},
+  exchanges:[{from:'chaos',to:'divine',debit:300,credit:10}],
+  packs:[{at:100,uniqueBox:{seed:4,purchase:{type:'divine'}}},
+    {at:120,uniqueBox:{seed:9,item:'Voices',finish:'gold',extraCards:[{seed:8,item:'Bramblejack'}]}}]
+};
+const legacy={at:14,uniqueBox:{seed:9,item:'currency-divine',sale:{divines:1}}};
+const before={poe2Cards:progress,logs:[{...legacy,id:'loot',drops:[{name:'unrelated'}]},{id:'untouched'}],activeGame:'poe1',hotkeyLog:'F12'};
+const snapshot=context.cardBackupSnapshot(before);
+const queued={...progress,packs:[legacy,...progress.packs]};
+assert.deepEqual(JSON.parse(JSON.stringify(snapshot)),{sseCardBackup:1,poe2Cards:queued});
+assert.equal(context.cardBackupSnapshot({logs:[]}),null);
+assert.throws(()=>context.cardBackupSnapshot({poe2Cards:{packs:[{uniqueBox:{seed:-1}}]}}));
+const file={json:JSON.stringify(snapshot),path:'cards.json'};
+context.localStorage.getItem=()=>stored;
+stored=null;
+assert.match(context.restoreResetCards(file),/restored/);
+assert.deepEqual(JSON.parse(stored),{poe2Cards:queued});
+stored='surviving save';
+context.restoreResetCards(file);
+assert.equal(stored,'surviving save');
+for(const standalone of [true,false]) {
+  context.standaloneBeta=standalone;
+  context.state=structuredClone(before);
+  stored=JSON.stringify(before);
+  context.confirm=()=>false;
+  assert.equal(context.applyImportedState(snapshot),false);
+  assert.deepEqual(JSON.parse(stored),before);
+  context.confirm=()=>true;
+  assert.throws(()=>context.applyImportedState({sseCardBackup:1,poe2Cards:{packs:[{}]}}));
+  failSave=true;
+  assert.throws(()=>context.applyImportedState(snapshot));
+  assert.deepEqual(JSON.parse(stored),before);
+  assert.deepEqual(context.state,before);
+  failSave=false;
+  context.applyImportedState(snapshot);
+  const restored=JSON.parse(stored);
+  assert.equal(restored.hotkeyLog,'F12');
+  assert.equal(restored.activeGame,'poe1');
+  assert.deepEqual(restored.logs,[{id:'loot',at:14,drops:[{name:'unrelated'}]},{id:'untouched'}]);
+  assert.deepEqual(restored.poe2Cards,queued);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.cardBackupSnapshot(restored))),JSON.parse(file.json));
+}
+console.log('Cards backup, automatic recovery, legacy receipts, replacement and isolation passed.');

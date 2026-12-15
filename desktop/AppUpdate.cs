@@ -10,6 +10,7 @@ static class AppUpdate
 {
     const string Repo = "Shawn25678/SSEv1";
     const string AssetName = "StillSaneExile-Setup.exe";
+    internal const string InstallerUrl = "https://github.com/" + Repo + "/releases/latest/download/" + AssetName;
     const long MinInstallerBytes = 1_000_000;
     const long MaxInstallerBytes = 250_000_000;
     static readonly HttpClient Http = Create();

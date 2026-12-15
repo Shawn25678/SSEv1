@@ -7798,7 +7798,7 @@ body.top-navigation.dark-matter {
 
 body.cards-only :is(.app > .top,#stats,#boss-toolbar) { display:none }
 .cards-only-settings {
-  width:min(470px,94%);margin:clamp(24px,10vh,120px) auto;padding:30px;
+  width:min(568px,94%);margin:clamp(12px,calc(50vh - 348px),100px) auto;padding:clamp(18px,3vw,30px);
   color:#f8edda;border:1px solid #96744b;background:linear-gradient(135deg,#281e18,#120f10 80%);
   box-shadow:inset 0 0 0 3px #100e0f,inset 0 0 0 4px #493421,0 12px 40px #0005;
 }
@@ -7807,3 +7807,14 @@ body.cards-only :is(.app > .top,#stats,#boss-toolbar) { display:none }
 .cards-only-settings label {display:flex;gap:.7em;align-items:center;padding:14px 0;border-block:1px solid #5a402a;cursor:pointer}
 .cards-only-settings input {width:18px;height:18px;accent-color:#d9a45e}
 .cards-only-settings p {color:#d1c3ae;line-height:1.5;margin:18px 0}
+.cards-only-settings .cards-app-row {
+  display:flex;align-items:center;justify-content:space-between;gap:12px 20px;flex-wrap:wrap;
+  border-top:1px solid #5a402a;margin-top:20px;padding-top:20px;
+}
+.cards-app-row > div:first-child {flex:1 1 185px}
+.cards-app-row h3 {font:20px Georgia,serif;color:#ffdfa9;margin:0}
+.cards-only-settings .cards-app-row p {font-size:14px;margin:5px 0 0;line-height:1.4}
+.cards-app-actions {display:flex;gap:8px;flex-wrap:wrap}
+.cards-reset-actions {flex-direction:column}
+.cards-only-settings #settings-reset-data-btn {color:#ffc1a4;border-color:#80543e}
+.cards-only-settings #settings-reset-data-btn:hover:enabled {background:#45251d;border-color:#de9370}
