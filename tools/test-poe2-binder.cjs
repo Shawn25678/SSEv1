@@ -20,12 +20,18 @@ vm.runInContext(app.slice(app.indexOf("function recordBossKill("),app.indexOf("a
 const active=app.indexOf("function activeGame()");
 vm.runInContext(app.slice(active,app.indexOf("\n}",active)+2),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
-  "loadCatalog(); window.test={inventory, recentStash, readBinder, binderCollection, stashRows, fileStash, changeBinder, collectPack, tradeCopies, sleeveFor, sleeveFitFor, setSleeve, claimSleeve, CARD_SLEEVES, redeemWelcome};"),ctx);
+  "loadCatalog(); window.test={specialOnly, inventory, recentStash, readBinder, binderCollection, stashRows, fileStash, changeBinder, collectPack, tradeCopies, sleeveFor, sleeveFitFor, setSleeve, claimSleeve, CARD_SLEEVES, redeemWelcome};"),ctx);
 const test=ctx.window.test;
 const inventory=()=>test.inventory(ctx.collectionReceipts());
 const book=()=>test.readBinder(inventory().counts);
 const tick=(ms,flush=false)=>{now+=ms;ctx.syncCardClock(flush);};
 const reload=()=>{ctx.state=JSON.parse(storage);now=0;tick(0);};
+tick(0);
+tick(2*3600000,true);
+assert.equal(ctx.cardRuntime(),0);
+assert.equal(randomCalls,0);
+assert.equal(storage,undefined,"No card saves or rolls before opt-in");
+ctx.state.poe2CardsEnabled=true;
 tick(0);
 // Partial session carries, time outside the app does not. Include tray/hidden time.
 tick(350000,true);
@@ -95,6 +101,24 @@ assert.equal(stacks().reduce((n,row)=>n+row.qty,0),21);
 assert.equal(stacks("owned").reduce((n,row)=>n+row.qty,0),22);
 assert.equal(stacks("owned","","Currency").reduce((n,row)=>n+row.qty,0),2);
 assert(stacks("missing").every(row=>!row.qty && !row.key));
+// The filter cannot invent a print on a missing card, even in an empty book.
+{
+  const missing=group=>test.stashRows(book(),new Map(),"missing",group,"","");
+  const ids=group=>Array.from(missing(group),r=>r.item.id);
+  assert.deepEqual(ids("gold"),Array.from(test.specialOnly));
+  assert(missing("gold").every(r=>r.rank===2));
+  assert.deepEqual(ids("mirror"),["currency-mirror","currency-hinekoras-lock"]);
+  assert(missing("standard").every(r=>r.rank===0 && !test.specialOnly.includes(r.item.id) && !ids("mirror").includes(r.item.id)));
+  assert(missing("holo").every(r=>r.rank===1 && !test.specialOnly.includes(r.item.id) && !r.item.bonus));
+  assert.equal(missing("foil").length,missing("holo").length+test.specialOnly.length+ids("mirror").length);
+  assert.equal(missing("").length,missing("standard").length+test.specialOnly.length+ids("mirror").length);
+  const filed=new Map([["Blackbraid",{byFinish:[["Blackbraid/standard"],,["Blackbraid/gold"]]}]]);
+  const rows=(scope,group)=>test.stashRows(book(),filed,scope,group,"","blackbraid");
+  assert.equal(rows("missing","holo")[0].rank,1);
+  assert.equal(rows("missing","standard").length,0);
+  assert.equal(rows("all","gold").length,0);
+  assert.equal(rows("owned","").length,2);
+}
 assert.equal(test.sleeveFor(key).id,"clear");
 // Fill holes across pages, including currency cards, with no repeat IDs.
 const placed=test.fileStash("place");
@@ -107,7 +131,7 @@ assert.equal(test.binderCollection(book()).counts.size,book().slots.size);
 assert.equal(test.fileStash("place").size,0);
 assert.equal(stacks().reduce((n,row)=>n+row.qty,0),21-placed.size);
 const receipt=(finish,seed)=>({uniqueBox:{seed,item:"Temporalis",finish,foil:finish!=="standard"}});
-ctx.state={activeGame:"poe2",logs:[receipt("standard",10)],poe2Cards:{elapsed:0,packs:[receipt("holo",11)]}};
+ctx.state={activeGame:"poe2",poe2CardsEnabled:true,logs:[receipt("standard",10)],poe2Cards:{elapsed:0,packs:[receipt("holo",11)]}};
 const std="Temporalis/standard",holo="Temporalis/holo";
 const place=test.changeBinder, sleeveCard=test.setSleeve;
 const receipts=JSON.stringify(ctx.state.poe2Cards.packs);

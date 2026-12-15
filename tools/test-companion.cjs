@@ -55,3 +55,33 @@ assert.equal(hotkeyContext.state.hotkeyHideout,'F10');
 assert.equal(hotkeyContext.state.hotkeyPrice,'Ctrl+F7');
 assert.equal(hotkeyContext.assignHotkey('hideout','Ctrl+C'),false);
 console.log('Hideout hotkey rebinding and conflict rejection passed.');
+
+// Standalone mode shares collection receipts with the usual installation.
+// A save must never replace the user's other preferences or kill history.
+const original = {
+  activeGame:'poe1', league:'Test', hotkeyPrice:'Alt+F9', poe2CardsEnabled:false,
+  lastCompanionViews:{poe1:'wealth',poe2:'dash'}, poe2Cards:{elapsed:500},
+  logs:[{id:'a',at:8,drops:[{qty:2}],uniqueBox:{seed:11}}, {id:'b',notes:'keep'}]
+};
+let saved = JSON.stringify(original);
+const beta = vm.createContext({
+  standaloneBeta:true, STORAGE_KEY:'app',
+  defaultState:()=>({activeGame:'poe2',logs:[]}),
+  localStorage:{getItem:()=>saved,setItem:(key,value)=>{assert.equal(key,'app');saved=value;}}
+});
+for (const name of ['loadState','save','activeGame']) vm.runInContext(fn(name),beta);
+beta.state=beta.loadState();
+assert.equal(beta.activeGame(),'poe2');
+assert.equal(beta.state.hotkeyPrice,undefined);
+beta.state.poe2CardsEnabled=true;
+beta.state.poe2Cards.elapsed+=50;
+beta.state.logs[0].uniqueBox.item='Thunderstep';
+beta.state.league='Another league';
+beta.save();
+const expected=structuredClone(original);
+expected.poe2CardsBetaEnabled=true;
+expected.poe2Cards.elapsed=550;
+expected.logs[0].uniqueBox.item='Thunderstep';
+assert.deepEqual(JSON.parse(saved),expected);
+assert.equal(beta.loadState().poe2CardsBetaEnabled,true);
+console.log('Cards-only save, legacy pack ownership and normal profile isolation passed.');

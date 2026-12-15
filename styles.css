@@ -3102,6 +3102,10 @@ button.pill.is-inspect:hover {
   line-height: 1.35;
 }
 
+.settings-cards .settings-check { margin-top: 12px; }
+.sheet.cards-opt-in { width: min(440px, calc(100% - 24px)); }
+.cards-opt-in h2 { color: var(--gold-2); font-size: 1.25rem; }
+.cards-opt-in p { margin: 0; line-height: 1.45; }
 .settings-check input {
   margin-top: 3px;
   flex: none;
@@ -7791,3 +7795,15 @@ body.top-navigation.dark-matter {
   .rank-coin:has(.rank-icon-stage:hover) .rank-title span, .rank-coin [data-fallback].is-shining::after { animation: none; }
   .rank-coin [data-fallback] .rank-still { transition: none; transform: none; }
 }
+
+body.cards-only :is(.app > .top,#stats,#boss-toolbar) { display:none }
+.cards-only-settings {
+  width:min(470px,94%);margin:clamp(24px,10vh,120px) auto;padding:30px;
+  color:#f8edda;border:1px solid #96744b;background:linear-gradient(135deg,#281e18,#120f10 80%);
+  box-shadow:inset 0 0 0 3px #100e0f,inset 0 0 0 4px #493421,0 12px 40px #0005;
+}
+.cards-only-settings small {font-weight:700;text-transform:uppercase;letter-spacing:.17em;color:#eabc74}
+.cards-only-settings h2 {font:27px Georgia,serif;margin:6px 0 22px}
+.cards-only-settings label {display:flex;gap:.7em;align-items:center;padding:14px 0;border-block:1px solid #5a402a;cursor:pointer}
+.cards-only-settings input {width:18px;height:18px;accent-color:#d9a45e}
+.cards-only-settings p {color:#d1c3ae;line-height:1.5;margin:18px 0}

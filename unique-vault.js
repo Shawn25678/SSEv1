@@ -2,8 +2,8 @@
 (() => {
   "use strict";
 
-  // The old Shiny interval is part of Holofoil. Gold keeps its original
-  // ten tickets, so pending deterministic draws retain their Special roll.
+  // Only the reserved tickets inside the original gold interval produce
+  // a Special. The other rolls in that interval become Holofoil.
   const mirrorNote="Black mirror · Tilt to move the reflection across the Path of Exile II logo.";
   const finishes = [
     {id:"standard", weight:9000, name:"Standard", note:"Original colours on matte stock with a copper frame.", back:mirrorNote},
@@ -29,6 +29,8 @@
   }
   let dialog, pool, filter = "all", page = 0, snapshot;
   const find = name => dialog.querySelector("[data-v-" + name + "]");
+  // One frame per surface. Drawers on the playmat share the binder frame.
+  const cardFrame='<span class="uv-panel-frame" aria-hidden="true"><i></i><i></i><i></i><i></i><b></b><b></b></span>';
   const insignia = `<svg viewBox="0 0 100 100" fill="none" stroke="currentColor" aria-hidden="true">
     <circle cx="50" cy="50" r="35"/><circle cx="50" cy="50" r="31" stroke-dasharray="1 3"/>
     <path d="M50 3l10 36 36 11-36 11-10 36-10-36L4 50l36-11zm0 12v70M15 50h70M24 24l52 52M24 76l52-52"/>
@@ -36,18 +38,50 @@
     <path d="M50 36l9 14-9 14-9-14z" fill="#cc8247"/>
   </svg>`;
 
-  // One unidentified print. Only a Special roll can spend this ticket.
-  // The price of a scarce listing must never change its drop chance.
-  const VOICES_ONE_IN=5000;
+  // Stable ticket order. Voices keeps ticket zero on old unopened packs.
+  // Each card has one ticket in every 5,000 candidates for a Special.
+  const specialOnly=[
+    "Voices","Headhunter","Mageblood","Temporalis","The_Last_Flame",
+    "Kalandras_Touch","Runeseekers_Call","Rite_of_Passage",
+    "Grand_Spectrum_Emerald","Grand_Spectrum_Ruby","Grand_Spectrum_Sapphire","The_Adorned"
+  ];
+  const SPECIAL_INTERVAL=5000;
+  const canPull=(item,rank)=>item.bonus?rank===0:
+    specialOnly.includes(item.id)?rank===2:rank===0 || rank===1;
   const oldVoices=new Set(["Voices_2_sockets","Voices_3_sockets","Voices_4_sockets"]);
   const cardId=id=>oldVoices.has(id)?"Voices":id;
-  // All other uniques follow price thresholds in Divine Orbs, from T0 to T5.
+  // The broad tiers still describe legacy receipts and offline estimates.
+  // Priced cards use the smaller steps below. All weights use the same scale.
   const bands = [20,5,1,.1,.03,0];
-  const tierWeights = [1,3,7,14,24,40];
-  const UNKNOWN_WEIGHT = 12, PRICE_LIFETIME = 2*60*60*1000;
+  const tierWeights = [10,30,70,140,240,400];
+  const UNKNOWN_WEIGHT = 120, PRICE_LIFETIME = 2*60*60*1000;
+  const exaltSteps = [
+    [0,480],[1,420],[2,340],[5,280],[10,230],[20,180],[25,150],[50,130],[75,115],[100,100]
+  ];
+  const divineSteps = [
+    [1,90],[1.5,80],[2,70],[2.5,62],[3,55],[3.5,49],[4,44],[4.5,39],
+    [5,34],[7.5,28],[10,23],[15,18],[20,14],[30,10],[50,7],[100,5],[200,3],[500,1]
+  ];
+  function priceRanges(rate){
+    // Never let an Ex threshold cross the 1 Div boundary as the league moves.
+    // A Div quote can exist before the exchange rate has arrived.
+    const low=Number.isFinite(rate) && rate>0 ?
+      exaltSteps.filter(([min])=>min<rate).map(([min,weight])=>({min:min/rate,amount:min,unit:"Ex",weight,count:0})) :
+      [[0,400],[.03,240],[.1,140]].map(([min,weight])=>({min,amount:min,unit:"Div",weight,count:0}));
+    const high=divineSteps.map(([min,weight])=>({min,amount:min,unit:"Div",weight,count:0}));
+    const ranges=[...low,...high];
+    ranges.forEach((row,i)=>{
+      const next=ranges[i+1];
+      row.label=!next?row.amount+"+ Div":!i?"< "+next.amount+" "+next.unit:
+        row.amount+(row.unit===next.unit?"":" "+row.unit)+" to <"+next.amount+" "+next.unit;
+    });
+    const offline=[...tierWeights,UNKNOWN_WEIGHT].map((weight,i)=>({
+      weight,count:0,label:i===tierWeights.length?"Unranked":"Offline T"+i
+    }));
+    return {low,high,ranges,offline};
+  }
   const TRADE_SIZE = 5, TRADE_FOIL_CHANCE = .05;
   const marketKey = value => String(value||"").trim().toLowerCase().replaceAll("’","'");
-  const tierLabel = tier => Number.isInteger(tier) ? "T"+tier : "T?";
   const pct = (w,total) => (100*w/total).toFixed(3)+"%";
   let market;
   // Bonus cards have their own serials, fixed shop values and draw. They
@@ -55,21 +89,57 @@
   // Credits are local to SSE. Keep saved amounts in 1/100,000,000 of a
   // unit so small Mirror payments survive a save and repeated exchanges.
   const SCALE=100000000;
-  const units=["exalted","chaos","divine","mirror"];
+  // Keep the four original bonus draws in the same order for saved seeds.
+  const bonusUnits=["exalted","chaos","divine","mirror"];
+  const mirrorSeries=new Map([["mirror","M01"],["hinekoras-lock","M02"]]);
+  const mirrorFoil=item=>mirrorSeries.has(item.art);
   const currencies=new Map([
     ["exalted","Exalted Orb","Ex"],
     ["chaos","Chaos Orb","Chaos"],
     ["divine","Divine Orb","Div"],
-    ["mirror","Mirror of Kalandra","Mirror"]
+    ["mirror","Mirror of Kalandra","Mirror"],
+    ["transmute","Orb of Transmutation","Transmute"],
+    ["aug","Orb of Augmentation","Aug"],
+    ["alch","Orb of Alchemy","Alch"],
+    ["chance","Orb of Chance","Chance"],
+    ["regal","Regal Orb","Regal"],
+    ["vaal","Vaal Orb","Vaal"],
+    ["annul","Orb of Annulment","Annul"],
+    ["artificers","Artificer's Orb","Artificer’s"],
+    ["greater-orb-of-transmutation","Greater Orb of Transmutation","Greater Transmute"],
+    ["perfect-orb-of-transmutation","Perfect Orb of Transmutation","Perfect Transmute"],
+    ["greater-orb-of-augmentation","Greater Orb of Augmentation","Greater Aug"],
+    ["perfect-orb-of-augmentation","Perfect Orb of Augmentation","Perfect Aug"],
+    ["greater-regal-orb","Greater Regal Orb","Greater Regal"],
+    ["perfect-regal-orb","Perfect Regal Orb","Perfect Regal"],
+    ["greater-exalted-orb","Greater Exalted Orb","Greater Ex"],
+    ["perfect-exalted-orb","Perfect Exalted Orb","Perfect Ex"],
+    ["greater-chaos-orb","Greater Chaos Orb","Greater Chaos"],
+    ["perfect-chaos-orb","Perfect Chaos Orb","Perfect Chaos"],
+    ["lesser-jewellers-orb","Lesser Jeweller's Orb","Lesser Jeweller’s"],
+    ["greater-jewellers-orb","Greater Jeweller's Orb","Greater Jeweller’s"],
+    ["perfect-jewellers-orb","Perfect Jeweller's Orb","Perfect Jeweller’s"],
+    ["scrap","Armourer's Scrap","Scrap"],
+    ["whetstone","Blacksmith's Whetstone","Whetstone"],
+    ["etcher","Arcanist's Etcher","Etcher"],
+    ["bauble","Glassblower's Bauble","Bauble"],
+    ["gcp","Gemcutter's Prism","GCP"],
+    ["architects-orb","Architect's Orb","Architect’s"],
+    ["fracturing-orb","Fracturing Orb","Fracturing"],
+    ["orb-of-extraction","Orb of Extraction","Extraction"],
+    ["hinekoras-lock","Hinekora's Lock","Lock"]
   ].map(([art,name,short],i)=>{
     const id="currency-"+art;
     return [id,{id,name,art,short,bonus:true,type:"Currency",base:"Currency card",
-      mark:"C"+String(i+1).padStart(2,"0"),mods:["Sell for 1 "+name+" in your SSE wallet."]}];
+      mark:mirrorSeries.get(art) || "C"+String(i<3?i+1:i).padStart(2,"0"),mods:["Sell for 1 "+name+" in your SSE wallet."]}];
   }));
   const currency=unit=>currencies.get("currency-"+unit);
-  const wallet=()=>({exalted:0,chaos:0,divine:0,mirror:0});
+  const units=Array.from(currencies.values(),item=>item.art);
+  const walletOrder=["divine","exalted","chaos",...units.slice(4),"mirror"];
+  const emptyWallet=Object.fromEntries(units.map(u=>[u,0]));
+  const wallet=()=>({...emptyWallet});
   const safeAmount=n=>Number.isSafeInteger(n) && n>0;
-  const sameFunds=(a,b)=>units.every(u=>a[u]===b[u]);
+  const sameFunds=(a,b)=>units.every(u=>(a[u]??0)===(b[u]??0));
   const shortfall=balances=>units.find(u=>balances[u]<0);
   // Compact labels never feed back into an exchange. Don't overstate the
   // available balance or understate the amount needed for the next pack.
@@ -84,7 +154,7 @@
     return decimals[style].format(n);
   }
   const amountText=(unit,value,style)=>numberText(value,style)+" "+currency(unit).short;
-  const fundsText=(funds,separator=" + ")=>units.filter(u=>funds[u]).map(u=>amountText(u,funds[u]/SCALE,"balance")).join(separator) || "0 Ex";
+  const fundsText=(funds,separator=" + ")=>walletOrder.filter(u=>funds[u]).map(u=>amountText(u,funds[u]/SCALE,"balance")).join(separator) || "0 Ex";
   function bundleCount(input){
     const text=String(input).trim();
     return /^[0-9]+$/.test(text) && safeAmount(Number(text)) ? Number(text) : 0;
@@ -99,8 +169,9 @@
     const fresh=at=>Number.isFinite(at) && at>0 && at<=now && now-at<PRICE_LIFETIME;
     if(!fresh(prices.fetchedAt))return rates;
     const rows=Array.isArray(prices.tables?.Currency)?prices.tables.Currency:[];
+    const quotes=new Map(rows.map(r=>[r?.name,r]));
     function listed(unit){
-      const row=rows.find(r=>r?.name===currency(unit).name);
+      const row=quotes.get(currency(unit).name);
       return row && !row.lowConfidence && fresh(row.marketAt??prices.fetchedAt) &&
         Number.isFinite(row.divine) && row.divine>0 ? row.divine : 0;
     }
@@ -111,11 +182,11 @@
     }
     add("divine",exRate);
     add("chaos",exRate*(prices.chaosPerDivine>0?1/prices.chaosPerDivine:listed("chaos")));
-    add("mirror",exRate*listed("mirror"));
+    for(const u of units.slice(3))add(u,exRate*listed(u));
     return rates;
   }
   function exchangeRateText(unit,rates){
-    const base=unit==="mirror"?"divine":"exalted";
+    const base=mirrorSeries.has(unit)?"divine":"exalted";
     if(!rates[unit] || !rates[base])return "No recent rate";
     return amountText(base,rates[unit]/rates[base])+" each";
   }
@@ -126,11 +197,18 @@
     const mirror=1/Math.max(100000,Math.ceil(2*(rates.mirror||0)/SCALE),Math.ceil(500/divine));
     return {exalted:1-.14-divine-mirror,chaos:.14,divine,mirror};
   }
+  // Eleven independent draws use the same league snapshot. The offset
+  // keeps cheap crafting currencies close together without flattening jackpots.
+  function currencyPackOdds(rates=currencyRates()){
+    if(!safeAmount(rates.divine) || units.some(u=>!safeAmount(rates[u])))return;
+    const weights=units.map(u=>(1+rates[u]/rates.divine)**-1.3);
+    const total=weights.reduce((sum,n)=>sum+n,0);
+    return Object.fromEntries(units.map((u,i)=>[u,weights[i]/total]));
+  }
   const chanceText=p=>Number((p*100).toPrecision(6))+"%"+(p<=.005?" · ~1 in "+Math.round(1/p).toLocaleString("en-US"):"");
-  function currencyCard(seed) {
-    const odds=currencyOdds();
+  function currencyCard(seed,odds=currencyOdds()) {
     let draw=mixSeed(seed ^ 0xc0a17e5d)/4294967296;
-    for(const unit of units){
+    for(const unit of Object.keys(odds)){
       draw-=odds[unit];
       if(draw<0)return {seed,item:currency(unit).id,foil:false,finish:"standard"};
     }
@@ -152,41 +230,15 @@
     return Math.max(0,Math.min(Math.floor(stock.funds[from]/(pair.spend*SCALE)),
       Math.floor(room/(pair.receive*SCALE))));
   }
-  // The price is always Divine. Add the exact values of all balances before
-  // rounding the last debit, so two small balances can fund one purchase.
-  const paymentOrder=["divine","exalted","chaos","mirror"];
-  function paymentFor(product,stock,rates=currencyRates()){
+  // Exchange is explicit. A pack order can only debit the Divine balance.
+  const MAX_ORDER=99;
+  function paymentFor(product,stock,quantity=1){
     const funds=stock.funds;
-    if(!product || !units.every(u=>Number.isSafeInteger(funds[u]) && funds[u]>=0))return;
-    const cost=Math.round(product.divines*SCALE);
-    const debits=wallet(), usedRates=wallet();
-    debits.divine=Math.min(funds.divine,cost);
-    const bill={id:product.id,cost,funds,debits,usedRates,change:0,needed:cost-debits.divine};
-    if(!bill.needed)return bill;
-    if(!safeAmount(rates.divine)){
-      bill.unpriced=units.some(u=>u!=="divine" && funds[u]>0);
-      return bill;
-    }
-    usedRates.divine=rates.divine;
-    const base=BigInt(rates.divine);
-    let due=BigInt(bill.needed)*base;
-    for(const unit of paymentOrder){
-      if(unit==="divine" || !funds[unit])continue;
-      if(!safeAmount(rates[unit])){bill.unpriced=true;continue;}
-      const rate=BigInt(rates[unit]),available=BigInt(funds[unit]);
-      const required=(due+rate-1n)/rate;
-      const take=required<available?required:available;
-      debits[unit]=Number(take);
-      usedRates[unit]=rates[unit];
-      due-=take*rate;
-      if(due<=0n)break;
-    }
-    bill.needed=due>0n?Number((due+base-1n)/base):0;
-    // Keep unspent fractions in the original wallet. If the last tick
-    // (especially a Mirror) overshoots, return the excess as Exalt change.
-    if(due<0n)bill.change=Number(-due/BigInt(SCALE));
-    if(!Number.isSafeInteger(funds.exalted-debits.exalted+bill.change))return;
-    return bill;
+    if(!product || !safeAmount(quantity) || quantity>MAX_ORDER ||
+       (product===booster && (quantity!==1 || stock.boxReset>Date.now())) ||
+       !units.every(u=>Number.isSafeInteger(funds[u]??0) && (funds[u]??0)>=0))return;
+    const cost=Math.round(product.divines*SCALE)*quantity;
+    return {id:product.id,quantity,cost,funds,needed:Math.max(0,cost-(funds.divine??0))};
   }
   function exchangeQuote(from,to,debit,stock){
     const rates=currencyRates(), pair=exchangeBundle(from,to,rates);
@@ -200,8 +252,7 @@
   // The separate sweep spends the entire selected balance, including
   // old fractions. One downward rounding to a wallet tick prevents gains
   // from exchanging the same currency back and forth.
-  function quoteAll(from,to,stock){
-    const rates=currencyRates();
+  function quoteAll(from,to,stock,rates=currencyRates()){
     if(!exchangeBundle(from,to,rates))return;
     const debit=stock.funds[from],give=rates[from],get=rates[to];
     if(!safeAmount(debit))return;
@@ -209,24 +260,41 @@
     if(!safeAmount(credit) || !Number.isSafeInteger(stock.funds[to]+credit))return;
     return {from,to,debit,credit,give,get,funds:stock.funds,all:true};
   }
+  // Validate the entire selection against one live wallet before writing any
+  // receipts. Single and bulk use the same per-currency rounding and history.
   function commitExchange(quote){
-    if(!quote || activeGame()!=="poe2")return false;
-    const {from,to,debit,credit}=quote;
-    const stock=inventory(collectionReceipts());
-    const live=quote.all ? quoteAll(from,to,stock) : exchangeQuote(from,to,debit,stock);
-    if(live?.debit!==debit)return false;
-    if(!live || !sameFunds(quote.funds,live.funds) || quote.give!==live.give ||
-       quote.get!==live.get || credit!==live.credit)return false;
+    const lines=Array.isArray(quote)?quote:[quote];
+    if(!lines[0] || activeGame()!=="poe2")return false;
+    const stock=inventory(collectionReceipts()),rates=currencyRates(),at=Date.now();
+    const to=lines[0].to,seen=new Set(),receipts=[];
+    let balance=stock.funds[to];
+    for(const pending of lines){
+      if(!pending || pending.to!==to || seen.has(pending.from) || (lines.length>1 && !pending.all))return false;
+      const {from,debit,credit}=pending;
+      const live=pending.all ? quoteAll(from,to,stock,rates) : exchangeQuote(from,to,debit,stock);
+      if(!live || live.debit!==debit || live.credit!==credit || pending.give!==live.give ||
+        pending.get!==live.get || !sameFunds(pending.funds,stock.funds))return false;
+      balance+=credit;
+      if(!Number.isSafeInteger(balance))return false;
+      seen.add(from);
+      receipts.push({from,to,debit,credit,at});
+    }
     const history=state.poe2Cards?.exchanges;
-    const receipt={from,to,debit,credit,at:Date.now()};
-    return saveBinder({exchanges:[receipt,...(Array.isArray(history)?history:[])]});
+    return saveBinder({exchanges:[...receipts,...(Array.isArray(history)?history:[])]});
   }
 
   const collectible=id=>pool.get(id) || currencies.get(id);
   // This set's imprint stays the same when a card is opened in a later year.
   const firstSet={edition:"1st Edition",year:2026};
   const setImprint='<span class="uv-setline">'+firstSet.edition+' · '+firstSet.year+'</span>';
-  const seriesSize=item=>item.bonus ? currencies.size : issueSize;
+  // Collectors' numbers are printed labels, independent of ownership keys.
+  // Keep the original numbers on older Standard and Holofoil copies.
+  function serial(item,rank){
+    if(mirrorFoil(item))return {mark:mirrorSeries.get(item.art),total:String(mirrorSeries.size).padStart(2,"0")};
+    const slot=rank===2?specialOnly.indexOf(item.id):-1;
+    if(slot>=0)return {mark:"S"+String(slot+1).padStart(2,"0"),total:specialOnly.length};
+    return {mark:edition[item.id].mark,total:item.bonus?currencies.size-mirrorSeries.size:issueSize};
+  }
   let edition,issueSize,catalogue;
   function loadCatalog() {
     edition={...window.SSECardEdition};
@@ -268,8 +336,11 @@
   }
   const usesTrade=item=>market.tradeIds.has(item.id);
   const cachedTrade=item=>usesTrade(item)?tradeValue(item):undefined;
+  // Missing prices are on the four-hour schedule, independent of pulls.
+  // Only other jewels still request an on-demand trade quote.
+  const needsCardLookup=item=>usesTrade(item) && !market.gaps.has(item) && market.complete;
   function checkCardPrice(item){
-    if(usesTrade(item))queueCardTrade(item,usesTrade);
+    if(needsCardLookup(item))queueCardTrade(item,needsCardLookup);
   }
   function priceTable(feed) {
     const offers = new Map(), available = new Set();
@@ -283,16 +354,18 @@
       for(const row of rows){
         const observed=dated ? row?.marketAt : feed.fetchedAt;
         if(!(observed>0) || observed>now || now-observed>=PRICE_LIFETIME)continue;
-        available.add(category);
         if(!row?.name || !row.baseType || row.lowConfidence || !(row.listings>=5) ||
            !Number.isFinite(row.divine) || row.divine<=0)continue;
+        available.add(category);
         expires=Math.min(expires,observed+PRICE_LIFETIME);
         const key=listingKey(row.name,row.baseType,row.variant);
         const prev=offers.get(key);
         if(!prev || row.listings>prev.listings)offers.set(key,row);
       }
     }
-    const items=new Map(), tradeIds=new Set();
+    const items=new Map(), specials=new Map(), tradeIds=new Set(), gaps=new Set(), unlisted=new Map();
+    let complete=true;
+    const brackets=priceRanges(feed?.exaltedPerDivine);
     let total=0, priced=0, fallback=0, traded=0;
     for(const item of pool.values()){
       const jewel=item.type==="Jewels";
@@ -301,19 +374,36 @@
       const cached=(jewel || !row) ? tradeValue(item) : undefined;
       // Track gaps by category on each refresh. A recovered poe.ninja row
       // supersedes a fallback quote, while jewels prefer unidentified trade.
-      if(jewel || (!row && (knownGaps.has(item.id) || cached ||
-          (available.size && available.has(ninjaUniqueType(item.type) || "UniqueWeapons")))))tradeIds.add(item.id);
-      if(item.id==="Voices")continue;
+      if(!row || item.id==="Voices"){
+        if(available.size && available.has(ninjaUniqueType(item.type) || "UniqueWeapons"))gaps.add(item);
+        else complete=false;
+      }
+      if(jewel || gaps.has(item) || (!row && (knownGaps.has(item.id) || cached)))tradeIds.add(item.id);
+      // Voices has no comparable identified price. Other exclusive cards
+      // still use the normal market for sales, including historical prints.
       const offer=cached || row;
       const tier=offer?.divine>0 ? bands.findIndex(min=>offer.divine>=min) : item.tier ?? null;
+      // Keep catalogue entries, serials and historical sale prices. Exclude
+      // confirmed empty markets from every draw pool until a price returns.
+      if((!row || item.id==="Voices") && typeof cardUnlisted==="function" && cardUnlisted(item)){
+        unlisted.set(item.id,{tier,divine:offer?.divine,unlisted:true});
+        continue;
+      }
+      if(!canPull(item,0)){
+        specials.set(item.id,{tier,divine:offer?.divine});
+        continue;
+      }
       if(cached?.divine>0)traded++;
       else if(row)priced++;
       else if(tier!==null)fallback++;
-      const weight=tierWeights[tier] ?? UNKNOWN_WEIGHT;
+      const range=offer?.divine>0 ? brackets.ranges.findLast(row=>offer.divine>=row.min) :
+        brackets.offline[tier??tierWeights.length];
+      range.count++;
+      const {weight}=range;
       total+=weight;
       items.set(item.id,{tier,weight,divine:offer?.divine});
     }
-    return {items,total,priced,traded,tradeIds,fallback,expires,exaltedPerDivine:feed?.exaltedPerDivine,league:feed?.league,at:feed?.fetchedAt,tables:feed?.tables};
+    return {items,specials,total,priced,traded,tradeIds,gaps,unlisted,complete,fallback,expires,brackets,exaltedPerDivine:feed?.exaltedPerDivine,league:feed?.league,at:feed?.fetchedAt,tables:feed?.tables};
   }
   function syncMarket() {
     // SSE refreshes hourly. Allow one missed refresh, then use the offline tiers.
@@ -325,6 +415,7 @@
     if(market && Date.now()<market.expires && market.tables===feed?.tables && market.at===feed?.fetchedAt && market.league===league &&
        market.revision===revision && market.exaltedPerDivine===feed?.exaltedPerDivine && market.chaosPerDivine===feed?.chaosPerDivine)return false;
     market=priceTable(feed);
+    market.mirror=mirrorTable(market);
     market.league=league;
     market.revision=revision;
     market.chaosPerDivine=feed?.chaosPerDivine;
@@ -333,33 +424,39 @@
   function marketLabel(divine,rate){
     return divine>=1 || !(rate>0) ? amountText("divine",divine) : ex(divine*rate);
   }
+  const marketRow=id=>market.items.get(id) ?? market.specials.get(id) ?? market.unlisted.get(id);
   function dropInfo(item) {
-    if(item.bonus)return chanceText(currencyOdds()[item.art])+" per pack";
+    if(item.bonus){
+      const bonus=currencyOdds()[item.art],slot=currencyPackOdds()?.[item.art];
+      return [bonus && chanceText(bonus)+" per bonus",slot && chanceText(slot)+" per Currency Pack slot"].filter(Boolean).join(" · ") || "Waiting for currency prices";
+    }
     const trade=cachedTrade(item);
-    if(item.id==="Voices")return trade.source+" · 1 in "+VOICES_ONE_IN.toLocaleString("en-US")+" Special draws";
-    const now=market.items.get(item.id);
+    const now=marketRow(item.id);
+    if(now.unlisted)return "No listing · Currently out of packs";
     const price=trade?.source || (now.divine ? marketLabel(now.divine,market.exaltedPerDivine)+" market" : "");
-    return (price?price+" · ":"")+pct(now.weight,market.total)+" per SSE draw";
+    const chance=specialOnly.includes(item.id)?
+      "≈1 in "+Math.round(100*SPECIAL_INTERVAL/packs[0].special).toLocaleString("en-US")+" Standard Packs":
+      pct(now.weight,market.total)+" per SSE draw";
+    return (price?price+" · ":"")+chance;
   }
   function tierOdds() {
-    const counts=Array(bands.length+1).fill(0);
-    for(const item of market.items.values())counts[item.tier??bands.length]++;
+    const {low,high,offline}=market.brackets;
     const source=market.priced ?
       market.league+" · "+market.priced+" poe.ninja prices · "+new Date(market.at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}) :
       market.traded?market.league:"Offline tiers";
     find("basis").textContent=[source,market.traded && market.traded+" cached trade prices",market.fallback && market.fallback+" by PoE Ladder tier",
-      counts[bands.length] && counts[bands.length]+" unranked"].filter(Boolean).join(" · ");
+      offline.at(-1).count && offline.at(-1).count+" unranked",market.unlisted.size && market.unlisted.size+" unlisted"].filter(Boolean).join(" · ");
     const odds=currencyOdds();
-    find("currencyodds").innerHTML=units.map(u=>`<tr><td>${currency(u).name}</td><td>${money(u,1)}</td><td>${chanceText(odds[u])}</td></tr>`).join("");
-    find("voicesodds").innerHTML=packs.map(product=>
-      `<tr><th scope="row">${product.name}</th><td>1 in ${Math.round(VOICES_ONE_IN*100/product.special).toLocaleString("en-US")}</td></tr>`
-    ).join("");
-    find("bands").innerHTML=counts.map((count,i)=>{
-      const unknown=i===bands.length,weight=tierWeights[i]??UNKNOWN_WEIGHT;
-      const range=unknown?"No tier":i===0?"≥ "+bands[i]:i===bands.length-1?"< "+bands[i-1]:bands[i]+" to < "+bands[i-1];
-      return `<tr><th scope="row">${tierLabel(unknown?null:i)}</th><td>${range}</td><td>${count}</td>
-        <td>${count?pct(weight,market.total):"—"}</td><td>${pct(weight*count,market.total)}</td></tr>`;
-    }).join("");
+    find("currencyodds").innerHTML=bonusUnits.map(u=>`<tr><td>${currency(u).name}</td><td>${money(u,1)}</td><td>${chanceText(odds[u])}</td></tr>`).join("");
+    const weighted=currencyPackOdds();
+    find("weightedodds").innerHTML=units.map(u=>`<tr><td>${currency(u).name}</td><td>${money(u,1)}</td><td>${weighted?chanceText(weighted[u]):"—"}</td></tr>`).join("");
+    // Show the same rows and total used to draw regular items, including fallback weights.
+    const rows=ranges=>ranges.map(({label,count,weight})=>
+      `<tr${count?"":' class="uv-empty-range"'}><th scope="row">${esc(label)}</th><td>${count}</td>
+        <td>${weight}</td><td>${count?pct(weight,market.total):"—"}</td><td>${count?pct(weight*count,market.total):"—"}</td></tr>`).join("");
+    find("bands").innerHTML=rows(low)+rows(offline.filter(row=>row.count));
+    find("divbands").innerHTML=rows(high);
+    find("oddsrule").textContent="Chance per regular draw = card weight ÷ "+market.total.toLocaleString("en-US")+" total weight.";
   }
   function showRates(show) {
     if(show)tierOdds();
@@ -370,93 +467,205 @@
     else if(dialog.isConnected){openShop();find("odds").focus({preventScroll:true});}
   }
 
-  // SSE-only cards and currencies. The first nine items are always Standard.
-  // Percentages below are mutually exclusive rolls for the final card.
+  // Standard, Exalt and Divine packs keep nine Standard items and a final roll.
+  // These are the original final-slot intervals, before ticket selection.
   // Pack IDs also identify saved purchases and wrapper artwork.
+  const mirrorPack={id:"mirror",name:"Mirror Pack",orb:"mirror",divines:67,items:4,minDiv:5,holo:95,special:5};
+  const currencyPack={id:"currency",name:"Currency Pack",orb:"chaos",divines:5,items:10};
   const packs=[
-    {id:"standard",name:"Standard Pack",divines:1,holo:9.9,special:.1},
-    {id:"celestial",name:"Exalt Pack",orb:"exalted",divines:2,holo:38,special:2},
-    {id:"eclipse",name:"Divine Pack",orb:"divine",divines:3,holo:95,special:5}
+    {id:"standard",name:"Standard Pack",divines:1,items:10,holo:9.9,special:.1},
+    {id:"celestial",name:"Exalt Pack",orb:"exalted",divines:2,items:10,holo:38,special:2},
+    {id:"eclipse",name:"Divine Pack",orb:"divine",divines:3,items:10,holo:95,special:5},
+    currencyPack,mirrorPack
   ];
-  // The display is a single checkout for sealed Standard packs. Keep it
-  // out of the finish table and the wrapper shader's grade numbers.
-  const booster={id:"booster",name:"Booster Box",divines:15,size:18};
+  // The carton is taken from the front (last receipt) first. Keep the
+  // Currency Pack at the back so a price refresh can't block the other 17.
+  const boxContents=["currency",...Array(15).fill("standard"),"eclipse","celestial"];
+  const boxMix="15 Standard · 1 Exalt · 1 Divine · 1 Currency";
+  const booster={id:"booster",name:"Booster Box",divines:15,size:boxContents.length};
+  function nextMonday(at){
+    const date=new Date(at);
+    date.setDate(date.getDate()+7-(date.getDay()+6)%7);
+    date.setHours(0,0,0,0);
+    return date.getTime();
+  }
   const welcomePacks=[...Array(10).fill("standard"),"celestial","eclipse"];
   const offers=[...packs,booster];
   const packPrice=p=>money("divine",p.divines);
-  const packFor=box=>packs.find(p=>p.id===box?.purchase?.type) || packs[0];
+  // Legacy boxes do not have an inner pack type. Their 18 Standard
+  // receipts and the original timing of their purchases remain unchanged.
+  function packFor(box){
+    const purchase=box?.purchase;
+    const id=purchase?.type===booster.id?purchase.inside:purchase?.type;
+    return packs.find(p=>p.id===id) || packs[0];
+  }
   const queueFor=box=>box.purchase?.type===booster.id ? booster.id : packFor(box).id;
-  const packOdds=p=>finishes.map((finish,i)=>[finish.name,numberText([100-p.holo-p.special,p.holo,p.special][i])+"%"]);
-  const packContents=()=>["1 currency card",PACK_SIZE+" item cards"];
+  // Use the base market price at opening, before any foil bonus. A missing
+  // quote never qualifies, even for a Special ticket or an old offline tier.
+  function mirrorTable(source) {
+    const eligible=([,row])=>Number.isFinite(row.divine) && row.divine>=mirrorPack.minDiv;
+    const items=new Map([...source.items].filter(eligible));
+    const specials=new Map([...source.specials].filter(eligible));
+    let total=0;
+    for(const row of items.values())total+=row.weight;
+    return {items,specials,total};
+  }
+  function packUnavailable(p,stock) {
+    if(p===booster && stock?.boxReset>Date.now())return "Resets "+new Date(stock.boxReset).toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"})+".";
+    if(p===currencyPack && !currencyPackOdds())return (window.sseStartup?.standalone?"Waiting for all ":"Refresh Economy for all ")+units.length+" currency prices.";
+    if(p===mirrorPack && (!market.mirror.total || !(market.exaltedPerDivine>0)))return "Waiting for prices of 5 Div or more.";
+    return "";
+  }
+  function finishPercent(p,rank,eligible=market?.specials?.size ?? specialOnly.length){
+    const special=p.special*eligible/SPECIAL_INTERVAL;
+    return rank===2?special:rank===1?p.holo+p.special-special:100-p.holo-p.special;
+  }
+  function packOdds(p){
+    if(p===currencyPack)return [["Odds","By price"],["Duplicates","Possible"]];
+    if(p===mirrorPack)return [["Base value",p.minDiv+"+ Div"],["Each Special","≈1/"+Math.round(100*SPECIAL_INTERVAL/p.special).toLocaleString("en-US")],["Otherwise","Holofoil"]];
+    // A rounded percentage would make the rarest pulls read as zero.
+    const chance=finishPercent(p,2);
+    const oneIn=chance?"≈1/"+Math.round(100/chance).toLocaleString("en-US"):"—";
+    return [["Standard",numberText(finishPercent(p,0))+"%"],
+      ["Holofoil","≈"+numberText(finishPercent(p,1))+"%"],["Special Holofoil",oneIn]];
+  }
+  const packContents=p=>p===currencyPack?["11 currency cards",units.length+" currencies"]:["1 currency card",p.items+" item cards"];
+  const packOddsTitle=p=>p===currencyPack?"Draw rules":p===mirrorPack?"Per item slot":"Final item odds";
+  const packDetail=p=>p===currencyPack?"High values are rarer.":p===mirrorPack?"5 Div+ before foil":"Items 1–"+(p.items-1)+" are Standard.";
   function describeWrapper(wrap,p){
-    wrap.setAttribute("aria-description",packContents().join(" + ")+". Final item odds. "+
+    wrap.setAttribute("aria-description",packContents(p).join(" + ")+". "+packOddsTitle(p)+". "+
       packOdds(p).map(([label,percent])=>label+" "+percent).join(", ")+".");
   }
   const ex=n=>amountText("exalted",n);
   const finishBonus=[1,2,5];
   const fallbackOffers=[110,55,18,5,3,1];
+  // Each sold copy keeps its own payout. Replaying a receipt or undoing a
+  // linked trade never changes the currencies earned by another card.
+  function addCredit(funds,credit,n){
+    for(const u of units){
+      const ticks=credit[u]*n;
+      if(!Number.isSafeInteger(ticks) || !Number.isSafeInteger(funds[u]+ticks))return false;
+      funds[u]+=ticks;
+    }
+    return true;
+  }
   function offerFor(item,rank) {
-    if(item.bonus)return {amount:1,unit:item.art,source:"Currency card",priced:false};
+    const credit=wallet();
+    if(item.bonus){
+      credit[item.art]=SCALE;
+      return {amount:1,ticks:SCALE,unit:item.art,credit,source:"Currency card",priced:false};
+    }
     const trade=cachedTrade(item);
-    const data=trade || market.items.get(item.id);
+    const data=trade || marketRow(item.id);
     const rate=market.exaltedPerDivine;
     const value=trade?trade.value:data.divine*rate;
     const priced=Number.isFinite(value) && value>0;
     if(trade && !priced)return {amount:0,unit:"exalted",source:trade.source,priced:false,
-      unavailable:trade.at?"Refresh Economy":trade.source};
-    // Full credit through 10 ex. The reduced share above that and a cap
-    // keep one exceptional listing from funding unlimited packs.
-    const base=priced ? Math.min(500,Math.max(1,Math.round(Math.min(value,9+value*.1)))) :
-      fallbackOffers[data.tier] ?? 2;
+      unavailable:trade.at?(window.sseStartup?.standalone?"Waiting for rates":"Refresh Economy"):trade.source};
+    // Sub-Div offers keep the displayed Ex price and foil multiplier.
+    // Value large offers in Divines first to avoid rounding a whole Divine
+    // down to Exalts when the rate has more than two decimal places.
+    const bonus=finishBonus[rank],base=priced ? value : fallbackOffers[data.tier] ?? 2;
+    const cents=Math.round((base+Number.EPSILON*base)*100);
+    const perDiv=Math.round(rate*SCALE);
+    const ticks=priced && safeAmount(perDiv) && data.divine*bonus>=1 ?
+      Math.round(data.divine*bonus*perDiv) : (base<.01 ? Math.round(base*SCALE) : cents*(SCALE/100))*bonus;
+    if(!safeAmount(ticks))return {amount:0,unit:"exalted",source:"Price out of range",priced:false,
+      unavailable:"Price out of range"};
     const source=trade ? trade.source : data.divine ? marketLabel(data.divine,rate)+" market"+(priced?"":" · estimated offer") :
       data.tier==null ? "Unpriced estimate" : "Tier estimate";
-    return {amount:base*finishBonus[rank],unit:"exalted",source,priced};
+    const whole=safeAmount(perDiv)?Math.floor(ticks/perDiv):0;
+    credit.divine=whole*SCALE;
+    credit.exalted=whole?ticks-whole*perDiv:ticks;
+    return {amount:ticks/SCALE,ticks,unit:"exalted",credit,source,priced};
   }
 
-  // Keep the league quote separate from the reduced, finish-adjusted SSE
-  // payout. Refresh these labels without re-dealing the current card.
-  function cardPriceLine(item,rank,mode="pull"){
-    const compact=mode==="summary", inspect=mode==="inspect";
-    const trade=cachedTrade(item);
-    const pending=usesTrade(item) && cardTradePending(item);
-    const divine=trade?.divine ?? market.items.get(item.id)?.divine;
-    const rate=market.exaltedPerDivine;
-    let price=trade?.price;
-    if(!price && divine>0)price=divine<1 && rate>0 ?
-      {unit:"exalted",amount:divine*rate} : {unit:"divine",amount:divine};
-    const parts=[];
-    if(!item.bonus){
-      const source=trade?.at?"Trade":compact?"Market":"poe.ninja";
-      const at=trade?.at || market.at;
-      const detail=price?(trade?.at?"Trade":"poe.ninja")+" · "+new Date(at).toLocaleString():"";
-      const equivalent=!compact && price?.unit==="exalted" && divine>=.01 && divine<1 ?
-        ' <small class="uv-div-equivalent">('+esc(amountText("divine",divine))+')</small>':"";
-      const quote=price?'<span class="uv-value-label">'+source+'</span>'+money(price.unit,price.amount)+equivalent:
-        '<span class="uv-value-empty">No market price</span>';
-      parts.push('<span class="uv-market-value" title="'+esc(detail)+'">'+
-        (pending && !trade?.at?'<span class="uv-value-empty">Checking trade…</span>':quote)+'</span>');
+  function cardAmount(ticks){
+    const exalts=ticks/SCALE,rate=market.exaltedPerDivine;
+    return rate>0 && exalts>=rate?money("divine",exalts/rate):money("exalted",exalts);
+  }
+  // A pull, the results grid and Inspect share one finish-adjusted price.
+  // The sale review shows the actual currencies credited to the wallet.
+  function cardPriceLine(item,rank,mode="cards",offer=offerFor(item,rank),quantity=1){
+    const compact=mode==="summary",trade=cachedTrade(item);
+    const waiting=usesTrade(item) && cardTradePending(item) && !trade?.at;
+    if(waiting || (offer.unavailable && !trade?.price)){
+      return '<span class="uv-value-empty">'+(waiting?"Checking trade…":esc(offer.unavailable))+'</span>';
     }
-    if(!inspect){
-      const offer=offerFor(item,rank);
-      if(!offer.unavailable && (!pending || trade?.at)){
-        parts.push('<span class="uv-sell-value"><span class="uv-value-label">'+(compact?"SSE":"SSE offer")+
-          '</span>'+money(offer.unit,offer.amount)+'</span>');
-      }
-    }
-    return parts.join("");
+    const estimated=!item.bonus && !offer.priced && !offer.unavailable;
+    const price=offer.unavailable ? money(trade.price.unit,trade.price.amount) : item.bonus ? money(offer.unit,quantity) : cardAmount(offer.ticks);
+    const label=estimated?"Estimate":offer.unavailable?"Market value":"Sell value";
+    const source=item.bonus || estimated ? offer.source :
+      (trade?.at?"Trade":"poe.ninja")+" · "+new Date(trade?.at || market.at).toLocaleString();
+    const bonus=rank && !item.bonus && !offer.unavailable ? " · "+finishes[rank].name+" ×"+finishBonus[rank] : "";
+    const caption=compact ? (estimated?"≈":"") : '<span class="uv-value-label">'+label+'</span>';
+    return '<span class="uv-value-quote" title="'+esc(source+bonus)+'">'+caption+price+'</span>';
   }
   function paintPullPrices(){
-    if(!packRun?.cards)return;
+    const run=packRun;
+    if(!run?.cards)return;
+    const sold=run.cards.filter(card=>card.sale).length;
+    if(sold)find("pack").querySelector(".uv-pack-bar .uv-label").textContent=run.cards.length+" cards · "+sold+" sold";
     for(const node of find("pack").querySelectorAll("[data-pull-price]")){
-      const c=packRun.cards[Number(node.dataset.pullPrice)];
-      const html=cardPriceLine(collectible(c.item),savedFinish(c),packRun.phase);
+      const c=run.cards[Number(node.dataset.pullPrice)];
+      const item=collectible(c.item),rank=savedFinish(c);
+      const pick=node.closest("[data-pick]");
+      if(pick && c.sale){
+        if(!pick.disabled){
+          pick.disabled=true;
+          pick.setAttribute("aria-label",item.name+" · Sold");
+          pick.querySelector(".uv-pack-stamp").textContent="Sold";
+          node.innerHTML=item.bonus ? money(item.art,1) : payout(soldFunds(c.sale));
+        }
+        continue;
+      }
+      const offer=offerFor(item,rank),html=cardPriceLine(item,rank,run.phase,offer);
       if(node.innerHTML!==html)node.innerHTML=html;
+      if(!pick){
+        const sell=find("sellpull");
+        sell.disabled=!!c.sale || !offer.ticks || (usesTrade(item) && cardTradePending(item) && !cachedTrade(item)?.at);
+        run.shownTicks=offer.ticks;
+        run.shownCredit=offer.credit;
+        sell.title=sell.disabled?"":"Sell for "+fundsText(offer.credit);
+        sell.textContent=run.confirmSale?"Confirm sale":"Sell now";
+        sell.setAttribute("aria-describedby",run.confirmSale?"uv-pull-value uv-last-pull":"uv-pull-value");
+        find("lastpull").hidden=find("keeppull").hidden=!run.confirmSale;
+      }
     }
+  }
+  function sellPull(run){
+    if(run!==packRun || run.phase!=="cards" || view || shop || find("sellpull").disabled)return;
+    const c=run.cards[run.index],key=printKey(c.item,savedFinish(c));
+    const quote=run.confirmSale || quoteSale(new Map([[key,1]]),snapshot,"stash",c);
+    const same=quote && quote.lines[0].ticks===run.shownTicks && sameFunds(quote.credits,run.shownCredit);
+    if(same && quote.last && !run.confirmSale){
+      run.confirmSale=quote;
+      paintPullPrices();
+      find("keeppull").focus({preventScroll:true});
+      return;
+    }
+    run.confirmSale=null;
+    try {
+      if(!same || !sellCards(quote)){
+        refresh(true);
+        showToast("Price or ownership changed. Check the updated offer.");
+        return;
+      }
+    }catch{
+      paintPullPrices();
+      showToast("Couldn’t save the sale. Your card and balance are unchanged.");
+      return;
+    }
+    refresh(true);
+    paintPackCount();
+    showToast("Sold "+collectible(c.item).name+" for "+fundsText(quote.credits)+".");
+    showPackCard(run,run.index+1);
   }
 
   // Quotes bind to individual receipts, prices, and the last-copy warning.
   // No mutation until the confirmation has been checked against current data.
-  function quoteSale(cart,stock,scope="all") {
+  function quoteSale(cart,stock,scope="all",pull) {
+    syncMarket();
     const lines=[],credits=wallet();
     let quantity=0,last=0;
     const book=readBinder(stock.counts);
@@ -466,8 +675,11 @@
       const {item,rank}=print;
       const copies=stock.counts.get(item.id).byFinish[rank];
       if (n>copies.length) return;
-      const {amount,unit,source,priced}=offerFor(item,rank);
-      if(!amount)return;
+      // A result-screen sale always includes this exact pull. Only currency
+      // cards can add other loose copies from the same print.
+      if(pull && (scope!=="stash" || cart.size!==1 || (n!==1 && !item.bonus) || !copies.includes(pull) || pull.sale))return;
+      const {ticks,unit,credit,source,priced}=offerFor(item,rank);
+      if(!ticks)return;
       const final=n===copies.length;
       if (final) last++;
       const filed=book.locations.get(key)||[], slot=filed[0];
@@ -477,29 +689,31 @@
       // pocket it would empty so a changed placement invalidates the quote.
       let unfile=filed.slice(0,scope==="binder"?n:Math.max(0,n-loose));
       if(Number.isInteger(scope)){
-        if(!filed.includes(scope) || n!==1)return;
-        unfile=[scope];
+        if(!filed.includes(scope) || (n!==1 && !item.bonus))return;
+        // Currency is sold loose first, including when opened from a pocket.
+        unfile=item.bonus?[scope,...filed.filter(pos=>pos!==scope)].slice(0,unfile.length):[scope];
       }
       const sleeve=final ? sleeveFor(key).id : null;
       const fit=final && sleeve!=="bare" ? sleeveFitFor(key) : null;
       quantity+=n;
-      credits[unit]+=amount*n*SCALE;
-      lines.push({key,item,rank,n,amount,unit,source,priced,slot,unfile,sleeve,fit,final,copies:copies.slice(-n)});
+      if(!addCredit(credits,credit,n))return;
+      const selected=copies.slice(-n);
+      if(pull && !selected.includes(pull))selected[0]=pull;
+      lines.push({key,item,rank,n,ticks,unit,credit,source,priced,slot,unfile,sleeve,fit,final,copies:selected});
     }
     if (lines.length && units.every(u=>Number.isSafeInteger(stock.funds[u]+credits[u])))
-      return {scope,lines,quantity,last,credits,funds:stock.funds,total:credits.exalted/SCALE};
+      return {scope,pull,lines,quantity,last,credits,funds:stock.funds};
   }
   function sellCards(quote) {
     if (activeGame()!=="poe2" || !quote?.lines?.length) return false;
-    syncMarket();
     const stock=inventory(collectionReceipts());
     const cart=new Map(quote.lines.map(line=>[line.key,line.n]));
-    const live=quoteSale(cart,stock,quote.scope);
+    const live=quoteSale(cart,stock,quote.scope,quote.pull);
     if (!live || live.lines.length!==quote.lines.length || !sameFunds(live.funds,quote.funds) ||
         !sameFunds(live.credits,quote.credits) || live.last!==quote.last) return false;
     for (const [i,line] of live.lines.entries()) {
       const before=quote.lines[i];
-      if (line.amount!==before.amount || line.final!==before.final || line.slot!==before.slot ||
+      if (line.ticks!==before.ticks || line.unit!==before.unit || !sameFunds(line.credit,before.credit) || line.final!==before.final || line.slot!==before.slot ||
           line.sleeve!==before.sleeve || line.fit!==before.fit || line.source!==before.source ||
           line.unfile.length!==before.unfile.length || line.unfile.some((slot,j)=>slot!==before.unfile[j]) ||
           line.copies.some((card,j)=>card!==before.copies[j] || card.sale)) return false;
@@ -514,7 +728,8 @@
         delete sleeves[line.key];
         delete sleeveFits[line.key];
       }
-      for(const card of line.copies)card.sale=line.item.bonus ? {unit:line.unit,amount:1,at} : {exalts:line.amount,at};
+      for(const card of line.copies)card.sale=line.item.bonus ? {unit:line.unit,amount:1,at} :
+        {divines:line.credit.divine/SCALE,exaltedTicks:line.credit.exalted,at};
     }
     try { saveBinder({slots,sleeves,sleeveFits}); }
     catch (e) {
@@ -523,25 +738,36 @@
     }
     return true;
   }
+  function soldFunds(sale){
+    // Older receipts contain whole Exalts or just exaltedTicks.
+    const whole=sale.divines??0;
+    if(!Number.isSafeInteger(whole) || whole<0)return;
+    const divine=whole*SCALE;
+    const exalted=sale.exaltedTicks ?? (safeAmount(sale.exalts)?sale.exalts*SCALE:0);
+    if(!Number.isSafeInteger(divine) || !Number.isSafeInteger(exalted) || exalted<0 || !(divine || exalted))return;
+    return {divine,exalted};
+  }
   function buyPack(id,payment) {
     if(activeGame()!=="poe2" || payment?.id!==id || payment.needed!==0)return false;
     const product=offers.find(p=>p.id===id);
+    syncMarket();
+    if(!product || packUnavailable(product))return false;
     const stock=inventory(collectionReceipts());
-    const live=paymentFor(product,stock);
-    if(!live || live.needed || live.cost!==payment.cost || live.change!==payment.change ||
-       !sameFunds(live.funds,payment.funds) || !sameFunds(live.debits,payment.debits) ||
-       !sameFunds(live.usedRates,payment.usedRates))return false;
-    // One atomic save. Only the first pack carries the charge and change.
-    // Each sealed pack has its own seed, retained when it is opened.
+    const live=paymentFor(product,stock,payment.quantity);
+    if(!live || live.quantity!==payment.quantity || live.needed || live.cost!==payment.cost ||
+       !payment.funds || !sameFunds(live.funds,payment.funds))return false;
+    // Only the first pack carries the order charge. Older mixed-currency
+    // receipts are still replayed unchanged by inventory().
     const purchase={type:id,unit:"divine",cost:live.cost};
-    if(live.debits.divine!==live.cost){
-      purchase.debits=live.debits;
-      purchase.change=live.change;
-    }
     const at=Date.now();
-    const rows=Array.from({length:product.size || 1},(_,i)=>({
-      at,uniqueBox:{seed:crypto.getRandomValues(new Uint32Array(1))[0],purchase:i?{type:id}:purchase}
-    }));
+    // Store the reset on the paid receipt. Opening, selling or trading
+    // the contents cannot reset the limit. A failed save consumes nothing.
+    if(product===booster)purchase.nextBoxAt=nextMonday(at);
+    const rows=Array.from({length:live.quantity*(product.size || 1)},(_,i)=>{
+      const receipt=i?{type:id}:purchase;
+      if(product===booster)receipt.inside=boxContents[i];
+      return {at,uniqueBox:{seed:crypto.getRandomValues(new Uint32Array(1))[0],purchase:receipt}};
+    });
     return saveBinder({packs:[...rows,...timedCardPacks()]});
   }
 
@@ -569,16 +795,16 @@
       funds[swap.from]-=swap.debit;
       funds[swap.to]+=swap.credit;
     }
-    let sealed = 0, next, nextAt = Infinity, foils = 0, spares = 0, carton;
+    let sealed = 0, next, nextAt = Infinity, foils = 0, spares = 0, carton, boxReset=0;
     for (const row of logs) {
       const box = row?.uniqueBox;
       if (!validBox(box)) continue;
       // Purchases keep their paid price when opened. A sale only pays while
       // its underlying receipt remains valid, including chained trade rewards.
       const {exalts:paid,debits,change}=box.purchase || {};
-      if (debits && units.every(u=>Number.isSafeInteger(debits[u]) && debits[u]>=0) &&
+      if (debits && units.every(u=>Number.isSafeInteger(debits[u]??0) && (debits[u]??0)>=0) &&
           units.some(u=>debits[u]>0) && Number.isSafeInteger(change) && change>=0) {
-        for(const unit of units)funds[unit]-=debits[unit];
+        for(const unit of units)funds[unit]-=debits[unit]??0;
         funds.exalted+=change;
       } else if (safeAmount(paid) && safeAmount(paid*SCALE)) funds.exalted-=paid*SCALE;
       else if (units.includes(box.purchase?.unit) && safeAmount(box.purchase.cost)) funds[box.purchase.unit]-=box.purchase.cost;
@@ -586,14 +812,18 @@
       // the price and the physical state of the box, even after reload.
       const boxed=box.purchase?.type===booster.id;
       if(boxed){
+        if(box.purchase.cost && safeAmount(box.purchase.nextBoxAt))boxReset=Math.max(boxReset,box.purchase.nextBoxAt);
         if(!carton || box.purchase.cost || row.at!==carton.at || carton.size>=booster.size){
           const stage=box.purchase.carton;
-          carton={receipt:box.purchase,at:row.at,size:0,remaining:0,
+          carton={receipt:box.purchase,at:row.at,size:0,remaining:0,contents:[],
             stage:stage==="bare" || stage==="open"?stage:"wrapped"};
         }
         carton.size++;
         if(box.item)carton.stage="open";
-        else carton.remaining++;
+        else {
+          carton.contents.push(packFor(box).id);
+          carton.remaining++;
+        }
       }
       if (!box.item) {
         sealed++;
@@ -609,18 +839,22 @@
         }
         queue.set(id,entry);
       } else {
-        if (!pool.has(cardId(box.item)))continue;
+        const product=packFor(box);
+        const accepts=product===currencyPack ?
+          c=>currencies.has(c.item) && savedFinish(c)===0 :
+          c=>pool.has(cardId(c.item));
+        if(!accepts(box))continue;
         const at=Number.isSafeInteger(box.openedAt)?box.openedAt:Number.isFinite(row.at)?row.at:0;
         available.add(box);
         acquired.set(box,at+.5);
-        if (Array.isArray(box.extraCards) && box.extraCards.length===PACK_SIZE-1){
+        if (Array.isArray(box.extraCards) && box.extraCards.length===product.items-1){
           // A previously opened pack has no bonus. Never mint one on reload.
           const bonus=box.bonus;
           if(bonus && bonus.seed===box.seed && !bonus.foil && currencies.has(bonus.item)){
             available.add(bonus);
             acquired.set(bonus,at);
           }
-          for(const [i,card] of box.extraCards.entries())if(validBox(card) && pool.has(cardId(card.item))){
+          for(const [i,card] of box.extraCards.entries())if(validBox(card) && accepts(card)){
             available.add(card);
             acquired.set(card,at+(i+1)/32);
           }
@@ -651,9 +885,13 @@
         funds[bonus.art]+=SCALE;
         continue;
       }
-      if (!bonus && safeAmount(box.sale?.exalts) && safeAmount(box.sale.exalts*SCALE)) {
-        funds.exalted+=box.sale.exalts*SCALE;
-        continue;
+      if (!bonus && box.sale) {
+        const paid=soldFunds(box.sale);
+        if(paid) {
+          funds.divine+=paid.divine;
+          funds.exalted+=paid.exalted;
+          continue;
+        }
       }
       const count = counts.get(cardId(box.item)) || {copies:0, foil:0, best:0, versions:0, byFinish:[]};
       const rank = savedFinish(box);
@@ -669,7 +907,7 @@
       }
       counts.set(cardId(box.item), count);
     }
-    return { acquired, counts, sealed, next, foils, spares, queue, funds, balance:funds.exalted/SCALE };
+    return { acquired, counts, sealed, next, foils, spares, queue, boxReset, funds, balance:funds.exalted/SCALE };
   }
 
   function mixSeed(seed) {
@@ -677,8 +915,12 @@
     index = Math.imul(index ^ (index >>> 15), 0x846ca68b);
     return (index ^ (index >>> 16)) >>> 0;
   }
-  function reward(seed, foilChance=FOIL_CHANCE, product=packs[0]) {
-    syncMarket();
+  function reward(seed, foilChance=FOIL_CHANCE, product=packs[0], table) {
+    if(!table){
+      syncMarket();
+      table=product===mirrorPack?market.mirror:market;
+    }
+    if(!table.total)return;
     let rank=0;
     if(product!==packs[0]){
       const percent=seed/4294967296*100;
@@ -686,29 +928,61 @@
     }else if(foilChance){
       rank=finishes.indexOf(rollFinish(seed * (FOIL_CHANCE/foilChance)));
     }
-    // The first nine items and all other non-Special draws use only the
-    // regular table. This never takes a ticket away from a pack's foil odds.
-    // Each Special interval is contiguous in the uniform seed space. Pick
-    // one ticket in each block rather than rescaling the pool of other IDs.
-    if(rank===2 && seed%VOICES_ONE_IN===0){
-      const {divine,at}=cachedTrade(pool.get("Voices"));
-      return {item:"Voices",foil:true,finish:"gold",draw:{tier:null,weight:1,total:VOICES_ONE_IN,divine,at,league:market.league}};
+    // Reserve these positions only within the Special interval. Regular
+    // cards and value-weighted trades cannot bypass the finish restriction.
+    const exclusive=rank===2 && specialOnly[seed%SPECIAL_INTERVAL];
+    const specials=table.specials || market.specials;
+    if(exclusive && specials.has(exclusive)){
+      const data=specials.get(exclusive);
+      return {item:exclusive,foil:true,finish:"gold",draw:{tier:null,weight:1,total:specials.size,
+        divine:data.divine,at:data.at??market.at,league:market.league}};
     }
-    let ticket=mixSeed(seed)/4294967296*market.total;
+    if(rank===2)rank=1;
+    let ticket=mixSeed(seed)/4294967296*table.total;
     let item;
-    for (const [id,drop] of market.items) {
+    for (const [id,drop] of table.items) {
       item=id;
       ticket-=drop.weight;
       if(ticket<0)break;
     }
-    const drop=market.items.get(item);
+    const drop=table.items.get(item);
     return {item,foil:rank>0,finish:finishes[rank].id,
-      draw:{...drop,total:market.total,league:market.league,at:market.at}};
+      draw:{...drop,total:table.total,league:market.league,at:market.at}};
+  }
+
+  // Riskier trade-ins shift the regular item draw toward higher prices.
+  // Halve the weight at half the average input value. Above that point
+  // weight recovers smoothly, so more value always favours pricier items.
+  // The trade's finish and the reserved Special tickets are independent.
+  const tradeThresholds=[1,5,20];
+  function tradeCredit(item,rank){
+    const offer=offerFor(item,rank);
+    return offer.priced && market.exaltedPerDivine>0 ? offer.ticks : 0;
+  }
+  function tradeTable(inputs){
+    let ticks=0,unpriced=0;
+    for(const box of inputs){
+      const credit=tradeCredit(pool.get(cardId(box.item)),savedFinish(box));
+      ticks+=credit;
+      if(!credit)unpriced++;
+    }
+    const mean=ticks ? ticks/SCALE/market.exaltedPerDivine/TRADE_SIZE : 0;
+    const items=new Map(),chances=tradeThresholds.map(()=>0);
+    let total=0;
+    for(const [id,drop] of market.items){
+      // Never promote an unpriced output based on an offline tier.
+      const price=Math.max(.001,drop.divine || 0);
+      const weight=drop.weight/(1+(mean/(2*price))**2);
+      total+=weight;
+      items.set(id,{...drop,weight});
+      tradeThresholds.forEach((min,i)=>{if(drop.divine>=min)chances[i]+=weight;});
+    }
+    return {market,items,ticks,unpriced,total,chances:chances.map(w=>w/total)};
   }
 
   // No card moves until confirmation. Re-read the logs in case a kill was
   // removed or the collection changed while the selection was on screen.
-  function tradeCopies(inputs) {
+  function tradeCopies(inputs,review) {
     if (activeGame()!=="poe2" || inputs.length!==TRADE_SIZE || new Set(inputs).size!==TRADE_SIZE) return;
     const {counts} = inventory(collectionReceipts());
     const book=readBinder(counts),spending=new Set(inputs);
@@ -718,8 +992,11 @@
       const keep=book.locations.get(printKey(cardId(box.item),rank))?.length||1;
       if(!copies?.includes(box) || copies.filter(copy=>!spending.has(copy)).length<keep)return;
     }
+    syncMarket();
+    const table=tradeTable(inputs);
+    if(review && (review.market!==table.market || review.ticks!==table.ticks || review.unpriced!==table.unpriced))return;
     const seed = crypto.getRandomValues(new Uint32Array(1))[0];
-    const result = {seed,openedAt:Date.now(),...reward(seed,TRADE_FOIL_CHANCE)};
+    const result = {seed,openedAt:Date.now(),...reward(seed,TRADE_FOIL_CHANCE,packs[0],table)};
     const id = crypto.randomUUID();
     const previous = inputs.map(box=>box.trade);
     inputs.forEach((box,i)=>{ box.trade = i===0 ? {id,result} : {id}; });
@@ -755,18 +1032,39 @@
   }
 
 
-  // The original seed stays on the last card, keeping its item and finish
-  // odds. The other nine draws can repeat and always use Standard stock.
-  const PACK_SIZE=10;
-  const CARDS_PER_PACK=PACK_SIZE+1; // The currency bonus opens first.
-  function packCards(seed,product=packs[0]) {
-    const cards=[];
-    for(let i=1;i<PACK_SIZE;i++){
-      const cardSeed=(seed+Math.imul(i,0x9e3779b9))>>>0;
-      const {item}=reward(cardSeed,0);
-      cards.push({seed:cardSeed,item,foil:false,finish:"standard"});
+  // Preserve existing seeds and the last card's full receipt. All four Mirror
+  // slots roll against the same filtered snapshot, including the Special draw.
+  function packCards(seed,product=packs[0],chances,odds) {
+    syncMarket();
+    if(packUnavailable(product))return;
+    if(product===currencyPack){
+      odds??=currencyPackOdds();
+      if(!odds)return;
+      // The bonus receipt uses the original seed. Salt every other draw,
+      // including the last, while preserving the outer receipt's seed.
+      return Array.from({length:product.items},(_,i)=>{
+        const roll=currencyCard((seed+Math.imul(i+1,0x9e3779b9))>>>0,odds);
+        if(chances)chances[i+1]=odds[collectible(roll.item).art];
+        if(i===product.items-1)roll.seed=seed;
+        return roll;
+      });
     }
-    cards.push({seed,...reward(seed,FOIL_CHANCE,product)});
+    const mirror=product===mirrorPack,table=mirror?market.mirror:market;
+    const cards=[];
+    for(let i=1;i<=product.items;i++){
+      const last=i===product.items;
+      const offset=(seed+Math.imul(i,0x9e3779b9))>>>0;
+      const cardSeed=last?seed:mirror?mixSeed(offset):offset;
+      const roll=last || mirror;
+      const {draw,...card}=reward(cardSeed,roll?FOIL_CHANCE:0,roll?product:packs[0],table);
+      if(chances){
+        const finish=roll?finishPercent(product,savedFinish(card),table.specials.size)/100:1;
+        chances[i]=finish*draw.weight/draw.total;
+      }
+      const entry={seed:cardSeed,...card};
+      if(last)entry.draw=draw;
+      cards.push(entry);
+    }
     return cards;
   }
   // Unwrapping and lifting the lid only advance the presentation. No
@@ -787,22 +1085,42 @@
   }
   // Only a completed tear spends a pack. The last card keeps the original
   // receipt shape, so old single-card rewards and trades need no migration.
-  function collectPack(sealed,stock) {
+  function collectPack(sealed,stock,chances) {
     if(activeGame()!=="poe2" || !sealed || sealed.item)return;
     const product=packFor(sealed);
     const receipts=collectionReceipts();
     if((stock || inventory(receipts)).queue.get(queueFor(sealed))?.next!==sealed)return;
     const log=receipts.find(row=>row?.uniqueBox===sealed);
-    const cards=packCards(sealed.seed,product);
-    const bonus=currencyCard(sealed.seed);
+    const odds=product===currencyPack?currencyPackOdds():currencyOdds();
+    if(!odds)return;
+    const cards=packCards(sealed.seed,product,chances,odds);
+    if(!cards)return;
+    const bonus=currencyCard(sealed.seed,odds);
+    if(chances)chances[0]=odds[collectible(bonus.item).art];
     log.uniqueBox={...sealed,openedAt:Date.now(),...cards.at(-1),extraCards:cards.slice(0,-1),bonus};
     try { save(); }
     catch(error) { log.uniqueBox=sealed;throw error; }
-    return [bonus,...cards];
+    return [bonus,...log.uniqueBox.extraCards,log.uniqueBox];
   }
   let view = null, focusReturn, tooltipTarget, surface, hoverTimer, stashPreview;
   const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   let packRun=null;
+  // The desktop host can park a still-visible WebView off screen. Listen
+  // for both signals, independently of the collection clock and price cache.
+  const cardHidden=()=>document.hidden || (typeof companionVisible!=="undefined" && !companionVisible);
+  function onCardVisibility(listener,options){
+    document.addEventListener("visibilitychange",listener,options);
+    document.addEventListener("sse-companion-visibility",listener,options);
+  }
+  function syncCardVisibility(){
+    if(!dialog?.isConnected)return;
+    const hidden=cardHidden();
+    dialog.toggleAttribute("data-paused",hidden);
+    if(!hidden && packRun?.resumeSpark){
+      packRun.frame=requestAnimationFrame(packRun.resumeSpark);
+      packRun.resumeSpark=null;
+    }
+  }
   // Separate printed faces keep the logo readable when the wrapper turns.
   const wrapArt=back=>`<span class="uv-wrapper-art ${back?"uv-foil-back":"uv-foil-front"}" aria-hidden="true">
     <span class="uv-wrap-image"></span>
@@ -859,6 +1177,7 @@
     };
     function clear(){
       cancelAnimationFrame(frame);
+      if(!host.hasAttribute("data-turning"))return;
       host.style.removeProperty("--hand-turn");
       host.removeAttribute("data-turning");
       rotate?.(null);
@@ -897,7 +1216,8 @@
       e.stopImmediatePropagation();
       if(!swallow){
         swallow=true;
-        hideHint();press?.release();surface?.clear();
+        // A card keeps its live relief throughout the grip, including a cancelled turn.
+        hideHint();press?.release();
         host.setAttribute("data-turning","");
       }
       grip.delta=travel(e);
@@ -939,11 +1259,12 @@
     const run=packRun;
     if(!run)return;
     run.sleeve?.dispose();
+    run.alerts?.dispose();
     packRun=null;
     cancelAnimationFrame(run.frame);
     clearTimeout(run.timer);
     const scene=find("pack");
-    press?.clear(scene);
+    press?.clear(scene);surface?.clear();
     scene.hidden=true;scene.replaceChildren();
     dialog.classList.remove("uv-showing");
     find("main").hidden=false;
@@ -993,23 +1314,24 @@
     scene.hidden=false;
     scene.innerHTML=`
       <div class="uv-pack-bar">
-        <button type="button" class="uv-back" data-v-packexit>‹ Collection</button>
+        <button type="button" class="uv-back" data-v-packexit>Collection</button>
         <span class="uv-label">Booster Box · ${carton.remaining} sealed packs</span>
       </div>
       <div class="uv-carton-scene">
         <div class="uv-ripper" data-v-carton aria-hidden="true">
-          <span class="uv-wrap-turn">${cartonArt(carton.remaining)}</span>
+          <span class="uv-wrap-turn">${cartonArt(carton.remaining,false,carton.contents)}</span>
         </div>
         <div class="uv-pack-instructions">
           <p role="status" data-v-boxnote></p>
           <button type="button" class="uv-button uv-open" data-v-boxaction></button>
         </div>
       </div>`;
+    prepareBoxPrints(carton.contents);
     const wrap=find("carton"),button=find("boxaction"),note=find("boxnote");
     find("packexit").onclick=endPack;
     function show(){
       note.textContent=stage==="wrapped"?"Pull the gold tab to the left.":stage==="bare"?
-        "Lift the front flap to open the box.":"Take a sealed Standard pack.";
+        "Lift the front flap to open the box.":"Take the "+packFor(sealed).name+".";
       button.textContent=boxAction({stage});
       poseCarton(wrap,position);
       busy=false;
@@ -1077,10 +1399,449 @@
     show();
     button.focus({preventScroll:true});
   }
+  // A missing category means the feed is incomplete. Don't turn an outage
+  // into hundreds of trade queries or open a pack at fallback weights.
+  function packPricesAvailable(){
+    return market.complete && currencyRates().divine>0;
+  }
+  function stillMissing(item){
+    if(!cardsEnabled())return false;
+    syncMarket();
+    return packPricesAvailable() && market.gaps.has(item);
+  }
+  // Only the first pass in a league holds packs. New quotes continue to update
+  // the next draw, while an empty refresh keeps the last successful price.
+  function packPriceStatus(){
+    const first=!cardCacheReady();
+    if(!packPricesAvailable()){
+      if(!first)return;
+      return {detail:prices.status==="loading" || prices.filling?"Updating poe.ninja…":"Waiting for poe.ninja"};
+    }
+    const missing=[];
+    let conversion;
+    for(const item of market.gaps){
+      const state=packTradeState(item);
+      if(state.unlisted)continue;
+      if(!state.priced)missing.push({item,...state});
+      else if(!(marketRow(item.id)?.divine>0))conversion=item;
+    }
+    if(!missing.length){
+      if(conversion && first)return {detail:"Waiting for currency rates",names:conversion.name};
+      if(first)cardCacheReady(true);
+      return;
+    }
+    const total=market.gaps.size,done=total-missing.length;
+    const names=missing.map(row=>row.item.name+" · "+(row.pending?"Checking…":row.status || "Queued")).join("\n");
+    const result=detail=>first?{done,total,detail,names}:undefined;
+    if(!window.chrome?.webview)return result("Desktop app required");
+    if(window.navigator?.onLine===false)return result("Waiting for connection");
+    const now=Date.now();
+    if(missing.some(row=>row.blocked)){
+      const next=missing.reduce((a,b)=>a.retryAt<=b.retryAt?a:b);
+      const blocked={done,total,detail:"Trade blocked",names};
+      if(!missing.some(row=>row.pending) && Math.max(cardTradeStart(),next.retryAt)<=now)blocked.retry=next.item;
+      return blocked;
+    }
+    for(const {item,retryAt,pending} of missing){
+      if(!pending && retryAt<=now)queueCardTrade(item,stillMissing,true);
+    }
+    return result();
+  }
+
+  const priceMeter=slot=>`<div class="uv-price-meter" data-v-${slot} hidden>
+    <div role="status">Loading pack drop rates</div>
+    <progress aria-label="Pack drop rates" data-v-${slot}bar></progress>
+    <button type="button" class="uv-button" data-v-${slot}retry hidden>Retry</button>
+  </div>`;
+  function paintPriceMeter(slot,status){
+    const meter=find(slot);
+    meter.hidden=!status;
+    if(!status)return;
+    // Keep the visible meter quiet during waits. Hover for individual results.
+    meter.title=[status.detail,status.names].filter(Boolean).join("\n");
+    const bar=find(slot+"bar");
+    if(status.total){
+      bar.max=status.total;
+      bar.value=status.done;
+    }else bar.removeAttribute("value");
+    const retry=find(slot+"retry");
+    retry.hidden=!status.retry;
+    retry.onclick=status.retry?()=>{
+      retry.hidden=true;
+      void checkUniqueTrade(status.retry,false,true,true);
+    }:null;
+  }
+  const tearHint="Turn the pack over for odds. Drag across the top seam to open it.";
+  function updatePackLock(){
+    if(!cardsEnabled())return false;
+    syncMarket();
+    const status=packPriceStatus(), locked=!cardCacheReady();
+    paintPriceMeter("packprices",status);
+    if(snapshot?.queue.size===1 && !snapshot.queue.has(booster.id)){
+      const action=find("open"), product=packFor(snapshot.next);
+      const label=locked?"View pack":"Open "+(product===packs[0]?"pack":product.name);
+      if(action.textContent!==label)action.textContent=label;
+    }
+    if(packRun?.phase==="sealed"){
+      paintPriceMeter("wrapprices",status);
+      const tear=find("tear");
+      const reason=locked?"You can browse the binder while drop rates load.":packUnavailable(packRun.product);
+      const note=find("ripnote");
+      if(!!reason!==tear.disabled || (reason && note.textContent!==reason))note.textContent=reason||tearHint;
+      if(tear.disabled!==!!reason){
+        tear.disabled=!!reason;
+        tear.textContent=reason?"Pack sealed":"Tear open";
+      }
+      return !reason;
+    }
+    return !locked;
+  }
+
+  // Unique rules in filter order. Only the socketed Ring rule can precede
+  // these two base lists. All remaining unique rules play the same alert.
+  const topUniqueBases=new Set([
+    "Aberrant Sledge","Abyss Tablet","Adorned Coat","Array Buckler","Assassin Garb","Blacksteel Tower Shield",
+    "Chain Tiara","Commander Sword","Conqueror Plate","Desolate Crossbow","Emerald","Engraved Bracers",
+    "Explorer Armour","Fanatic Bow","Fierce Greathelm","Furtive Wraps","Gargantuan Mana Flask","Garment",
+    "Giant Maul","Glacial Fortress","Golden Charm","Grand Manchettes","Heartwood Shortbow","Heroic Armour",
+    "Incense Relic","Intricate Crest Shield","Lamellar Mail","Lattice Sandals","Lavish Crown","Mail Belt",
+    "Maji Platemail","Morning Star","Ornate Gauntlets","Ornate Ringmail","Perching Staff","Plumed Cap",
+    "Primed Quiver","Pronged Spear","Ring","Riveted Mitts","Ruby","Runic Fork","Sanctuary Sword","Sapphire",
+    "Shrine Sceptre","Silver Charm","Siphoning Wand","Stoic Sceptre","Stone Charm","Tethering Bands",
+    "Thawing Charm","Time-Lost Diamond","Totemic Greatclub","Tribal Bow","Twilight Longsword","Two-Stone Ring",
+    "Ultimate Mana Flask","Unset Ring","Vase Relic","Veridical Chain","Viper Cap"
+  ]);
+  const secondUniqueBases=new Set([
+    "Amethyst Charm","Ancestral Mail","Ancient Mail","Anemic Flask","Antidote Charm","Antler Focus",
+    "Ashbark Talisman","Barbed Spear","Bloodletting Dagger","Bold Sabatons","Braced Sabatons","Brimmed Helm",
+    "Broadhead Quiver","Champion Cuirass","Changeling Talisman","Chieftain Cuirass","Chronal Sceptre",
+    "Cinched Boots","Cleric Vestments","Corsair Cap","Corvus Mantle","Crucible Tower Shield","Crumbling Maul",
+    "Decorated Helm","Deified Crest Shield","Delirium Tablet","Diamond","Double Belt","Doubled Gauntlets",
+    "Dousing Charm","Druidic Staff","Dualstring Bow","Emblem Crest Shield","Embroidered Gloves",
+    "Engraved Focus","Face Mask","Feathered Tiara","Featherweight Boots","Felt Cap","Fine Belt","Fine Bracers",
+    "Flanged Mace","Frayed Shoes","Frigid Wand","Fur Plate","Gauze Wraps","Gelid Staff","Gilded Vestments",
+    "Gladiator Armour","Gold Circlet","Goldcast Cuffs","Grand Regalia","Grand Spear","Greatbow","Heavy Bow",
+    "Heavy Crown","Helix Spear","Heraldric Tower Shield","Hooded Mask","Iron Buckler","Iron Cuirass",
+    "Iron Greaves","Ironclad Vestments","Irradiated Tablet","Jade Tiara","Kalguuran Forgehammer","Lace Hood",
+    "Layered Gauntlets","Lazuli Ring","Leatherbound Hood","Lizardscale Boots","Loaded Belt","Magus Tiara",
+    "Mail Vestments","Marabout Garb","Martyr Crown","Monument Greaves","Ornate Buckler","Overseer Tablet",
+    "Pathfinder Coat","Pauascale Gloves","Penetrating Quiver","Pilgrim Vestments","Plate Belt","Pointed Maul",
+    "Primal Markings","Primordial Blade","Pyrophyte Staff","Quilted Vest","Ravenous Staff","Reckoner Jacket",
+    "Recurve Bow","Ringmail Gauntlets","Ritual Tablet","Roaring Staff","Rope Cuffs","Ruby Charm",
+    "Sacral Quiver","Sacred Focus","Scale Mail","Scalper's Jacket","Scarlet Pendant","Scholar's Raiment",
+    "Seaglass Spear","Seal Relic","Searing Wand","Secured Leggings","Serpentscale Coat","Shaman Mantle",
+    "Shortbow","Shrouded Vest","Sickle Sword","Smuggler Coat","Sombre Gloves","Spined Bracers","Spiral Wraps",
+    "Spiritbone Crown","Staunching Charm","Stellar Amulet","Stitched Gloves","Stocky Mitts","Stone Greaves",
+    "Strider Vest","Studded Greatclub","Suede Bracers","Tapestry Relic","Tattered Robe","Tempered Mitts",
+    "Temple Tablet","Threaded Shoes","Tideseer Mantle","Timeless Jewel","Topaz Charm","Torn Gloves",
+    "Toxic Quiver","Transcendent Mana Flask","Tribal Mask","Trimmed Greaves","Twisted Wand",
+    "Ultimate Life Flask","Veiled Mask","Velvet Cap","Venerable Defender","Vermeil Circlet","Vicious Talisman",
+    "Visceral Quiver","Volant Quiver","Voodoo Focus","Votive Raiment","Warding Quarterstaff",
+    "Warrior Greathelm","Waxed Jacket","Winged Spear","Wrapped Sandals","Zealot Bow"
+  ]);
+  function uniqueSound(item,rank){
+    // Use the same league quote and finish multiplier as the sale. An offline
+    // estimate cannot promote a drop. Reading these quotes never queues trade.
+    const quote=cachedTrade(item) || marketRow(item.id);
+    if(Number.isFinite(quote?.divine) && quote.divine*finishBonus[rank]>1)return 6;
+    const base=listingAliases.get(item.id)?.[1] || item.base;
+    if(base==="Ring" && item.mods?.some(m=>m.startsWith("Has 1 Jewel Socket")))return 1;
+    if(topUniqueBases.has(base))return 6;
+    return secondUniqueBases.has(base)?1:3;
+  }
+
+  // Single, endgame currency drops. Keep saved clip keys and effects separate
+  // from shared filter sound numbers. Later groups win on Reveal all.
+  const cueGroups=[
+    {key:7,name:"Uniques · Other bases",alert:3,example:"Bramblejack",fallback:0},
+    {key:0,name:"Other tiers B–D",alert:2,visual:0,units:[
+      "alch","regal","vaal","artificers","greater-orb-of-transmutation",
+      "perfect-orb-of-transmutation","greater-orb-of-augmentation","greater-regal-orb","greater-jewellers-orb",
+      "scrap","whetstone","etcher","bauble","gcp"]},
+    {key:1,name:"Exalted & Chaos",alert:2,visual:1,units:["exalted","chaos"]},
+    {key:8,name:"Uniques · Tier 2 & socketed rings",alert:1,example:"Blackbraid",fallback:1},
+    {key:5,name:"Tier A",alert:1,visual:0,units:[
+      "chance","annul","perfect-orb-of-augmentation","perfect-regal-orb",
+      "greater-exalted-orb","greater-chaos-orb","architects-orb"]},
+    {key:9,name:"Uniques · Tier 1 or over 1 Div",alert:6,example:"Voices",fallback:2},
+    {key:6,name:"Other tier S orbs",alert:6,visual:0,units:[
+      "perfect-exalted-orb","perfect-chaos-orb","perfect-jewellers-orb",
+      "fracturing-orb","orb-of-extraction"]},
+    {key:2,name:"Divine Orb",alert:6,visual:2,units:["divine"]},
+    {key:3,name:"Hinekora’s Lock",alert:6,visual:3,units:["hinekoras-lock"]},
+    {key:4,name:"Mirror of Kalandra",alert:6,visual:4,units:["mirror"]}
+  ];
+  const cueByKey=new Map(cueGroups.map(c=>[c.key,c]));
+  const cueByUnit=new Map(cueGroups.flatMap(c=>(c.units||[]).map(id=>[id,c])));
+  const uniqueCues=new Map(cueGroups.filter(c=>c.example).map(c=>[c.alert,c]));
+  function pullCue(item,rank=0){
+    if(!item)return;
+    return item.bonus?cueByUnit.get(item.art):uniqueCues.get(uniqueSound(item,rank));
+  }
+  // Keep the alert threshold independent of the light on each finish.
+  function lootColour(item,rank){
+    if(mirrorFoil(item))return item.art==="hinekoras-lock"?"#56dcd6":"#71c5ff";
+    if(rank===2)return "#ff5428";
+    if(rank===1){
+      const ink=holoPalette(item);
+      return ink===neutralHolo?ink.low:ink.base;
+    }
+    return item.bonus?"#ffffff":"#ffb75c";
+  }
+  function lightLoot(host,item,rank,valuable){
+    host.toggleAttribute("data-valuable",valuable);
+    if(valuable)host.style.setProperty("--cue-colour",lootColour(item,rank));
+    else host.style.removeProperty("--cue-colour");
+  }
+  const cueTier=item=>item?.bonus?(cueByUnit.get(item.art)?.visual??0):-1;
+
+  function topAlert(cards,start){
+    let highlight=-1,priority=-1;
+    for(let i=start;i<cards.length;i++){
+      const group=pullCue(collectible(cards[i].item),savedFinish(cards[i]));
+      if(!group)continue;
+      const rank=cueGroups.indexOf(group);
+      if(rank>priority){priority=rank;highlight=i;}
+    }
+    return {highlight,group:cueGroups[priority]};
+  }
+
+  // Look up shared local WAVs only when needed. No remote audio or filter paths.
+  const profileAlerts=new Map();
+  function profileAlert(number){
+    if(!window.chrome?.webview)return null;
+    if(!profileAlerts.has(number)){
+      const clip=webviewJson({type:"poe2-card-alert",number},2000,"Local alert unavailable").then(data=>{
+        if(!data?.audio)return null;
+        const raw=atob(data.audio),bytes=new Uint8Array(raw.length);
+        for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+        return {name:"Sound "+number,bytes:bytes.buffer,local:true};
+      }).catch(()=>null);
+      profileAlerts.set(number,clip);
+    }
+    return profileAlerts.get(number);
+  }
+  // Original chimes remain available when there is no local recording.
+  function currencyChime(tier,sampleRate) {
+    // [onset, frequency, decay length, intensity]
+    const notes=[
+      [[0,1174.66,.22,.55],[.026,1760,.23,.28]],
+      [[0,783.99,.32,.61],[.055,1174.66,.48,.55]],
+      [[0,293.66,.62,.46],[0,880,.52,.54],[.08,1174.66,.89,.74],[.19,1760,1.04,.5]],
+      [[0,220,.62,.52],[0,659.26,.43,.64],[.075,987.77,.54,.58],[.17,1318.51,.65,.64],[.28,1975.53,1,.45]],
+      [[0,146.83,1.38,.6],[0,587.33,.95,.53],[.078,880,1.27,.58],[.16,1174.66,1.54,.6],[.28,1479.98,1.46,.44],[.42,1760,1.58,.43],[.57,2349.32,1.68,.27]]
+    ][tier];
+    const samples=new Float32Array(Math.ceil(sampleRate*Math.max(...notes.map(n=>n[0]+n[2]))));
+    for(const [at,hz,duration,intensity] of notes){
+      const offset=Math.round(at*sampleRate);
+      for(let i=0;i<samples.length-offset && i<duration*sampleRate;i++){
+        const t=i/sampleRate,phase=2*Math.PI*hz*t;
+        const decay=Math.exp(-5.8*t/duration);
+        const body=Math.sin(phase)+.29*decay*Math.sin(2.007*phase)+.13*decay*decay*Math.sin(3.19*phase);
+        samples[offset+i]+=.42*intensity*decay*body*Math.min(1,t/.003,(duration-t)/.024);
+      }
+    }
+    return samples;
+  }
+
+  // Only user-chosen clips are stored, locally, separate from the save.
+  // Never access a file path from an item filter or download audio.
+  async function cueFile(tier,write){
+    const db=await new Promise((resolve,reject)=>{
+      const request=indexedDB.open("sse-card-sounds",1);
+      request.onupgradeneeded=()=>request.result.createObjectStore("clips");
+      request.onsuccess=()=>resolve(request.result);
+      request.onerror=()=>reject(request.error);
+    });
+    try {
+      return await new Promise((resolve,reject)=>{
+        const transaction=db.transaction("clips",write===undefined?"readonly":"readwrite");
+        const store=transaction.objectStore("clips");
+        const op=write===undefined?store.get(tier):write?store.put(write,tier):store.delete(tier);
+        transaction.oncomplete=()=>resolve(op.result);
+        transaction.onabort=()=>reject(transaction.error);
+      });
+    }finally{db.close();}
+  }
+
+  // One player per opened pack. Delay audio initialization until a user
+  // gesture, then stop work between pulls and close it on leaving the pack.
+  function packAlerts(run){
+    let context,source,gain,request=0,volume=38;
+    const key="sse-card-volume",clips=new Map(),buffers=new WeakMap();
+    try{
+      const saved=localStorage.getItem(key);
+      if(saved!==null && /^\d{1,3}$/.test(saved))volume=Math.min(100,Number(saved));
+    }catch{}
+    const settings=find("soundpanel"),toggle=find("sounds"),slider=find("volume"),status=find("soundnote");
+    function updateVolume(){
+      slider.value=volume;
+      find("loudness").textContent=volume?volume+"%":"Muted";
+      toggle.title=volume?"Pack sounds · "+volume+"%":"Pack sounds muted";
+      toggle.dataset.muted=String(!volume);
+      if(gain)gain.gain.setTargetAtTime(volume/100,context.currentTime,.014);
+    }
+    function wake(){
+      if(!window.AudioContext || run!==packRun)return;
+      try {
+        context??=new AudioContext({latencyHint:"interactive"});
+        if(context.state==="suspended")context.resume().catch(()=>{});
+        return context;
+      }catch{return;}
+    }
+    function stop(){
+      request++;
+      if(!source)return;
+      const now=context.currentTime;
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setTargetAtTime(0,now,.005);
+      source.stop(now+.03);
+      source=gain=null;
+      const token=request;
+      setTimeout(()=>{
+        if(!source && token===request && context.state==="running")context.suspend().catch(()=>{});
+      },45);
+    }
+    function load(tier){
+      if(!clips.has(tier)){
+        const clip=cueFile(tier).catch(()=>null).then(file=>file || profileAlert(cueByKey.get(tier).alert));
+        clips.set(tier,clip);
+      }
+      return clips.get(tier);
+    }
+    async function play(tier){
+      stop();
+      if(!volume || !cueByKey.has(tier) || run!==packRun)return;
+      const ctx=wake(),token=request;
+      if(!ctx){if(settings.open)status.textContent="Audio is unavailable.";return;}
+      const file=await load(tier);
+      if(request!==token || run!==packRun || !volume)return;
+      let buffer;
+      if(file){
+        if(!buffers.has(file))buffers.set(file,ctx.decodeAudioData(file.bytes.slice(0)).catch(()=>null));
+        buffer=await buffers.get(file);
+      }
+      if(request!==token || run!==packRun || !volume)return;
+      if(!buffer){
+        const group=cueByKey.get(tier);
+        const samples=currencyChime(group.visual??group.fallback,ctx.sampleRate);
+        buffer=ctx.createBuffer(1,samples.length,ctx.sampleRate);
+        buffer.copyToChannel(samples,0);
+      }
+      const node=source=ctx.createBufferSource(),level=gain=ctx.createGain();
+      node.buffer=buffer;
+      node.connect(level).connect(ctx.destination);
+      const at=ctx.currentTime,until=at+Math.min(3,buffer.duration);
+      level.gain.setValueAtTime(0,at);
+      level.gain.linearRampToValueAtTime(volume/100,at+.004);
+      level.gain.setTargetAtTime(0,until-.018,.004);
+      node.onended=()=>{
+        node.disconnect();level.disconnect();
+        if(source===node)source=gain=null;
+        if(!source && token===request && ctx.state==="running")ctx.suspend().catch(()=>{});
+      };
+      node.start(at);node.stop(until);
+    }
+    function cue(tier){
+      play(tier).catch(()=>{if(settings.open)status.textContent="Couldn’t play this sound.";});
+    }
+    slider.oninput=()=>{
+      volume=Number(slider.value);
+      if(!volume)stop();
+      try{localStorage.setItem(key,String(volume));}catch{}
+      updateVolume();
+    };
+    const buttons=[...settings.querySelectorAll("[data-sound-tier]")];
+    async function label(row){
+      const file=await load(Number(row.dataset.soundTier));
+      row.querySelector("small").textContent=file?.name || "Built-in";
+      row.querySelector("[data-sound-reset]").hidden=!file || file.local===true;
+    }
+    for(const row of buttons){
+      const tier=Number(row.dataset.soundTier),input=row.querySelector("input");
+      row.querySelector("[data-listen]").onclick=()=>{
+        status.textContent=volume?"":"Raise the volume to preview sounds.";
+        cue(tier);
+      };
+      row.querySelector("[data-choose]").onclick=()=>input.click();
+      const change=async file=>{
+        status.textContent="";
+        const message="Use an M4A, MP3, OGG or WAV up to 2 MB.";
+        try{
+          if(file){
+            if(file.size>2*1024*1024 || !/\.(m4a|ogg|wav|mp3)$/i.test(file.name))throw Error();
+            const ctx=wake();
+            file={name:file.name,bytes:await file.arrayBuffer()};
+            const decoded=await ctx.decodeAudioData(file.bytes.slice(0));
+            if(decoded.duration<.04)throw Error();
+          }
+        }catch{status.textContent=message;return;}
+        try{
+          await cueFile(tier,file);
+          if(file)clips.set(tier,Promise.resolve(file));
+          else clips.delete(tier);
+          await label(row);
+          if(settings.open && volume)cue(tier);
+        }catch{status.textContent="Couldn’t save the sound on this device.";}
+      };
+      row.querySelector("[data-sound-reset]").onclick=()=>change(null);
+      input.onchange=()=>{
+        const file=input.files[0];input.value="";
+        if(file)void change(file);
+      };
+    }
+    toggle.onclick=()=>{
+      stop();status.textContent="";
+      for(const row of buttons)void label(row);
+      settings.showModal();
+    };
+    settings.oncancel=e=>{e.preventDefault();settings.close();};
+    settings.onclose=stop;
+    find("soundclose").onclick=()=>settings.close();
+    updateVolume();
+    return {cue,prime:()=>{
+      const first=pullCue(currencies.get(run.cards[0]?.item));
+      if(volume && first){wake();void load(first.key);}
+    },dispose(){
+      stop();if(settings.open)settings.close();
+      context?.close().catch(()=>{});
+    }};
+  }
+
+  // Pick from the existing inventory. Only unseal() can enter the wrapper
+  // or resume a box, and it re-reads the queue when the player chooses.
+  function choosePack(stock) {
+    const picker=find("packpicker"),choices=find("packchoices");
+    const focused=document.activeElement?.dataset?.chooseOwned;
+    const owned=offers.filter(p=>stock.queue.has(p.id));
+    if(!owned.length){if(picker.open)picker.close();return;}
+    const signature=owned.map(({id})=>{
+      const {count,carton}=stock.queue.get(id);
+      return [id,count,carton?.stage,carton?.contents].join(":");
+    }).join("|");
+    if(picker.open && choices.dataset.stock===signature)return;
+    choices.dataset.stock=signature;
+    choices.innerHTML=owned.map(p=>{
+      const {count,carton}=stock.queue.get(p.id);
+      const art=carton?displayBox(carton.remaining,carton.stage,carton.contents):wrapArt(false);
+      const detail=carton?count+(count===1?" pack left":" packs left"):count+" sealed";
+      return `<button type="button" data-choose-owned="${p.id}" data-pack="${p.id}">
+        <span class="uv-product-art" aria-hidden="true">${art}</span>
+        <strong>${p.name}</strong><span>${detail}</span>
+      </button>`;
+    }).join("");
+    printProducts(choices);
+    if(picker.open && focused)(choices.querySelector('[data-choose-owned="'+focused+'"]')||choices.firstElementChild).focus();
+    if(!picker.open){
+      hideHint();
+      picker.showModal();
+      choices.firstElementChild.focus({preventScroll:true});
+    }
+  }
   function unseal(id) {
     if(packRun || opening || exchange || view || !dialog?.isConnected || activeGame()!=="poe2")return;
     const stock=inventory(collectionReceipts());
-    if (!id && stock.queue.size>1) return openShop();
+    if (!id && stock.queue.size>1) return choosePack(stock);
     const sealed=id ? stock.queue.get(id)?.next : stock.next;
     const product=packFor(sealed);
     if(!sealed)return refresh();
@@ -1096,11 +1857,38 @@
     scene.dataset.pack=product.id;
     scene.innerHTML=`
       <div class="uv-pack-bar">
-        <button type="button" class="uv-back" data-v-packexit>‹ Collection</button>
+        <button type="button" class="uv-back" data-v-packexit>Collection</button>
         <span class="uv-label">${product.name}</span>
-        <button type="button" class="uv-back" data-v-skipcards hidden>Reveal all ›</button>
+        <div class="uv-audio-tools">
+          <button type="button" class="uv-tool" data-v-sounds aria-label="Pack sounds" aria-haspopup="dialog">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 9v6h4l5 4V5L7 9Z"/><path class="sound-on" d="M15 8.5a5 5 0 0 1 0 7M18 5a10 10 0 0 1 0 14"/><path class="sound-off" d="m15 9 6 6m0-6-6 6"/>
+            </svg>
+          </button>
+          <button type="button" class="uv-tool" data-v-skipcards hidden>Reveal all ›</button>
+        </div>
+        <dialog class="uv-sound-panel" data-v-soundpanel aria-labelledby="uv-sound-title">
+          <header><h3 id="uv-sound-title">Pack sounds</h3>
+            <button type="button" class="uv-shopclose" data-v-soundclose aria-label="Close pack sounds">×</button>
+          </header>
+          <label>Volume <input type="range" min="0" max="100" step="1" data-v-volume><output data-v-loudness></output></label>
+          <div class="uv-sound-list">
+          ${[...cueGroups].sort((a,b)=>a.key-b.key).map(({name,key,units,example})=>`<div class="uv-sound-choice" data-sound-tier="${key}" title="${esc(units?units.map(u=>currency(u).name).join(", "):name)}">
+            ${artwork(example?pool.get(example):currency(units[0]),true)}
+            <div><strong>${name}</strong><small>Built-in</small></div>
+            <button type="button" class="uv-tool" data-listen aria-label="Preview ${name}">Play</button>
+            <button type="button" class="uv-tool" data-choose aria-label="Choose a sound for ${name}">Choose…</button>
+            <button type="button" class="uv-tool" data-sound-reset aria-label="Reset ${name}" hidden>Reset</button>
+            <input type="file" accept=".m4a,.mp3,.ogg,.wav" hidden>
+          </div>`).join("")}
+          </div>
+          <p>M4A, MP3, OGG or WAV up to 2 MB. Plays the first 3 seconds.</p>
+          <div class="uv-sound-note" data-v-soundnote role="status"></div>
+          ${cardFrame}
+        </dialog>
       </div>
       <div class="uv-pack-body" data-v-packbody>
+        ${priceMeter("wrapprices")}
         <div class="uv-pack-follow" data-v-packfollow aria-live="polite"></div>
         <div class="uv-stackspace" data-v-stackspace>
           <div class="uv-ripper" data-v-ripper tabindex="0" role="button" aria-pressed="false" aria-label="Turn sealed pack. Drag the body or press Enter.">
@@ -1109,15 +1897,17 @@
           </div>
         </div>
         <div class="uv-pack-instructions" data-v-instructions>
-          <p role="status" data-v-ripnote>Turn the pack over for odds. Drag across the top seam to open it.</p>
+          <p role="status" data-v-ripnote>${tearHint}</p>
           <div class="uv-open-actions">
             <button type="button" class="uv-button uv-open" data-v-tear>Tear open</button>
           </div>
         </div>
       </div>`;
     find("packexit").onclick=endPack;
+    run.alerts=packAlerts(run);
     find("skipcards").onclick=()=>packSummary(run);
     find("tear").onclick=()=>tearPack(run);
+    updatePackLock();
     const wrap=find("ripper");
     describeWrapper(wrap,product);
     run.sleeve=fitWrapper(wrap,run);
@@ -1128,7 +1918,7 @@
     wrap.onpointerdown=e=>{
       if(e.button!==0 || drag || run.phase!=="sealed")return;
       const rect=wrap.getBoundingClientRect();
-      if(!e.isPrimary || !onSeam(e,rect))return;
+      if(!e.isPrimary || !onSeam(e,rect) || !updatePackLock())return;
       wrap.setPointerCapture(e.pointerId);
       drag={id:e.pointerId,x:e.clientX,w:rect.width,sign:e.clientX<rect.left+rect.width/2?1:-1};
       wrap.classList.toggle("from-right",drag.sign<0);
@@ -1156,9 +1946,17 @@
 
   function tearPack(run) {
     if(run!==packRun || run.phase!=="sealed" || !dialog.isConnected || activeGame()!=="poe2")return;
+    // Recheck even after a long drag. No draw or receipt is made while locked.
+    if(!updatePackLock()){
+      run.sleeve.pull(0);
+      find("ripper").classList.remove("tearing");
+      find("ripper").style.removeProperty("--rip");
+      return;
+    }
     run.phase="saving";
     const before=inventory(collectionReceipts());
-    try { run.cards=collectPack(run.sealed,before); }
+    run.chances=[];
+    try { run.cards=collectPack(run.sealed,before,run.chances); }
     catch {
       run.phase="sealed";
       run.sleeve.pull(0);
@@ -1180,10 +1978,12 @@
       seen.set(c.item,prior|bit);
       return !(prior&bit);
     });
+    run.alerts.prime();
     run.phase="tearing";
+    find("wrapprices").hidden=true;
     refresh(true);
     paintPackCount();
-    find("pack").querySelector(".uv-label").textContent="1 currency + 10 items added";
+    find("pack").querySelector(".uv-label").textContent=run.product===currencyPack?"11 currency cards added":"1 currency + "+run.product.items+" items added";
     const wrap=find("ripper");
     wrap.style.setProperty("--rip","1");
     wrap.classList.add("torn");
@@ -1204,16 +2004,27 @@
   function cardEdges(count){
     return Array.from({length:count},(_,i)=>'<i class="uv-stock-edge" style="--leaf:'+(count-i)+'"></i>').join("");
   }
+  function pullChanceLine(run,index){
+    const p=run.chances[index],final=index===run.cards.length-1;
+    const scope=run.product===currencyPack?"Per Currency Pack slot":index===0?"Currency bonus · once per pack":run.product===mirrorPack?"Per Mirror Pack item · including finish":
+      final?"Final slot · item and finish":"Per Standard item slot";
+    const percent=p<.00001?"&lt;0.001%":Number((100*p).toFixed(p>=.01?2:3))+"%";
+    const ratio=p<=.1?"≈ 1 in "+Math.round(1/p).toLocaleString("en-US"):(index || run.product===currencyPack?"Per slot":"Per pack");
+    return `<span class="uv-value-quote" title="${scope}">
+      <span class="uv-value-label">Pull chance</span>${percent}
+      <span class="uv-pull-ratio">${ratio}</span></span>`;
+  }
   function showPackCard(run,index) {
     if(packRun!==run || run.phase==="summary")return;
     if(index>=run.cards.length)return packSummary(run);
     const scene=find("pack"),slot=find("stackspace"),c=run.cards[index];
-    const last=index===run.cards.length-1,rank=savedFinish(c),item=collectible(c.item);
-    run.index=index;run.phase="cards";
+    const last=index===run.cards.length-1,item=collectible(c.item),rank=faceRank(item,savedFinish(c));
+    surface?.clear();
+    run.index=index;run.phase="cards";run.confirmSale=null;
     syncMarket();
     checkCardPrice(item);
     scene.dataset.step="cards";
-    find("packfollow").innerHTML=`<strong>${item.bonus?"Currency bonus":"Item "+index+" / "+PACK_SIZE}</strong>
+    find("packfollow").innerHTML=`<strong>${run.product===currencyPack?"Currency "+(index+1)+" / "+run.cards.length:item.bonus?"Currency bonus":"Item "+index+" / "+run.product.items}</strong>
       <span class="uv-pack-pips" aria-hidden="true">${run.cards.map((_,i)=>`<i class="${i<index?"past":i===index?"current":""}"></i>`).join("")}</span>`;
     const earlier=slot.querySelector(".uv-pull:not(.departing)");
     if(earlier){
@@ -1224,23 +2035,47 @@
       else earlier.onanimationend=e=>{if(e.target===earlier)earlier.remove();};
     }else {run.sleeve.dispose();slot.replaceChildren();}
     const button=document.createElement("button");
+    const cue=pullCue(item,rank),valuable=cue?.alert===6;
+    lightLoot(button,item,rank,valuable);
     button.type="button";button.className="uv-pull";
-    button.setAttribute("aria-label",item.name+" · "+finishes[rank].name+" · "+(last?"See all 11":"Next card"));
+    button.setAttribute("aria-label",item.name+" · "+faceName(item,rank)+" · "+(last?"See all "+run.cards.length:"Next card"));
     button.dataset.print=finishes[rank].id;
     button.innerHTML=twoSides(item,rank);
     slot.querySelector(".uv-pack-below")?.remove();
     if(!last)slot.insertAdjacentHTML("afterbegin",'<span class="uv-pack-below" aria-hidden="true">'+
       cardEdges(run.cards.length-index-2)+cardBack(true)+'</span>');
     slot.appendChild(button);
+    let side=slot.querySelector(".uv-card-value");
+    if(!side){
+      side=document.createElement("div");
+      side.className="uv-card-value uv-side-value";
+      side.innerHTML=`<div id="uv-pull-value" aria-live="polite"></div>
+        <p id="uv-last-pull" data-v-lastpull role="alert" hidden>Last copy of this finish.</p>
+        <button type="button" class="uv-button" data-v-sellpull>Sell now</button>
+        <button type="button" class="uv-tool" data-v-keeppull hidden>Cancel</button>`;
+      slot.appendChild(side);
+      slot.insertAdjacentHTML("beforeend",'<div class="uv-side-value uv-pull-odds" id="uv-pull-odds"></div>');
+      find("sellpull").onclick=e=>{
+        if(e.detail<2 && performance.now()>=run.ready)sellPull(run);
+      };
+      find("keeppull").onclick=()=>{
+        run.confirmSale=null;
+        paintPullPrices();
+        find("sellpull").focus({preventScroll:true});
+      };
+    }
+    side.querySelector("#uv-pull-value").dataset.pullPrice=index;
     applyPrints(scene);
     const info=find("instructions");
+    info.toggleAttribute("data-valuable",valuable);
+    side.toggleAttribute("data-valuable",valuable);
     info.hidden=false;
     info.innerHTML=`<div class="uv-pull-caption" aria-live="polite">
         <p class="uv-pull-name">${esc(item.name)}${item.bonus?"":" <span>"+finishes[rank].name+"</span>"}</p>
-        <div class="uv-card-value" id="uv-pull-value" data-pull-price="${index}"></div>
       </div>
-      <button type="button" class="uv-button uv-open" data-v-nextcard>${last?"See all 11":"Next card  ›"}</button>`;
-    button.setAttribute("aria-describedby","uv-pull-value");
+      <button type="button" class="uv-button uv-open" data-v-nextcard>${last?"See all "+run.cards.length:"Next card  ›"}</button>`;
+    slot.querySelector("#uv-pull-odds").innerHTML=pullChanceLine(run,index);
+    button.setAttribute("aria-describedby","uv-pull-odds uv-pull-value");
     paintPullPrices();
     const advance=()=>{
       if(run!==packRun || run.phase!=="cards" || run.index!==index)return;
@@ -1253,34 +2088,49 @@
     bindTurn(button,{
       allow:()=>run.phase==="cards" && run.index===index,
       back:()=>button.hasAttribute("data-back"),
-      flip:()=>{
-        const rear=button.toggleAttribute("data-back");
-        press?.draw(scene,.25,-.14,rear);
+      flip:()=>button.toggleAttribute("data-back"),
+      rotate:angle=>{
+        if(run===packRun && run.phase==="cards" && run.index===index)turnCard(button,angle,scene);
       }
     });
+    if(!rank){
+      button.onpointerenter=()=>light(button,false);
+      button.onkeydown=e=>{
+        if(e.key==="ArrowLeft" || e.key==="ArrowRight")light(button,false);
+      };
+    }
     button.onpointermove=e=>{
       if(reduced() || e.pointerType==="touch")return;
       tilt(button,e);
+      if(!rank && !button.hasAttribute("data-back"))surface?.aim(button,e);
       if(rank && !button.hasAttribute('data-back')){
         const r=button.getBoundingClientRect();
         press?.draw(scene,2*(e.clientX-r.left)/r.width-1,2*(e.clientY-r.top)/r.height-1);
       }
     };
-    button.onpointerleave=()=>button.querySelector(".uv-holder")?.removeAttribute("style");
-    if(!reduced())packSpark(run,rank,slot,item);
+    button.onpointerleave=()=>{
+      button.querySelector(".uv-holder")?.removeAttribute("style");
+      if(mirrorFoil(item) && !button.hasAttribute("data-back"))press?.draw(scene,0,0);
+      surface?.center();
+    };
+    if(!find("soundpanel").open)run.alerts.cue(cue?.key);
+    if(!reduced())packSpark(run,rank,slot,item,valuable);
   }
 
-  function packSpark(run,rank,slot,item) {
-    cancelAnimationFrame(run.frame);
+  function packSpark(run,rank,slot,item,valuable) {
+    cancelAnimationFrame(run.frame);run.resumeSpark=null;
     slot.querySelector(".uv-pack-magic")?.remove();
-    if(!rank)return;
+    const tier=cueTier(item);
+    if(!rank && !valuable)return;
     const canvas=document.createElement("canvas");
     canvas.className="uv-pack-magic";
+    if(valuable)canvas.classList.add("uv-currency-magic");
     slot.prepend(canvas);
-    const paint=drawMagic(canvas,rank,item),start=performance.now();
+    const paint=drawMagic(canvas,rank,item,tier,valuable),start=performance.now();
     const revealAt=run.index===run.cards.length-1 ? .23 : .13;
     function light(now){
       if(run!==packRun || run.phase!=="cards" || !canvas.isConnected)return;
+      if(cardHidden()){run.resumeSpark=light;return;}
       const t=(now-start)*.001;
       if(t>2.55){
         canvas.remove();
@@ -1288,6 +2138,7 @@
           const step=run.index,host=find("pack");let prior=now;
           function drift(ts){
             if(run!==packRun || run.phase!=="cards" || run.index!==step || !host.isConnected || reduced())return;
+            if(cardHidden()){run.resumeSpark=drift;return;}
             if(ts-prior>=32){prior=ts;press?.ember(host);}
             run.frame=requestAnimationFrame(drift);
           }
@@ -1296,7 +2147,7 @@
         return;
       }
       const w=canvas.clientWidth,h=canvas.clientHeight;
-      if(t>=revealAt)paint?.(t+1.43,w,h,h/1000,0,0);
+      if(t>=revealAt)paint?.(t+1.43,w,h,h/1000);
       run.frame=requestAnimationFrame(light);
     }
     run.frame=requestAnimationFrame(light);
@@ -1304,35 +2155,47 @@
 
   function packSummary(run) {
     if(!run.cards || run.phase==="summary" || run!==packRun)return;
-    clearTimeout(run.timer);cancelAnimationFrame(run.frame);
+    clearTimeout(run.timer);cancelAnimationFrame(run.frame);run.resumeSpark=null;
     run.sleeve.dispose();
-    run.phase="summary";
+    surface?.clear();
+    // Reveal all plays only the highest alert among unseen cards.
+    syncMarket();
+    const {highlight,group}=topAlert(run.cards,run.index+1);
+    const highest=group?.visual??-1;
+    if(group)run.alerts.cue(group.key);
+    run.phase="summary";run.confirmSale=null;
     const scene=find("pack");
     scene.dataset.step="summary";
     find("skipcards").hidden=true;
-    const last=run.cards.at(-1),count=run.fresh.filter(Boolean).length;
-    syncMarket();
+    const count=run.fresh.filter(Boolean).length,duplicates=run.cards.length-count;
+    const finishesWon=foils.map(f=>{
+      const n=run.cards.filter(c=>c.finish===f.id).length;
+      return n && (n>1?n+" × ":"")+f.name;
+    }).filter(Boolean).join(" · ");
     const pulls=run.cards.map((c,i)=>{
-      const item=collectible(c.item),rank=savedFinish(c);
-      checkCardPrice(item);
-      return `<button type="button" class="uv-pack-pick" data-pick="${i}" data-print="${finishes[rank].id}"
-        aria-describedby="uv-pick-value-${i}" aria-label="${esc(item.name)} · ${finishes[rank].name} · Inspect">
+      const item=collectible(c.item),rank=faceRank(item,savedFinish(c));
+      if(!c.sale)checkCardPrice(item);
+      const valuable=pullCue(item,rank)?.alert===6;
+      return `<button type="button" class="uv-pack-pick" ${valuable?`data-valuable style="--cue-colour:${lootColour(item,rank)}"`:""} ${i===highlight && highest>=2?`data-jackpot="${highest}"`:""} data-pick="${i}" data-print="${finishes[rank].id}"
+        aria-describedby="uv-pick-value-${i}" aria-label="${esc(item.name)} · ${faceName(item,rank)} · Inspect">
         <span class="uv-pack-thumb">${card(item,rank)}</span>
-        <span class="uv-pack-stamp">${item.bonus?"Currency bonus":rank?finishes[rank].name:run.fresh[i]?"New":"Duplicate"}</span>
+        <span class="uv-pack-stamp">${mirrorFoil(item)?"Mirror foil":item.bonus && run.product!==currencyPack?"Currency bonus":rank?finishes[rank].name:run.fresh[i]?"New":"Duplicate"}</span>
         <span class="uv-card-value" id="uv-pick-value-${i}" data-pull-price="${i}"></span>
       </button>`;
     }).join("");
     const body=find("packbody");
     body.innerHTML=`<div class="uv-pack-tally"><h3>Pack opened</h3>
-      <p>${count} new · ${run.cards.length-count} duplicates · ${last.foil?finishes[savedFinish(last)].name:"No foil"}</p></div>
+      <p>${count} new · ${duplicates} ${duplicates===1?"duplicate":"duplicates"} · ${run.product===currencyPack?"Currency Pack":finishesWon || "No foil"}</p></div>
       <div class="uv-pack-spread">${pulls}</div>
       <div class="uv-pack-done">
         <button type="button" class="uv-button" data-v-done>Collection</button>
+        <button type="button" class="uv-button${snapshot.sealed?"":" uv-open"}" data-v-rebuy>Buy another ${run.product.name} · ${packPrice(run.product)}</button>
         ${snapshot.sealed?`<button type="button" class="uv-button uv-open" data-v-more>Next pack</button>`:""}
       </div>`;
     paintPullPrices();
     applyPrints(scene);
     find("done").onclick=endPack;
+    find("rebuy").onclick=()=>openShop({repeatPack:run.product});
     if(find("more"))find("more").onclick=()=>{
       const next=queueFor(run.sealed)===booster.id && snapshot.queue.has(booster.id);
       endPack();unseal(next?booster.id:undefined);
@@ -1340,6 +2203,7 @@
     for(const button of body.querySelectorAll("[data-pick]")){
       button.onclick=()=>{
         const c=run.cards[Number(button.dataset.pick)];
+        if(c.sale)return;
         run.focus=button;
         scene.hidden=true;dialog.classList.remove("uv-showing");
         inspect(collectible(c.item),c.foil,"earned",c.finish);
@@ -1429,9 +2293,44 @@
   // One transparent print plate for each wrapper. The table and
   // software fallback share the same artwork as the deforming WebGL mesh.
   const wrapperPlates=new Map();
-  function foilPlate(product) {
+  // Centre the stamped Mirror and its moving reflection on the same point.
+  const mirrorCentre=438;
+  function mirrorFace(emblem){
+    const dust=Array.from({length:204},(_,i)=>{
+      const x=44+(i*197%512),y=87+(i*i*41+i*123)%733;
+      return `<circle cx="${x}" cy="${y}" r="${.42+(i%7)*.2}" opacity="${.18+(i%5)*.14}"/>`;
+    }).join("");
+    const crest=[1,-1].map(s=>`<g transform="scale(1 ${s})" stroke="url(#alloy)" fill="none">
+      <path stroke-width="2" d="M-155 -295L-105 -295L0 -190L105 -295H155M-200 -290H-136L0 -154L136 -290H200"/>
+      <path d="M-177 -303H-126L0 -177L126 -303H177 M-193 -297H-131L0 -166L131 -297H193"/>
+      <path d="M0 -342L26 -295L0 -242L-26 -295Z" fill="#131333" stroke-width="3"/>
+      <path d="M0 -327L16 -295L0 -267L-16 -295Z" fill="url(#ice)"/>
+      <path d="M0 -325V-268L15 -295Z" fill="#fff" opacity=".47" stroke="none"/>
+      <path d="M-63 -295H-43L-34 -303L-26 -295L-34 -287L-43 -295 M63 -295H43L34 -303L26 -295L34 -287L43 -295"/>
+    </g>`).join("");
+    return `<defs>
+      <radialGradient id="deep" cx=".5" cy=".45" r=".58">
+        <stop stop-color="#030719"/><stop offset=".39" stop-color="#243460"/>
+        <stop offset=".49" stop-color="#1e2860"/><stop offset=".62" stop-color="#080e25"/>
+        <stop offset=".84" stop-color="#111134"/><stop offset="1" stop-color="#020516"/>
+      </radialGradient>
+      <linearGradient id="ice" x1="0" y1=".1" x2=".96" y2=".85">
+        <stop stop-color="#153c78"/><stop offset=".18" stop-color="#80bcff"/><stop offset=".31" stop-color="#ecfbff"/>
+        <stop offset=".52" stop-color="#6c69d2"/><stop offset=".7" stop-color="#3ddbe5"/><stop offset="1" stop-color="#796da4"/>
+      </linearGradient>
+    </defs>
+    <rect width="600" height="975" fill="url(#deep)"/>
+    <g fill="#cdefff">${dust}</g>
+    <g transform="translate(300 ${mirrorCentre})">
+      ${crest}
+      ${emblem?`<image href="${emblem}" x="-300" y="-306" width="600" height="600"/>`:""}
+    </g>`;
+  }
+
+  function foilPlate(product,emblem="") {
     const sun=product.orb==="divine";
-    const [shade,mid,glint,flame]=sun?["#46242c","#ffdcb6","#fff7f4","#e7a0c3"]:
+    const [shade,mid,glint,flame]=product===mirrorPack?["#171e47","#a6e1ff","#fafbff","#b994ff"]:
+      product===currencyPack?["#123025","#f8c378","#fff8cf","#75edbd"]:sun?["#46242c","#ffdcb6","#fff7f4","#e7a0c3"]:
       product.orb?["#33250e","#e5be63","#fffad8","#ba8527"]:["#2d160c","#c58750","#ffe4b8","#985323"];
     const rays=Array.from({length:sun?72:24},(_,i)=>{
       const r=sun ? (i%6===0?164:i%3===0?148:i%2?124:136) : (i%3===0?156:128);
@@ -1449,7 +2348,10 @@
       const size=i%8===0?1:.16+(i%5)*.08;
       return `<path transform="translate(${x} ${y}) scale(${size}) rotate(${sun?20:0})" fill="${i%4?glint:mid}" d="${sun?"M0 -15L3 2L0 8L-2 -3Z":"M0 -16L2 -2L13 0L2 2L0 14L-2 2L-12 0L-2 -2Z"}"/>`;
     }).join("");
-    const motif=sun ? `<circle r="102" fill="none" stroke="${glint}" stroke-width="4" stroke-dasharray="60 4 2 4"/>
+    const motif=product===currencyPack?`<g fill="none" stroke="url(#alloy)" stroke-width="3">
+        <circle r="124"/><circle r="114" stroke-dasharray="7 3"/><circle r="100"/>
+        ${[0,60,120,180,240,300].map(a=>`<circle transform="rotate(${a})" cy="-55" r="55"/>`).join("")}</g>`:
+      sun ? `<circle r="102" fill="none" stroke="${glint}" stroke-width="4" stroke-dasharray="60 4 2 4"/>
       <circle r="93" fill="none" stroke="${mid}" stroke-width="1.8"/>` :
       `<g stroke="url(#alloy)" fill="none" stroke-width="2">
         <ellipse rx="212" ry="57" transform="rotate(-24)"/><ellipse rx="215" ry="61" transform="rotate(-24)"/>
@@ -1478,34 +2380,35 @@
         <mask id="behind"><rect width="600" height="975" fill="white"/><path d="M0 390L120 258L148 236L165 259L244 232L250 194L273 166L296 191L308 220L407 251L458 292L550 398L440 410L132 410Z" fill="black"/></mask>
       </defs>
       ${product.orb?`<rect width="600" height="975" fill="url(#ink)"/>
-      <g mask="url(#behind)"><g transform="translate(274 242)">
-        <circle r="171" fill="url(#fire)"/>${rays}${motif}
-      </g></g>
+      ${product===mirrorPack?mirrorFace(emblem):emblem?`<image href="${emblem}" width="600" height="600"/>`:
+        `<g mask="url(#behind)"><g transform="translate(274 242)">
+          <circle r="171" fill="url(#fire)"/>${rays}${motif}
+        </g></g>`}
       ${sparks}${corners}
       <path d="M28 248V726M572 248V726M34 301V675M566 301V675" fill="none" stroke="url(#alloy)" stroke-width="2"/>
       <path d="M26 433L42 487L26 541L18 487ZM574 433L558 487L574 541L582 487Z" fill="url(#alloy)"/>`:""}
       <g fill="#fff8e7" stroke="#100b09" stroke-width="4" stroke-linejoin="round" paint-order="stroke"
          font-family="Georgia,serif" font-weight="bold" font-size="23">
-        <text x="76" y="782" textLength="130" lengthAdjust="spacingAndGlyphs"><tspan font-size="31">${CARDS_PER_PACK}</tspan> CARDS</text>
+        <text x="76" y="782" textLength="130" lengthAdjust="spacingAndGlyphs"><tspan font-size="31">${product.items+1}</tspan> CARDS</text>
         <text x="76" y="808" textLength="130" lengthAdjust="spacingAndGlyphs">PER PACK</text>
         <text x="524" y="782" text-anchor="end" letter-spacing="1">${firstSet.edition.toUpperCase()}</text>
         <text x="524" y="808" text-anchor="end" letter-spacing="3">${firstSet.year}</text>
       </g>
       <path d="M53 868L114 837H486L547 868L486 899H114Z" fill="#0c0908" fill-opacity=".94" stroke="url(#alloy)" stroke-width="3"/>
       <path d="M75 868H115M485 868H525M126 893H474" stroke="${mid}" stroke-width="1.6"/>
-      <text x="302" y="880" text-anchor="middle" letter-spacing="4" font-family="Georgia,serif" font-weight="bold" font-size="${product.orb?34:30}" fill="${glint}">${product.name.toUpperCase()}</text>
+      <text x="302" y="880" text-anchor="middle" letter-spacing="4" font-family="Georgia,serif" font-weight="bold" font-size="${product===currencyPack?28:product.orb?34:30}" fill="${glint}">${product.name.toUpperCase()}</text>
       <g id="back-etch" transform="translate(650 0)" font-family="Segoe UI,Arial,sans-serif"
          fill="url(#etched)" stroke="#100c0a" stroke-width="1.8" paint-order="stroke" stroke-linejoin="round">
         <text x="0" y="483" font-family="Georgia,serif" font-weight="bold" font-size="26" letter-spacing="1.4"
-              ${product.orb?"":'textLength="226" lengthAdjust="spacingAndGlyphs"'}>${product.name.toUpperCase()}</text>
+              ${product.orb && product!==currencyPack?"":'textLength="226" lengthAdjust="spacingAndGlyphs"'}>${product.name.toUpperCase()}</text>
         <path d="M0 503H226M0 795H226" stroke="${mid}" stroke-width="2" opacity=".76"/>
-        ${packContents().map((line,i)=>`<text x="0" y="${543+36*i}" font-size="27">${line}</text>`).join("")}
-        <text x="0" y="637" fill="${mid}" font-weight="bold" font-size="21" letter-spacing="1.4">FINAL ITEM ODDS</text>
-        ${packOdds(product).map(([label,odds],i)=>`<g transform="translate(0 ${683+43*i})" font-size="25">
-          <text x="0" ${i===2?'textLength="154" lengthAdjust="spacingAndGlyphs"':""}>${label}</text>
-          <text x="226" text-anchor="end" font-weight="bold">${odds}</text>
+        ${packContents(product).map((line,i)=>`<text x="0" y="${543+36*i}" font-size="${product===currencyPack?22:27}">${line}</text>`).join("")}
+        <text x="0" y="637" fill="${mid}" font-weight="bold" font-size="21" letter-spacing="1.4">${packOddsTitle(product).toUpperCase()}</text>
+        ${packOdds(product).map(([label,odds],i)=>`<g transform="translate(0 ${683+43*i})" font-size="${product.minDiv?20:product===currencyPack?22:25}">
+          <text x="0">${label==="Special Holofoil"?"Special":label}</text>
+          <text x="226" text-anchor="end" font-weight="bold" ${product.minDiv?'font-size="20"':i===2?'font-size="22"':""}>${odds}</text>
         </g>`).join("")}
-        <text x="0" y="835" font-size="22" textLength="226" lengthAdjust="spacingAndGlyphs">Items 1–${PACK_SIZE-1} are Standard.</text>
+        <text x="0" y="835" font-size="22" textLength="226" lengthAdjust="spacingAndGlyphs">${packDetail(product)}</text>
       </g>
     </svg>`;
     return "data:image/svg+xml;charset=utf-8,"+encodeURIComponent(svg);
@@ -1519,24 +2422,108 @@
     await face.decode();
     const tile=document.createElement("canvas");
     tile.width=200;tile.height=324;
-    const ink=tile.getContext("2d");
+    // Both print canvases immediately export pixels. Avoid a synchronous
+    // readback of the GPU's pending work when the shop first opens.
+    const ink=tile.getContext("2d",{willReadFrequently:true});
     ink.imageSmoothingQuality="high";
     const h=94,w=h*face.naturalWidth/face.naturalHeight;
     ink.drawImage(face,50-w/2,81-h/2,w,h);
     ink.drawImage(face,150-w/2,243-h/2,w,h);
     return {tile,url:tile.toDataURL()};
   }
-  // Prepare each design only when its pack first appears. Opening an empty
-  // binder doesn't need either premium orb image or any wrapper artwork.
+  // Print the emblems onto the same flexible sheet as the lettering. Cache
+  // a single transparent layer per design, shared by WebGL and CSS previews.
+  async function wrapperEmblem(product) {
+    const mirror=product===mirrorPack;
+    const faces=await Promise.all((mirror?["mirror"]:units).map(async unit=>{
+      if(mirror){
+        await loadPoe2Script("rank-coins/mirror.js");
+        return readBitmap(window.SSERankArt.mirror.detail);
+      }
+      const src=artFor(currency(unit)).src;
+      return src?readBitmap(src).catch(()=>null):null;
+    }));
+    if(!faces.some(Boolean))return "";
+    const stamp=document.createElement("canvas");
+    stamp.width=stamp.height=1200;
+    const g=stamp.getContext("2d",{willReadFrequently:true});
+    g.scale(2,2);g.translate(300,306);
+    g.imageSmoothingQuality="high";
+    const metal=g.createLinearGradient(-194,-160,186,194);
+    const colours=mirror?["#7b6abb","#efffff","#78cfff","#caacff","#fcffff","#739bec"]:
+      ["#955222","#fff6bb","#c28539","#805629","#ffe1a1","#b3713b"];
+    colours.forEach((colour,i)=>metal.addColorStop(i/(colours.length-1),colour));
+    function radial(stops,radius){
+      const wash=g.createRadialGradient(0,0,0,0,0,radius);
+      stops.forEach(([t,c])=>wash.addColorStop(t,c));
+      g.fillStyle=wash;
+      g.fillRect(-radius,-radius,radius*2,radius*2);
+    }
+    function ring(r,w,dash=[]){
+      g.strokeStyle=metal;g.lineWidth=w;g.setLineDash(dash);
+      g.beginPath();g.arc(0,0,r,0,Math.PI*2);g.stroke();
+    }
+    function place(img,x,y,size){
+      if(!img)return;
+      const scale=size/Math.max(img.naturalWidth,img.naturalHeight);
+      const w=img.naturalWidth*scale,h=img.naturalHeight*scale;
+      g.save();
+      if(!mirror){g.shadowColor="#000";g.shadowBlur=6;g.shadowOffsetY=4;}
+      g.drawImage(img,x-w/2,y-h/2,w,h);g.restore();
+    }
+    if(mirror){
+      // Stamp the aura from the artwork's actual alpha so it follows each fin.
+      // Canvas shadow offsets are in output pixels, independent of the 2x scale.
+      for(const [colour,blur,x] of [["#824fff",112,15],["#326dff",67,-11],["#62eaff",31,-5],["#dffdff",9,0]]){
+        g.save();g.shadowColor=colour;g.shadowBlur=blur;g.shadowOffsetX=1200+x;
+        place(faces[0],-600,0,427);g.restore();
+      }
+      place(faces[0],0,0,427);
+    }else{
+      radial([[0,"#0a231e"],[.54,"#123528"],[.84,"#061c1b"],[.9,"#133f30ed"],[1,"#0d291900"]],245);
+      ring(89,2);ring(154,1.6);ring(217,1.7);ring(223,5,[1.6,4.24]);
+      // Two concentric rings of crafting currencies around the four originals.
+      function orbit(start,count,radius,size,angle){
+        for(let i=0;i<count;i++){
+          const a=angle+i*Math.PI*2/count;
+          const x=radius*Math.cos(a),y=radius*Math.sin(a);
+          g.save();g.translate(x,y);ring(size*.45,1.1);g.restore();
+          place(faces[start+i],x,y,size);
+        }
+      }
+      orbit(4,18,185,59,-Math.PI/2);
+      orbit(22,12,122,58,-Math.PI/3);
+      orbit(0,4,52,74,-Math.PI/4);
+    }
+    // Encode the full-size emblems asynchronously. The SVG needs a data
+    // URL so the artwork stays self-contained in both WebGL and CSS.
+    return new Promise((resolve,reject)=>{
+      stamp.toBlob(blob=>{
+        if(!blob)return reject(new Error("Unable to encode pack artwork"));
+        const reader=new FileReader();
+        reader.onload=()=>resolve(reader.result);
+        reader.onerror=()=>reject(reader.error);
+        reader.readAsDataURL(blob);
+      },"image/webp",.97);
+    });
+  }
+  // Preparing a wrapper is deferred until it appears on the mat or in the shop.
   function preparePlate(product) {
     const host=dialog;
-    if(!wrapperPlates.has(product.id)){
+    const eligible=product===mirrorPack || product===currencyPack ? null : market?.specials?.size ?? specialOnly.length;
+    if(wrapperPlates.get(product.id)?.eligible!==eligible){
       const film=product.orb?orbFilm(product.orb).catch(()=>null):null;
-      wrapperPlates.set(product.id,{src:foilPlate(product),film});
+      const plain=foilPlate(product);
+      const src=product===mirrorPack || product===currencyPack ?
+        wrapperEmblem(product).then(image=>foilPlate(product,image)).catch(()=>plain) : Promise.resolve(plain);
+      wrapperPlates.set(product.id,{plain,src,film,eligible});
+      host.style.removeProperty("--plate-"+product.id);
     }
     const plate=wrapperPlates.get(product.id);
     if(!host.style.getPropertyValue("--plate-"+product.id)){
-      host.style.setProperty("--plate-"+product.id,'url("'+plate.src+'")');
+      const show=url=>host.style.setProperty("--plate-"+product.id,'url("'+url+'")');
+      show(plate.plain);
+      plate.src.then(url=>{if(wrapperPlates.get(product.id)===plate)show(url);});
       plate.film?.then(print=>{
         if(print)host.style.setProperty("--marks-"+product.id,'url("'+print.url+'")');
       });
@@ -1545,7 +2532,7 @@
   }
   async function wrapperPrints(wrap,{src,film}) {
     const extra=new Image();
-    extra.src=src;
+    extra.src=await src;
     const [prints,marks]=await Promise.all([loadWrapperImages(wrap),film,extra.decode()]);
     return marks?[...prints,extra,marks.tile]:[...prints,extra];
   }
@@ -1647,33 +2634,46 @@ void main(){
   vec2 u2=vec2(.5+(x-.5)/1.09,.5+(y-.258)*2.76);
   vec3 ink=face>0.?texture(frontPrint,u1).rgb:texture(backPrint,u2).rgb;
   if(face<0.)ink+=vec3(.036,.028,.028)+.033*vec3(.5,.23,.13)*gleam(y-.5,.28);
-  vec3 tint=grade==1?vec3(.94,.77,.38):vec3(1.,.73,.82);
+  vec3 tint=grade==3?vec3(.66,.87,1.):grade==4?vec3(.44,.94,.72):grade==1?vec3(.94,.77,.38):vec3(1.,.73,.82);
   float prism=sin(15.*(y+.59*x)+5.*key+R.y);
   vec3 spectrum=.58+.42*cos(vec3(.2,2.4,4.6)+7.*key+5.*y+prism);
   if(face>0.){
     vec4 plate=texture(foilPrint,vec2(.5*x,y));
+    if(grade==3)ink=vec3(.015,.024,.07);
+    else if(grade==4)ink=texture(frontPrint,vec2(u1.x,u1.y-.071*(1.-smoothstep(.64,.94,y)))).rgb;
     if(grade>0){
       // Aged brass on Exalt. The Divine face has warm gold in the centre,
       // with a lighter mother-of-pearl reflection along its contours.
       float grey=dot(ink,vec3(.27,.61,.12));
-      vec3 dye=grade==1?vec3(1.23,1.02,.57):
+      vec3 dye=grade==4?mix(vec3(1.23,.98,.51),vec3(.24,1.10,.85),smoothstep(.014,.28,abs(x-.5))):
+        grade==1?vec3(1.23,1.02,.57):
         mix(vec3(1.21,.96,.67),vec3(1.28,.84,1.09),smoothstep(.04,.34,abs(x-.5)));
       ink=mix(ink,grey*mix(dye,vec3(1.11,1.06,.95),smoothstep(.46,.9,grey)),.86);
     }
     ink=mix(ink,plate.rgb,plate.a);
     if(grade>0){
-      vec3 film=mix(tint,vec3(1.,.94,.73),.5+.5*prism);
-      ink+=film*(.08+.28*plate.a)*gleam(key-.47*y+.19,.165);
+      vec3 film=mix(tint,grade==3?vec3(.87,.68,1.):vec3(1.,.94,.73),.5+.5*prism);
+      ink+=film*(grade==3 ? .09 : .08+.28*plate.a)*gleam(key-.47*y+.19,.165);
       flash+=film*(.075+.045*prism)*(.36+.64*plate.a);
       // The foil is fixed in print coordinates. Only the reflected band
       // travels as the film bends or turns under the light.
       float axis=key+.2*R.y+.36*(x-.5)+.56*(y-.5);
       float tilt=smoothstep(.06,.31,length(vec2(sin(turn.x+.14),sin(turn.y))));
       float sweep=tilt*(gleam(axis+.23,.17)+.87*gleam(axis-.85,.16));
+      if(grade==3){
+        vec2 d=(st-vec2(.5,${(mirrorCentre/975).toFixed(5)}))*vec2(1.,1.625);
+        float radius=length(d);
+        float glass=1.-smoothstep(.156,.211,radius);
+        float glint=axis+dot(d,d)*.9+.09*R.x;
+        // A narrow specular streak rides over the glass as the pack turns.
+        ink+=glass*(.38+.62*tilt)*(.32*spectrum+.53*film)*
+             (.65*gleam(glint+.14,.074)+.4*gleam(glint+.18,.011));
+      }
       if(marked){
         vec4 mark=texture(orbPrint,st*5.);
         float footer=(1.-smoothstep(.38,.43,edge))*smoothstep(.74,.77,y);
         float stamp=mark.a*smoothstep(.025,.076,edge)*smoothstep(.10,.14,y)*(1.-smoothstep(.81,.84,y))*(1.-footer);
+        if(grade==3)stamp*=smoothstep(.325,.39,length((st-vec2(.5,${(mirrorCentre/975).toFixed(5)}))*vec2(1.,1.625)));
         float relief=dot(mark.rgb,vec3(.28,.59,.13));
         vec3 iridescence=.67+.33*cos(vec3(.2,2.3,4.5)+axis*18.+x*9.+y*13.+relief*1.8);
         // Broaden the reflected light on the small orb faces only.
@@ -1698,7 +2698,7 @@ void main(){
   gold+=vec3(.39,.35,.27)*(gleam(end-.005,.002)+gleam(end-.053,.002));
   gold*=.94+.06*cos(y*427.);
   if(grade>0){
-    gold=mix(.13*tint,grade==1?vec3(1.,.87,.46):vec3(1.,.83,.78),clamp(pressed,0.,1.))+
+    gold=mix(.13*tint,grade==3?vec3(.95,.99,1.):grade==4?vec3(.99,.78,.42):grade==1?vec3(1.,.87,.46):vec3(1.,.83,.78),clamp(pressed,0.,1.))+
       flash+.105*grain+.13*tint;
     plastic+=tint*(.15*ridge+.66*gleam(end-.066,.0017)+.13*frame);
   }
@@ -1759,7 +2759,7 @@ void main(){
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,faces,gl.STATIC_DRAW);
     const loc=name=>gl.getUniformLocation(program,name);
-    gl.uniform1i(loc("grade"),packs.indexOf(product));
+    gl.uniform1i(loc("grade"),[undefined,"exalted","divine","mirror","chaos"].indexOf(product.orb));
     gl.uniform1i(loc("marked"),images.length===4?1:0);
     images.forEach((img,i)=>{
       gl.activeTexture(gl.TEXTURE0+i);gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
@@ -1902,10 +2902,14 @@ void main(){
     artCentres.set(src,shift);
     return shift;
   }
+  // Pocket text and borders get a denser print before the book is tilted.
+  // Both the still icon and the raised foil use the same final pixel cap.
+  const pocketDensity=()=>Math.max(1,2/Math.max(1,window.devicePixelRatio||1));
+  const printDensity=node=>node.closest(".uv-pocket")?pocketDensity():node.closest(".uv-draw")?2:1;
   // Keep item pixels at or below source size in both the image and lit canvas.
   // The frame and foil scale independently of the inventory sprite.
   function nativeSize(model,img) {
-    const density = Math.max(1,window.devicePixelRatio || 1)/(model.closest(".uv-draw")?2:1);
+    const density = Math.max(1,window.devicePixelRatio || 1)/printDensity(model);
     model.style.setProperty("--native-w",img.naturalWidth/density+"px");
     model.style.setProperty("--native-h",img.naturalHeight/density+"px");
     // Small list icons use object-fit alone. Only cards need a second bitmap
@@ -1980,34 +2984,36 @@ void main(){
   function holoPalette(item) {
     return holoInks.get(edition[item.id]?.faction) || holoByName.get(item.name) || neutralHolo;
   }
-  function cardDescription(item) {
-    const d=edition[item.id];
-    return [d.type,standards[d.faction],d.lore,"SSE "+d.mark+" of "+seriesSize(item),firstSet.edition,firstSet.year].filter(Boolean).join(" · ");
+  function cardDescription(item,rank) {
+    const d=edition[item.id],{mark,total}=serial(item,rank);
+    return [d.type,standards[d.faction],d.lore,"SSE "+mark+" of "+total,firstSet.edition,firstSet.year].filter(Boolean).join(" · ");
   }
   function cardFoot(item,index) {
-    const d=edition[item.id],title=standards[d.faction];
+    const d=edition[item.id],title=standards[d.faction],{mark,total}=serial(item,index);
     const body=d.lore.split(/\n(?=[-–—]\s)/);
     let text=body.shift(),by=body.join(" ").replace(/^[-–—]\s*/,"");
-    let length=d.lore.length;
+    // The credit needs a full line even when it only names one speaker.
+    const length=d.lore.length+(by?12:0);
     const lines=text.split("\n");
-    let fs=length<72?4.78:length<105?4.52:length<135?4.18:length<170?3.96:length<205?3.62:length<238?3.38:3.17;
+    let fs=length<72?5.55:length<105?5.22:length<135?4.87:length<170?4.58:length<205?4.32:length<220?4:3.78;
     // Preserve verse and short lines where the printed area permits it.
     const widest=Math.max(1,...lines.map(l=>l.length));
-    const target=Math.min(fs,176/widest,19.8/(lines.length+(by?1.15:0)));
+    const target=Math.min(fs,178/widest,21/(lines.length+(by?1.15:0)));
     const poetic=/[a-z]\s*\n[A-Z]/.test(text);
-    const lineated=lines.length>1 && target>=3.12 && (poetic||target>=fs*.94);
+    const lineated=lines.length>1 && target>=fs*(poetic ? .89 : .96);
     if(lineated)fs=Math.round(target*100)/100;
     const quote=esc(lineated?text:text.replace(/\s+/g," ")).replaceAll("\n","<br>");
     const area=d.lore?'<span class="uv-verse">'+quote+'</span>'+(by?'<span class="uv-byline">— '+esc(by)+'</span>':''):
       '<span class="uv-collected-type">'+esc(d.type)+'</span>';
     const base=d.lore?d.type:d.category || item.type;
+    const series=mark.startsWith("S")?"Special Series":mirrorFoil(item)?"Mirror Foil":"SSE";
     const faction=title?'<span class="uv-ensign"></span><span>'+esc(title)+'</span>':'<span>'+esc(item.bonus?'Currency':finishes[index].name)+'</span>';
     const model=artFor(item),alt=model.base && model.src===model.base;
-    return '<span class="uv-imprint" data-collector="'+d.mark+'" style="--script-size:'+fs+'cqw">' +
+    return '<span class="uv-imprint" data-collector="'+mark+'" style="--script-size:'+fs+'cqw">' +
       '<span class="uv-type-line">'+esc(base)+(alt?' · Base art':'')+'</span>'+
       '<span class="uv-flavour">'+area+'</span>'+
       '<span class="uv-credit"><span class="uv-affiliation">'+faction+'</span>'+
-      '<span class="uv-printcode"><span class="uv-number"><span>SSE</span><b>'+d.mark+'</b><i>/</i>'+seriesSize(item)+'</span>'+
+      '<span class="uv-printcode"><span class="uv-number"><span>'+series+'</span><b>'+mark+'</b><i>/</i>'+total+'</span>'+
       setImprint+'</span></span></span>';
   }
   // Measure just once per distinct title. Keep all letters in the flat of the metal.
@@ -2036,14 +3042,25 @@ void main(){
     typeCache.set(name,html);
     return html;
   }
+  // The Mirror series has an intrinsic foil. Store it as one currency,
+  // so an old Mirror still stacks and neither card earns a foil multiplier.
+  const faceRank=(item,rank)=>mirrorFoil(item)?2:rank;
+  const faceName=(item,rank)=>mirrorFoil(item)?"Mirror foil":finishes[rank].name;
+  function matchesFinish(item,rank,group){
+    if(!group)return true;
+    if(group==="foil")return faceRank(item,rank)>0;
+    return (mirrorFoil(item)?"mirror":finishes[rank].id)===group;
+  }
   function card(item,index,large=false) {
-    const finish=finishes[index],d=edition[item.id],ink=holoPalette(item);
-    const print=item.bonus?' data-currency="true"':(index?' data-pattern="cosmos"':"")+(index===2?' data-look="ember"':"");
+    index=faceRank(item,index);
+    const finish=finishes[index],ink=holoPalette(item);
+    const print=(item.bonus?' data-currency="true"':"")+(index?' data-pattern="cosmos"':"")+
+      (mirrorFoil(item)?' data-look="mirror"':index===2?' data-look="ember"':"");
     return '<span class="uv-card" data-print="'+finish.id+'" data-faction="'+ink.id+'"'+print+
       ' style="--ink:'+ink.base+';--ink-low:'+ink.low+';--ink-high:'+ink.high+';--ink-header:'+ink.header+'" aria-hidden="true">'+
       '<span class="uv-paper"></span><span class="uv-engrave">'+(index?'<canvas></canvas>':'')+'</span>'+
       '<span class="uv-subject">'+artwork(item,large)+'</span><span class="uv-prism"></span>'+
-      '<span class="uv-rim"></span><span class="uv-crown"><i class="uv-rule"></i><i class="uv-jewels"><b><i></i></b><b><i></i></b><b><i></i></b></i>'+titleFor(item.name)+'</span>'+
+      '<span class="uv-rim">'+(index===2?'<i></i><i></i><i></i><i></i>':'')+'</span><span class="uv-crown"><i class="uv-rule"></i><i class="uv-jewels"><b><i></i></b><b><i></i></b><b><i></i></b></i>'+titleFor(item.name)+'</span>'+
       cardFoot(item,index)+'</span>';
   }
 
@@ -2060,7 +3077,7 @@ void main(){
       '<span class="uv-cover"></span><span class="uv-crown uv-lip"></span><span class="uv-crown uv-lip uv-heel"></span></span>';
   }
   function twoSides(item,index) {
-    return '<span class="uv-holder" data-print="'+finishes[index].id+'" aria-hidden="true">'+
+    return '<span class="uv-holder" data-print="'+finishes[faceRank(item,index)].id+'" aria-hidden="true">'+
       '<span class="uv-turn">'+card(item,index,true)+cardBack()+'<i class="uv-cut-ends"></i></span></span>';
   }
 
@@ -2082,9 +3099,16 @@ void main(){
     const v=clamp01((event.clientY-rect.top)/rect.height)*2-1;
     filmLight(host,u*.227,v*.175);
   }
-  function turnSleeve(host,angle){
+  // Drive the item, foil and sleeve from the visible face, even while the
+  // pointer is captured. The saved side only changes on release.
+  function turnCard(host,angle,panel=host){
+    const yaw=(angle??0)*Math.PI;
+    const rear=Math.cos(yaw)<0;
+    const lean=(rear?-1:1)*Math.sin(yaw);
+    surface?.turn(host,angle==null || rear ? 0 : lean);
+    press?.turn(panel,angle==null?null:{host,lean,rear});
     if(angle==null || reduced() || !host.querySelector(".uv-jacket"))return dimSleeve(host);
-    filmLight(host,angle*Math.PI,0);
+    filmLight(host,yaw,0);
   }
   function filmLight(host,yaw,pitch){
     const now=performance.now(),prev=reflections.get(host);
@@ -2122,7 +3146,7 @@ void main(){
   const pendingArt=new Set(), orbIcons=new Set();
   let orbSheet;
   function registerOrb(item,src){
-    if(orbIcons.has(item.art) || !src?.startsWith("data:image/webp;base64,"))return;
+    if(orbIcons.has(item.art) || !src?.startsWith("data:image/webp;base64,") && !/^\.\.\/poe2-items\/[a-f0-9]{24}\.webp$/i.test(src))return;
     if(!orbSheet){
       const style=document.createElement("style");
       document.head.appendChild(style);
@@ -2140,26 +3164,34 @@ void main(){
     const art=icon?' class="uv-money" data-orb="'+unit+'"':"";
     return '<span'+art+'>'+esc(label)+'</span>';
   }
-  const walletBalances=funds=>units.map(u=>
-    `<span title="${currency(u).name}">${money(u,funds[u]/SCALE,"balance")}</span>`).join("");
-  const payout=funds=>units.filter(u=>funds[u]).map(u=>money(u,funds[u]/SCALE)).join(" + ");
+  const payout=(funds,n=1)=>walletOrder.filter(u=>funds[u]).map(u=>money(u,funds[u]*n/SCALE)).join(" + ");
   function currencyArt(item) {
     if(pendingArt.has(item.id))return;
     pendingArt.add(item.id);
-    loadPoe2Script("rank-coins/"+item.art+".js")
-      .then(()=>window.SSERankArt[item.art].detail)
-      .catch(()=>artFor(item).src)
-      .then(src=>{
+    const sprite=()=>artFor(item).src;
+    const source=bonusUnits.includes(item.art)?loadPoe2Script("rank-coins/"+item.art+".js")
+      .then(()=>window.SSERankArt[item.art].detail).catch(sprite):Promise.resolve().then(sprite);
+    source.then(src=>{
         pendingArt.delete(item.id);
         if(!dialog)return;
         registerOrb(item,src);
+        const prints=new Set();
         for(const img of dialog.querySelectorAll('img[data-currency-art="'+item.id+'"]:not([src])')){
           if(src){
             img.src=src;
-            if(view && !view.back && !view.comparing && find("stage").contains(img))light(find("stage"),false);
+            // Unlike item art, the Mirror texture arrives after the first
+            // print pass. Remount just the hosts waiting on that image.
+            if(mirrorFoil(item) && img.closest(".uv-card")){
+              const host=img.closest("[data-v-stage],[data-v-list],[data-v-owned],[data-v-peek],[data-v-deck],[data-v-pack]");
+              if(host)prints.add(host);
+            }
+            if(view && !view.comparing && find("stage").contains(img))light(find("stage"),false);
+            const pull=img.closest(".uv-pull:not(.departing):hover");
+            if(pull)light(pull,false);
           }
           else img.nextElementSibling.hidden=false;
         }
+        for(const host of prints)applyPrints(host);
       });
   }
   function artwork(item,large=false) {
@@ -2204,7 +3236,8 @@ void main(){
       host.hidden=true;
       host.replaceChildren();
     }
-    if (!view) surface?.clear();
+    // Price updates can dismiss a hint while a pull is still being turned.
+    if (!view && packRun?.phase!=="cards") surface?.clear();
   }
   function showHint(button) {
     if (!button || tooltipTarget === button) return;
@@ -2246,7 +3279,7 @@ void main(){
     },160);
   }
   function light(button,foil) {
-    if (view?.back || (press && button.querySelector(".uv-engrave canvas"))) { surface?.clear(); return; }
+    if (press && button.querySelector(".uv-engrave canvas")) { surface?.clear(); return; }
     const model = button.querySelector(".uv-model");
     if (!model?.querySelector("img[src]")) { surface?.clear(); return; }
     surface ||= makeSurface();
@@ -2344,6 +3377,106 @@ void main(){
   // use one static impression each until the pointer is over a card.
   let press;
   const bitmaps=new Map();
+  // A reusable light map behind the raised currency. Tilt steers existing
+  // streaks with inertia. Positions wrap beyond the window, never on the art.
+  function makeStarfall(){
+    const {sin,cos,PI,max,min,floor}=Math,tau=2*PI;
+    const frac=x=>x-floor(x);
+    const white='#fffaff',sun='#ffe5a5',gold='#ffbf59',rose='#ff89cc';
+    let seed=35781;
+    function rand(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296}
+    const bank=Array.from({length:394},()=>Array.from({length:10},rand));
+    const field=document.createElement('canvas');
+    field.width=504;field.height=404;
+    const g=field.getContext('2d',{alpha:false});
+    const sprites=new Map();
+    // Small emissive sprites replace per-particle blur filters and shadow passes.
+    function glow(x,y,r,color,power=.5,ry=r){
+      if(power<=.004||r<=0||ry<=0)return;
+      let s=sprites.get(color);
+      if(!s){
+        s=document.createElement('canvas');s.width=s.height=128;
+        const b=s.getContext('2d'),f=b.createRadialGradient(64,64,0,64,64,64);
+        for(const [stop,k] of [[0,'ff'],[.08,'ec'],[.19,'a7'],[.33,'65'],[.55,'28'],[.8,'0b'],[1,'00']])f.addColorStop(stop,color+k);
+        b.fillStyle=f;b.fillRect(0,0,128,128);sprites.set(color,s);
+      }
+      g.globalAlpha=min(1,power);g.drawImage(s,x-r,y-ry,r*2,ry*2);
+    }
+    function dot(x,y,r,color,alpha=1){
+      if(alpha<=.01)return;
+      g.globalAlpha=min(1,alpha);g.fillStyle=color;
+      g.beginPath();g.arc(x,y,r,0,tau);g.fill();
+    }
+    function star(x,y,r,col,intensity=1,angle=0){
+      if(r<.2||intensity<.02)return;
+      glow(x,y,r*1.95,col,intensity*.52);
+      glow(x,y,r*.62,col,intensity*.7);
+      g.save();g.translate(x,y);g.rotate(angle);
+      g.globalAlpha=min(1,intensity);g.fillStyle=white;
+      const w=max(.54,r*.095);
+      g.beginPath();g.moveTo(0,-r);
+      g.quadraticCurveTo(w*.26,-w*.25,r*.76,0);g.quadraticCurveTo(w*.27,w*.24,0,r);
+      g.quadraticCurveTo(-w*.29,w*.25,-r*.76,0);g.quadraticCurveTo(-w*.27,-w*.3,0,-r);g.fill();g.restore();
+      dot(x,y,max(.61,r*.1),white,intensity);
+    }
+    // Print the distant stars once in card space. Only the shooting stars
+    // and their trails react to time and tilt.
+    g.save();g.translate(252,202);g.globalCompositeOperation="lighter";
+    for(let i=260;i<bank.length;i++){
+      const [u,v,s,h,w]=bank[i];
+      const x=490*(u-.5),y=422*(v-.5);
+      const k=(.18+.82*w*w)*(.27+.72*s);
+      if((i-260)%11===0)star(x,y,2+8*s,k>.59?white:sun,k);
+      else {dot(x,y,.45+1.27*h*h,sun,k);if(h>.72)glow(x,y,4+h*6,sun,.3*k)}
+    }
+    glow(-158,167,300,'#ff7119',.15,145);
+    glow(213,-195,280,'#fb8743',.19,200);glow(-190,211,170,rose,.1);
+    g.restore();
+    const backdrop=field.cloneNode();
+    backdrop.getContext("2d",{alpha:false}).drawImage(field,0,0);
+    function paint(row,dt,px,py){
+      const turn=frac(row.elapsed*.1),a=turn*tau;
+      g.drawImage(backdrop,0,0);
+      g.save();g.translate(252,202);g.globalCompositeOperation="lighter";
+      const paths=row.starlight??=[];
+      for(let i=0;i<41;i++){
+        const [b,c,d,e,f,h,j,k]=bank[35+i],bright=i<13;
+        const speed=bright?3:1+floor(c*3);
+        const u=frac((bright?i/13+.032*b:b)+.73*speed);
+        const s=paths[i]??={x:604*((bright?frac(i*.618+.12*f):f)-.5)+316-u*644,y:-234+u*502,vx:-.78,vy:.61};
+        const follow=1-Math.exp(-dt*(4+6*e));
+        s.vx+=(-.78+(1.7+.5*h)*px+.12*(d-.5)-s.vx)*follow;
+        s.vy+=(.61+(1.45+.56*j)*py+.14*(e-.5)-s.vy)*follow;
+        s.x=frac((s.x+dt*82*speed*s.vx+416)/832)*832-416;
+        s.y=frac((s.y+dt*82*speed*s.vy+340)/680)*680-340;
+        const {x,y}=s;
+        const alpha=clamp01((416-Math.abs(x))/142)*clamp01((340-Math.abs(y))/135)*(bright?.98:.43);
+        if(alpha<.015)continue;
+        const len=(bright?93+126*h:28+74*d)*Math.min(1.23,.3+.7*Math.hypot(s.vx,s.vy));
+        const sz=bright?1.62+2.17*k:.54+.56*k;
+        g.save();g.translate(x,y);g.rotate(Math.atan2(-s.vy,-s.vx));
+        const col=i%5===0?'#ff9377':i%3===0?'#d6d6ff':gold;
+        const fire=g.createLinearGradient(0,0,len,0);
+        fire.addColorStop(0,white);fire.addColorStop(.19,sun);fire.addColorStop(.47,col+'b9');fire.addColorStop(1,col+'00');
+        g.fillStyle=fire;
+        for(const [scale,p] of [[4,.08],[1.65,.21],[.66,.95]]){
+          g.beginPath();g.moveTo(-sz,0);g.lineTo(sz*1.5,sz*scale);g.lineTo(len,0);g.lineTo(sz*1.5,-sz*scale);g.closePath();g.globalAlpha=p*alpha;g.fill();
+        }
+        if(bright){
+          glow(11,0,76,col,.6*alpha,sz*3.2);
+          for(let j=0;j<16;j++){
+            const p=bank[138+j+i*3],s=frac(p[2]+turn*7);
+            dot(s*len,(p[3]-.5)*s*24,.5+p[6],col,alpha*(1-s)*.89);
+          }
+        }
+        g.restore();
+        star(x,y,sz*(bright?5.65:4.1),col,alpha*(.84+.15*sin(a*6+e*43)));
+      }
+      g.restore();
+      return field;
+    }
+    return paint;
+  }
   function foilPress() {
     const work=document.createElement("canvas");
     work.width=504;work.height=756;
@@ -2389,7 +3522,7 @@ in vec2 artUV;
 in vec3 surfacePos;
 uniform vec3 gesture;
 out vec4 pixel;
-uniform sampler2D art, die;
+uniform sampler2D art, die, stars;
 uniform vec2 lean, fit, size;
 uniform vec4 artBox;
 uniform int kind;
@@ -2470,7 +3603,7 @@ void main(){
   vec2 uv=gl_FragCoord.xy/size;
   uv.y=1.-uv.y;
   vec2 p=(uv-artBox.xy)*vec2(1.,1.5);
-  if(!verso&&kind==2&&(uv.y<.156||uv.y>.695)){pixel=vec4(0.,0.,0.,1.);return;}
+  if(!verso&&kind>=2&&(uv.y<.156||uv.y>.695)){pixel=vec4(0.,0.,0.,1.);return;}
   vec2 a=artUV;
   float mip=max(0.,log2(max(length(dFdx(a)*vec2(textureSize(art,0))),.01))-.48);
   vec2 texels=vec2(textureSize(art,0));
@@ -2614,6 +3747,40 @@ void main(){
     over=contour*(pigment*(.138+.29*band)+ivory*.116*shineItem);
     backing=.35;
   }
+  if(kind==3){
+    // Mirror series. A soft cast follows the item's silhouette, including
+    // the loose hair of the Lock, through the same UVs as the raised art.
+    const vec3 silver=vec3(.76,.90,1.),gold=vec3(1.,.78,.44);
+    vec2 q=(uv-vec2(.5,.425))*vec2(1.,1.5);
+    float aa=max(.0014,.85/size.x);
+    float ray=dot(q,vec2(.88,.475))+.50*lean.x-.36*lean.y+.07*q.y*q.y;
+    float pane=gleam(ray+.17,.115)+.62*gleam(ray-.27,.053);
+    float strip=gleam(ray+.09,.013)+.53*gleam(ray-.18,.034);
+    vec3 iridescence=.58+.42*cos(6.28318*(ray*2.3+.44*q.y+vec3(.13,.75,.46)));
+    vec3 colourCut=mix(silver,iridescence,.79);
+    vec3 sky=mix(vec3(.13,.25,.55),vec3(.41,.17,.50),smoothstep(-.31,.34,q.x-q.y*.58));
+    face=vec3(.012,.019,.061)+sky*(.08+.16*pane)+silver*(.02*grain+.064*pane);
+    face+=colourCut*(.14*strip+.10*pane);
+    float glow=texture(die,(a-.5)*.625+.5).a;
+    vec3 aura=mix(vec3(.37,.25,1.),vec3(.16,.78,1.),.5+.5*sin(9.*q.x-5.*q.y+.4+2.*lean.x));
+    face+=(aura+.35*colourCut*pane)*glow*(1.42+.35*strip)+silver*.65*glow*glow;
+    face+=texture(stars,vec2(uv.x,(uv.y-.425)*1.87129+.5)).rgb;
+    // Anchor the fine silver specks to the same fixed background.
+    vec2 cell=q*21.,id=floor(cell);
+    vec2 spot=fract(cell)-.17-.66*vec2(hash(id),hash(id+16.));
+    float dust=gleam(length(spot),max(.046,aa*19.))*smoothstep(.66,1.,hash(id-9.));
+    face+=silver*dust*.5;
+    // Keep the original chasing and stones. Reflect light in the glass
+    // independently of the brass relief, in the moving item's UV space.
+    vec2 lens=(a-vec2(.5,.46))*vec2(1.,1.15);
+    float bowl=1.-smoothstep(.21,.30,length(lens));
+    float reflection=dot(lens,vec2(.85,-.53))-.24*lean.x+.35*lean.y;
+    float glintLine=gleam(reflection+.09,.026)+.45*gleam(reflection-.11,.07);
+    metal=ink.rgb*(1.04+.13*pane)+glint*(gold*(.20*strip+.36*spec)+colourCut*.19*bevel);
+    metal+=bowl*(silver*glintLine*.24+iridescence*.15);
+    over=contour*mix(gold,silver,.52)*(.15+.43*strip);
+    scatter=0.;
+  }
   if(scatter>0.){
     float spiral=smoothstep(.81,.96,cut.b);
     float orbit=.57*lean.x-.52*lean.y;
@@ -2635,6 +3802,18 @@ void main(){
     face=mix(face,face*.14+foil,amount)+.068*backing*ribbon(split+.37,.14);
     metal+=foil*amount*(.09+.33*glint)+.038*pearl*glint*band;
   }
+  // A short travelling thread of light on the inside edge of the silver.
+  // Keep it out of the artwork, with different timing on the two rails.
+  if(kind>=2 && abs(uv.x-.5)>.384){
+    float rail=min(uv.x,1.-uv.x);
+    float v=uv.y*1.5,side=step(.5,uv.x);
+    float pulse=gleam(fract(fireTime*.27+.48*side+.21*lean.y)-.5,.115);
+    float path=.037+.022*paperNoise(vec2(31.*v,2.*fireTime+side))
+                  +.012*paperNoise(vec2(118.*v,4.*fireTime));
+    float filament=rail-path;
+    vec3 edgeLight=kind==3?vec3(.26,.63,1.):vec3(1.,.49,.20);
+    face+=pulse*(edgeLight*.57*gleam(filament,.015)+vec3(.95,.98,1.)*gleam(filament,max(.0014,.72/size.x)));
+  }
   vec3 excess=max(face-.80,.0);
   face=min(face,vec3(.80))+.20*(1.-exp(-5.*excess));
 
@@ -2648,11 +3827,11 @@ void main(){
     metal*=1.+gesture.z*(.26*diffuse-.226);
     metal+=ivory*(.085*gleam3D*gesture.z);
   }
-  face*=1.-.88*contact;
+  if(kind!=3)face*=1.-.88*contact;
   // Compress specular peaks without flattening the texture beneath them.
   vec3 peaks=max(metal-.80,.0);
   metal=min(metal,vec3(.80))+.196*(1.-exp(-peaks*5.1));
-  face*=1.-.59*shadow;
+  if(kind!=3)face*=1.-.59*shadow;
   vec3 colour=mix(face,metal,ink.a)+over;
   float shade=1.-smoothstep(.45,.85,radius)*.27;
   // The art window clips this reflection in both rendering paths.
@@ -2680,10 +3859,14 @@ void main(){
     const tints=["sourceTint","lowTint","highTint"].map(loc);
     gl.uniform1i(loc("art"),0);gl.uniform1i(loc("die"),1);
     const plateTexture=texture(cosmosPlate(),1),artworks=new Map(),panels=new Map();
+    let starMap,paintStars;
+    gl.uniform1i(loc("stars"),2);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D,plateTexture);
     const motion=matchMedia("(prefers-reduced-motion: reduce)");
     const events=new AbortController(),signal=events.signal;
     let frame=0,previous=0,x=.27,y=-.08,vx=0,vy=0,aim=null,pivot=null,stopped=false;
-    let focus=null,contact=0;
+    let focus=null,contact=0,turning=null;
     // One critically damped spring drives the reflection, pitch and cast shadow.
     // Updating from elapsed time keeps the feel consistent across refresh rates.
     function pose(target,ax,ay){
@@ -2725,13 +3908,34 @@ void main(){
       const tex=texture(img,0);
       artworks.set(img,tex);return tex;
     }
+    // Two small, cached masks use the die slot normally occupied by the foil pattern.
+    const glows=new Map();
+    function mirrorGlow(img){
+      if(glows.has(img))return glows.get(img);
+      const mask=document.createElement("canvas");
+      mask.width=mask.height=256;
+      const g=mask.getContext("2d");
+      g.shadowColor="#fff";g.shadowOffsetX=256;
+      for(const [blur,amount] of [[33,.94],[11,.85],[3,.76]]){
+        g.globalAlpha=amount;g.shadowBlur=blur;
+        g.drawImage(img,48-256,48,160,160);
+      }
+      const tex=texture(mask,1);
+      glows.set(img,tex);
+      return tex;
+    }
     // The reflection is shared across comparison cards, but an item's
     // turning range belongs to its own hit area, even in the middle column.
     function relief(row){
+      if(turning?.host.contains(row.layer) && !motion.matches){
+        row.x=turning.lean;row.y=0;row.depth=1;row.last=performance.now();
+        gl.uniform3f(un.gesture,row.x,0,1);
+        return (cells+2)*(cells+2)*6;
+      }
       const on=focus?.row===row && !motion.matches && !view?.back && !opening;
       const now=performance.now();
       const dt=row.depth ? Math.min(60,now-row.last) : 16;
-      if(!on && (row.depth<.005 || motion.matches || opening || document.hidden)){
+      if(!on && (row.depth<.005 || motion.matches || opening || cardHidden())){
         row.x=row.y=row.depth=0;
         gl.uniform3f(un.gesture,0,0,0);
         return 3;
@@ -2756,10 +3960,14 @@ void main(){
       const l=parseFloat(s.left), t=parseFloat(s.top);
       const cw=l+w+parseFloat(s.right), ch=t+h+parseFloat(s.bottom);
       row.box=[(l+w/2)/cw,(t+h/2)/ch,w/cw,h/ch];
-      // The table stack renders its top card at double size before tilting.
-      const density=row.plate.closest(".uv-draw")?2:1;
-      row.rest=itemScale(row.bitmap,.94*w,.94*h,density)/cw;
-      row.raised=projectionScale*itemScale(row.bitmap,slot.clientWidth,slot.clientHeight,density)/cw;
+      const density=printDensity(row.plate);
+      // The book already supplies most or all of the extra samples.
+      row.samples=row.plate.closest(".uv-pocket")?Math.max(1,1.5/density):1.5;
+      const width=row.mirror?w*.60:w,height=row.mirror?h*.76:h;
+      row.rest=itemScale(row.bitmap,.94*width,.94*height,density)/cw;
+      const raised=row.mirror?itemScale(row.bitmap,width,height,density):
+        itemScale(row.bitmap,slot.clientWidth,slot.clientHeight,density);
+      row.raised=projectionScale*raised/cw;
       row.cssWidth=cssWidth;
     }
     function impression(row,ax,ay){
@@ -2772,10 +3980,12 @@ void main(){
       // Animate only the selected card. Swatches receive a single exposure.
       const fire=!verso && index===2;
       const moving=fire && !motion.matches;
+      let dt=0;
       if(fire){
         const time=performance.now();
-        if(moving && row.firePrev)row.elapsed+=Math.min(.12,Math.max(0,time-row.firePrev)*.001);
-        if(row.elapsed==null||motion.matches)row.elapsed=2.31;
+        if(moving && row.firePrev)dt=Math.min(.08,Math.max(0,time-row.firePrev)*.001);
+        if(row.elapsed==null||motion.matches)row.elapsed=row.mirror?7.3:2.31;
+        row.elapsed+=dt;
         row.firePrev=moving?time:0;
         gl.uniform1f(un.time,row.elapsed);
       }
@@ -2784,14 +3994,14 @@ void main(){
       if(physical!==row.physical || cssWidth!==row.cssWidth)measureArt(row,cssWidth);
       row.ax=ax;row.ay=ay;row.physical=physical;
       // Supersample the print, but never enlarge the inventory icon itself.
-      const width=Math.min(work.width,Math.max(144,Math.ceil(physical*.75)*2));
+      const width=Math.min(work.width,Math.max(144,Math.ceil(physical*(row.samples??1.5)/2)*2));
       const height=width*1.5;
       if(layer.width!==width || layer.height!==height){layer.width=width;layer.height=height;}
       const iw=bitmap.naturalWidth,ih=bitmap.naturalHeight;
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D,bindArt(bitmap));
       gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D,plateTexture);
+      gl.bindTexture(gl.TEXTURE_2D,row.mirror?mirrorGlow(bitmap):plateTexture);
       gl.viewport(0,0,width,height);
       for(let i=0;i<tints.length;i++)gl.uniform3fv(tints[i],row.ink.dyes[i]);
       gl.uniform1i(un.verso,verso?1:0);
@@ -2802,7 +4012,21 @@ void main(){
         ax=ax*(1-row.depth)+row.x;
         ay=ay*(1-row.depth)+row.y;
       }
-      gl.uniform1i(un.kind,index);gl.uniform2f(un.lean,ax,ay);
+      if(row.mirror){
+        if(!starMap){
+          paintStars=makeStarfall();
+          starMap=gl.createTexture();
+          gl.activeTexture(gl.TEXTURE2);
+          gl.bindTexture(gl.TEXTURE_2D,starMap);
+          gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+          gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,504,404);
+        }
+        const steer=moving && (focus?.row===row || turning || opening || packRun?.phase==="cards");
+        const sky=paintStars(row,dt,steer?ax:0,steer?ay:0);
+        gl.activeTexture(gl.TEXTURE2);
+        gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,sky);
+      }
+      gl.uniform1i(un.kind,row.mirror?3:index);gl.uniform2f(un.lean,ax,ay);
       const fit=row.rest+(row.raised-row.rest)*row.depth;
       const [cx,cy,bw,bh]=row.box;
       gl.uniform4f(un.artBox,cx+row.shift[0]*fit*iw,cy+row.shift[1]*fit*ih/1.5,bw,bh);
@@ -2813,10 +4037,11 @@ void main(){
     }
     function draw(target,ax,ay,back=!!view?.back && (target===find("stage") || target===find("compare"))){
       const rows=panels.get(target);
-      if(!rows || stopped || document.hidden || !dialog.isConnected)return;
+      if(!rows || stopped || cardHidden() || !dialog.isConnected)return;
       for(const row of rows)if(row.verso===back)impression(row,ax,ay);
     }
     function active(){
+      if(turning)return turning.panel;
       if(opening || shop)return null;
       if(!view){
         if(focus)return focus.host;
@@ -2826,17 +4051,24 @@ void main(){
       return find(view.comparing?"compare":"stage");
     }
     function wake(){
-      if(frame||stopped||document.hidden||!dialog.isConnected||gl.isContextLost())return;
-      if(panels.get(active())?.some(row=>row.verso===!!view?.back&&row.bitmap))frame=requestAnimationFrame(move);
+      if(frame||stopped||cardHidden()||!dialog.isConnected||gl.isContextLost())return;
+      const rear=turning?.rear??!!view?.back;
+      if(panels.get(active())?.some(row=>row.verso===rear&&row.bitmap))frame=requestAnimationFrame(move);
     }
     function move(now){
       frame=0;
       const target=active();
-      if(!target||!panels.has(target)||stopped||!dialog.isConnected||document.hidden)return;
+      if(!target||!panels.has(target)||stopped||!dialog.isConnected||cardHidden())return;
       const elapsed=now-previous;
-      if(elapsed<(aim||!view?15:view.comparing?47:32)&&!motion.matches)return wake();
+      if(elapsed<(turning||aim||!view?15:view.comparing?47:32)&&!motion.matches)return wake();
       previous=now;
       if(motion.matches){rest();draw(target,.25,-.14);return;}
+      if(turning){
+        draw(target,turning.lean,0,turning.rear);
+        // Keep the foil alive while a card is held mid-turn.
+        if(view && !turning.rear && panels.get(target).some(row=>row.index===2))wake();
+        return;
+      }
       if(!view){
         for(const row of panels.get(target)){
           if(focus?.row===row || row.depth || target===stashPreview)impression(row,.25,-.14);
@@ -2855,7 +4087,24 @@ void main(){
       const live=panels.get(target).some(r=>!r.verso && (r.index===2 || (focus?.row===r ? r.depth<.999 : r.depth>.001)));
       if(settling || (aim && tilt<1) || (!view.back && live))wake();
     }
+    function turn(panel,pose){
+      if(pose){
+        if(!panels.has(panel))return;
+        turning={...pose,panel};
+      }else{
+        if(turning?.panel!==panel)return;
+        const {host}=turning;
+        turning=null;
+        if(host!==panel && host.isConnected && !host.disabled){
+          // A pack reveal has no inspection loop to settle the print.
+          for(const row of panels.get(panel))row.depth=row.x=row.y=0;
+          draw(panel,.25,-.14,host.hasAttribute("data-back"));
+        }
+      }
+      wake();
+    }
     function clear(container){
+      if(turning?.panel===container)turning=null;
       panels.delete(container);rest();
       if(!panels.get(active())){cancelAnimationFrame(frame);frame=0;}
     }
@@ -2874,12 +4123,12 @@ void main(){
     }
     function relight(){
       if(stopped)return;
-      if(document.hidden||motion.matches)rest();
-      if(document.hidden)return;
+      if(cardHidden()){cancelAnimationFrame(frame);frame=0;rest();return;}
+      if(motion.matches)rest();
       draw(find("list"),.25,-.14);draw(find("owned"),.25,-.14);wake();
     }
     const options={signal};
-    document.addEventListener("visibilitychange",relight,options);
+    onCardVisibility(relight,options);
     window.addEventListener("resize",relight,options);
     motion.addEventListener("change",relight,options);
     work.addEventListener("webglcontextlost",e=>{
@@ -2895,7 +4144,7 @@ void main(){
       stopped=true;rest();cancelAnimationFrame(frame);events.abort();panels.clear();
       if(lose&&!gl.isContextLost())gl.getExtension("WEBGL_lose_context")?.loseContext();
     }
-    return {mount,clear,wake,draw,dispose,ember(host){if(document.hidden||!dialog.isConnected)return;for(const r of panels.get(host)||[])if(r.index===2&&!r.verso)impression(r,r.ax??.25,r.ay??-.14);},reprint(){for(const [host,rows] of panels){for(const row of rows)impression(row,row.ax??x,row.ay??y);}},
+    return {mount,clear,wake,draw,turn,dispose,ember(host){if(cardHidden()||!dialog.isConnected)return;for(const r of panels.get(host)||[])if(r.index===2&&!r.verso)impression(r,r.ax??.25,r.ay??-.14);},reprint(){for(const [host,rows] of panels){for(const row of rows)impression(row,row.ax??x,row.ay??y);}},
       aim(target,event){
         if(motion.matches||stopped||opening||gl.isContextLost())return false;
         const button=view?.comparing ? event.target.closest("[data-uv-compare]") : target;
@@ -2947,13 +4196,14 @@ void main(){
       ctx.drawImage(tile,0,0);
       // Tint only the fallback copy. The shared die retains its RGB normals.
       const dye=ctx.createLinearGradient(0,0,tile.width,tile.height);
-      const stripe=index===2 ? ["#963128","#ff9067","#ffe5a7"] : [ink.low,ink.base,ink.high];
+      const mirror=plate.dataset.look==="mirror";
+      const stripe=mirror ? ["#b7eaff","#fbfaff","#b6a8f8"] : index===2 ? ["#963128","#ff9067","#ffe5a7"] : [ink.low,ink.base,ink.high];
       const stops=[...stripe,...stripe,...stripe];
       stops.forEach((c,i)=>dye.addColorStop(i/(stops.length-1),c));
       ctx.save();ctx.globalCompositeOperation="source-in";
       ctx.fillStyle=dye;ctx.fillRect(0,0,tile.width,tile.height);
       ctx.restore();
-      rows.push({plate,layer,ctx,index,ink,verso,x:0,y:0,depth:0,
+      rows.push({plate,layer,ctx,index,ink,verso,mirror,x:0,y:0,depth:0,
         src:plate.querySelector("img")?.getAttribute("src")});
     }
     if(rows.length && press===undefined){
@@ -2972,18 +4222,22 @@ void main(){
   }
 
 
-  // All trajectories use the same clock. One unit represents a thousandth of
-  // the height of the reveal, so the card always clears the lip before it turns.
+  // The particle field and the card transforms share a 1,000-unit stage.
   const clamp01=n=>Math.min(1,Math.max(0,n));
   function smooth(a,b,t) {
     const k=clamp01((t-a)/(b-a));
     return k*k*(3-2*k);
   }
-  function drawMagic(layer,rank,item) {
+  function drawMagic(layer,rank,item,tier=-1,valuable=false) {
     const g=layer.getContext("2d"),rand=seeded(231*rank+127);
     const special=finishes[rank].id==="gold",ink=holoPalette(item);
     const palette=rank ? [ink.base,ink.low,ink.high,"#fff2dc"] : ["#e08439","#ffd48b","#f7a248"];
-    if(special)palette.splice(0,palette.length,"#ff9067","#963128","#ff9067","#fff2dc");
+    if(tier===2)palette.splice(0,palette.length,"#ffe38f","#fff5d8","#e28b56","#ffc2c9");
+    else if(tier===3)palette.splice(0,palette.length,"#f6b85d","#ffecd3","#d3a3ff","#fff8cc");
+    else if(mirrorFoil(item))palette.splice(0,palette.length,"#b7eaff","#a198f4","#f2dbab","#ffffff");
+    else if(special)palette.splice(0,palette.length,"#ff9067","#963128","#ff9067","#fff2dc");
+    // Match the reveal and the steady rim, including when sound is muted.
+    if(valuable)palette.unshift(lootColour(item,rank),"#ffffff");
     const colour=palette[0];
     const sparks=Array.from({length:special?34:60+rank*17},(_,i)=>({
       angle:rand()*tau,speed:170+rand()*610,delay:rand()*.25,size:1+rand()*6,
@@ -3007,7 +4261,7 @@ void main(){
       }
       g.restore();
     }
-    return (t,width,height,scale,chestY,cardY)=>{
+    return (t,width,height,scale,cardY=0,orbit)=>{
       if(!g)return;
       const density=Math.min(1.5,devicePixelRatio||1,1500/Math.max(width,height));
       if(layer.width!==Math.round(width*density)||layer.height!==Math.round(height*density)){
@@ -3020,12 +4274,45 @@ void main(){
       const impact=smooth(-.18,.11,age)*(1-smooth(.09,1.3,age));
       const lit=release*(.55+.45*Math.sin(t*2.7));
       light(0,80,620,560,"#a45521",.32*(1-release));
-      light(0,chestY+208,370,35,"#060401",1-smooth(.62,1.6,t));
       g.globalCompositeOperation="lighter";
-      light(0,chestY-55,555,345,colour,.76*power);
+      light(0,-55,555,345,colour,.76*power);
+      if(orbit?.radius>0){
+        const {radius,spin,merge}=orbit;
+        effectRing(346-215*merge,.55*(1-merge),-t);
+        effectRing(155-80*merge,.45*(1-merge),t*3);
+        g.save();g.rotate(spin);
+        for(let i=0;i<TRADE_SIZE;i++){
+          g.rotate(tau/TRADE_SIZE);
+          const trail=g.createLinearGradient(0,-radius,0,0);
+          trail.addColorStop(0,"#c7791b00");trail.addColorStop(1,"#ffd18e");
+          g.strokeStyle=trail;g.lineWidth=2+3*merge;
+          g.beginPath();g.arc(0,0,radius,-tau/TRADE_SIZE,0);g.stroke();
+          light(radius,0,175,135,"#ef902a",.42);
+        }
+        g.restore();
+      }
       light(0,cardY,395,490,colour,.32*lit+.52*impact);
       g.save();g.translate(0,cardY);
-      if(rank>0&&!special)effectRing(268+85*release,.32*power,t);
+      if(valuable){
+        // Twin shafts of loot light flank the card. Mirror adds a counter-
+        // rotating outer ring and a second, delayed blue flash.
+        const bloom=smooth(-.14,.17,age)*(1-smooth(.68,2.1,age));
+        const rise=smooth(-.14,.95,age);
+        const beamWidth=tier===4?88:72;
+        for(const sign of [-1,1]){
+          const x=sign*(199+54*rise);
+          light(x,0,beamWidth,585,colour,.61*bloom);
+          light(x,-44,8,590,"#ffffff",.9*bloom);
+          light(x,294-620*rise,2.2,172,"#ffffff",bloom);
+          light(x,294-620*rise,52,2.4,"#ffffff",bloom);
+          light(x,343-720*rise,beamWidth*1.27,52,palette[2],.74*bloom);
+        }
+        effectRing(260+32*rise,.62*bloom,t*2.7);
+        if(tier===4){
+          effectRing(338-19*rise,.66*bloom,-t*3);
+          light(0,0,604,88,"#97dfff",.58*bloom*(1-smooth(0,.54,Math.abs(age-.63))));
+        }
+      }else if(rank>0&&!special)effectRing(268+85*release,.32*power,t);
       if(age>-.16) {
         const spread=smooth(-.16,.88,age);
         if(!special)effectRing(119+385*spread,(1-spread)*.82,t);
@@ -3052,12 +4339,12 @@ void main(){
         }
         if(!special)light(0,0,640,78,"#fff2d2",.7*impact);
       }
-      // Warm sparks from the latch, then a separate burst on the flip.
+      // Rising sparks, then a separate burst on the flip.
       for(const p of sparks) {
         const lift=t-.4-p.delay*2.8;
         if(lift>=0 && lift<p.life && t<2.16) {
           const x=Math.sin(p.angle)*(80+p.speed*lift*.58);
-          const y=chestY-cardY-p.speed*lift*.85-85+120*lift*lift;
+          const y=-cardY-p.speed*lift*.85-85+120*lift*lift;
           g.globalAlpha=.84*Math.sin(Math.PI*lift/p.life)*(1-smooth(1.56,2.16,t));
           g.fillStyle=p.colour;g.beginPath();g.arc(x,y,p.size*.42,0,tau);g.fill();
         }
@@ -3093,12 +4380,11 @@ void main(){
     present();
   }
 
-  function playOpening() {
+  function playOpening(inputs) {
     if(!view || opening || view.mode!=="trade")return;
     if(reduced())return present();
     hideHint();surface?.clear();
-    const rank=view.index;
-    const style=finishes[rank];
+    const rank=view.index,style=finishes[rank];
     const scene=find("cinema");
     const run=opening={frame:0,view,events:new AbortController()};
     dialog.classList.add("uv-showing");
@@ -3107,78 +4393,67 @@ void main(){
     scene.innerHTML=`<div class="uv-show-label">Trade reward</div>
       <div class="uv-theatre" aria-hidden="true">
         <canvas class="uv-magic"></canvas>
-        <div class="uv-chest-piece uv-hinge"></div><div class="uv-mouth"></div>
-        <div class="uv-flight">
-          <div class="uv-face uv-reverse">${cardBack()}</div>
-          <div class="uv-face uv-forward">${card(view.item,rank,true)}</div>
-        </div>
-        <div class="uv-chest-piece uv-coffer"></div>
-        <div class="uv-latch"></div><div class="uv-pop"></div>
-        <div class="uv-award"></div>
+        ${inputs.map(box=>`<div class="uv-offering">${card(pool.get(cardId(box.item)),savedFinish(box),true)}</div>`).join("")}
+        <div class="uv-forward">${twoSides(view.item,rank)}</div>
+        <div class="uv-pop"></div><div class="uv-award"></div>
       </div>
       <button type="button" data-v-skip class="uv-skip">Skip  ›</button>`;
     scene.hidden=false;
     const el=name=>scene.querySelector(".uv-"+name);
-    const lid=el("hinge"),body=el("coffer"),mouth=el("mouth"),cardBox=el("flight");
-    const lock=el("latch"),flash=el("pop"),award=el("award"),skip=find("skip");
+    const cards=[...scene.querySelectorAll(".uv-offering")],prize=el("forward"),turn=el("turn");
+    const flash=el("pop"),award=el("award"),skip=find("skip");
     applyPrints(scene);
     const paint=drawMagic(el("magic"),rank,view.item);
     const warmup=rank?drawMagic(el("magic"),0,view.item):paint;
-    const duration=[2.97,3.24,3.96][rank];
+    const duration=[2.85,3.1,3.75][rank];
     const start=performance.now();
-    let pause=0,hiddenAt=document.hidden?start:null;
-    const center=(node,y,s,extra="")=>{
-      node.style.transform="translate(-50%,-50%) translateY("+y+"px) scale("+s+") "+extra;
-    };
+    let pause=0,hiddenAt=cardHidden()?start:null;
     function frame(now){
       if(opening!==run)return;
       if(!dialog.isConnected || !view)return endOpening(false);
-      if(document.hidden)return;
+      if(cardHidden())return;
       const t=Math.max(0,(now-start-pause)/1000);
-      if(reduced())return endOpening();
-      if(t>=duration)return endOpening();
+      if(reduced() || t>=duration)return endOpening();
       const w=scene.clientWidth,h=scene.clientHeight,u=Math.min(h,w/.86)/1000;
-      const open=smooth(.37,.92,t),sink=smooth(.54,1.66,t);
-      const chestY=-15+sink*260+14*(1-smooth(0,.28,t));
-      const size=1-.3*sink;
-      const fade=1-smooth(1.31,1.79,t);
-      const rise=smooth(.54,1.38,t),turn=smooth(1.49,2.23,t);
-      const impact=Math.exp(-(((t-1.88)/.118)**2));
-      const cardY=chestY*(1-rise)+68-149*rise+58*turn+3*Math.sin(t*6);
-      const bounce=1+.049*Math.exp(-(((t-2.19)/.13)**2));
-      const cardScale=(.142+.50*rise+.358*turn)*bounce;
-      const shake=3.6*Math.sin(t*79)*smooth(.04,.28,t)*(1-smooth(.33,.46,t));
-      const tilt=12*(1-rise)-6.5*rise*(1-turn);
-      const angle=180*turn+4.7*Math.sin(Math.PI*rise)-4*Math.sin(Math.PI*turn);
-      const rotx=10*(1-rise)+4*Math.sin(2.9*t)*(1-turn);
-      // A separate foreground half occludes the bottom of the emerging card.
-      const shell="translate(-50%,-40%) translate("+shake*u+"px,"+chestY*u+"px) scale("+size+")";
-      body.style.transform=shell;
-      lid.style.transform=shell+" translateY("+(-open*22)+"%) perspective(680px) rotateX("+(open*59)+"deg)";
-      lid.style.opacity=fade;body.style.opacity=fade;
-      center(mouth,(chestY-39*size)*u,size,"scaleY("+open+")");
-      mouth.style.opacity=fade*open;
-      center(lock,(chestY+134*size)*u,size*(.5+open));
-      lock.style.opacity=smooth(.05,.37,t)*(1-smooth(.4,.79,t));
-      center(cardBox,cardY*u,cardScale,"rotateZ("+tilt+"deg) rotateX("+rotx+"deg) rotateY("+angle+"deg)");
-      cardBox.style.visibility=t<.545?"hidden":"visible";
-      flash.style.opacity=impact*.84;
-      flash.style.transform="translate(-50%,-50%) scale("+(.58+.69*smooth(1.74,2.08,t))+")";
-      award.style.opacity=smooth(2.02,2.36,t);
-      award.style.transform="translate(-50%,"+((1-smooth(2,2.36,t))*12)+"px)";
-      if(t>=1.89 && !award.textContent){
+      // Accelerate into a tightening spiral. The five fronts meet at the
+      // same size and position as the back of the already-saved reward.
+      const spread=smooth(0,.36,t),merge=smooth(.82,1.5,t);
+      const radius=(128+162*spread)*(1-merge);
+      const spin=-tau/4-.36+.53*spread+tau*smooth(.24,1.73,t)**2;
+      if(t<1.52){
+        cards.forEach((node,i)=>{
+          const a=spin+i*tau/cards.length;
+          const x=Math.cos(a)*radius,y=Math.sin(a)*radius;
+          const lean=9*Math.cos(a)*(1-merge)+42*Math.sin(Math.PI*merge);
+          node.style.transform=`translate(-50%,-50%) translate(${x*u}px,${y*u}px) rotateZ(${lean}deg) rotateY(${x*.05}deg) scale(${.74+.26*spread})`;
+        });
+      }else if(cards.length){
+        for(const node of cards)node.remove();
+        cards.length=0;
+      }
+      const rise=smooth(1.5,2.19,t),flip=smooth(1.6,2.12,t);
+      const cardY=-22*rise,scale=(240+460*rise)/700+.038*Math.sin(Math.PI*smooth(2,2.36,t));
+      prize.style.visibility=t<1.47?"hidden":"visible";
+      prize.style.transform=`translate(-50%,-50%) translateY(${cardY*u}px) scale(${scale}) rotateZ(${-8*Math.sin(Math.PI*rise)}deg)`;
+      turn.style.setProperty("--hand-turn",180*(1-flip)+"deg");
+      flash.style.opacity=.78*Math.exp(-(((t-1.49)/.102)**2));
+      flash.style.transform="translate(-50%,-50%) scale("+(.32+.52*smooth(1.33,1.79,t))+")";
+      const title=smooth(1.99,2.28,t);
+      award.style.opacity=title;
+      award.style.transform="translate(-50%,"+((1-title)*12)+"px)";
+      if(flip>=.5 && !award.textContent){
         award.textContent=style.name;
         skip.textContent="Continue  ›";
       }
-      if(t>=.52 && angle<90)press?.draw(scene,.61*Math.sin((t-1.3)*3.55),.28*Math.cos(t*4),true);
-      else if(rank && angle>=90)press?.draw(scene,.63*Math.sin((t-2.08)*3.4),.31*Math.cos((t-2.12)*3),false);
-      (angle<90 ? warmup : paint)(t,w,h,u,chestY,cardY);
+      if(t>=1.47 && flip<.5)press?.draw(scene,.6-flip*2,.2,true);
+      else if(rank && flip>=.5)press?.draw(scene,.63*Math.sin((t-2.08)*3.4),.31*Math.cos((t-2.12)*3),false);
+      (flip<.5 ? warmup : paint)(t,w,h,u,cardY,{radius,spin,merge});
       run.frame=requestAnimationFrame(frame);
     }
     const signal=run.events.signal;
-    document.addEventListener("visibilitychange",()=>{
-      if(document.hidden){
-        hiddenAt=performance.now();cancelAnimationFrame(run.frame);
+    onCardVisibility(()=>{
+      if(cardHidden()){
+        hiddenAt??=performance.now();cancelAnimationFrame(run.frame);
       } else if(hiddenAt!==null){
         pause+=performance.now()-hiddenAt;hiddenAt=null;
         run.frame=requestAnimationFrame(frame);
@@ -3189,14 +4464,14 @@ void main(){
     frame(start);
   }
 
-  function inspect(item,foil,mode,finish,slot) {
+  function inspect(item,foil,mode,finish,slot,inputs) {
     if(opening)return;
     hideHint();
     if (!view) focusReturn = document.activeElement;
     const original = savedFinish({foil,finish});
     view={item,mode,slot,original,index:original,foil,back:false,sleeves:false};
     find("main").hidden=true;
-    if (mode==="trade") playOpening();
+    if (mode==="trade") playOpening(inputs);
     else present();
   }
   function present() {
@@ -3204,7 +4479,7 @@ void main(){
     const area=find("inspect");
     view.back=false;
     area.hidden=false;
-    find("back").textContent=packRun ? "‹ Pack results" : tray==="index"?"‹ Collection":tray==="cards"?"‹ Card stash":"‹ My binder";
+    find("back").textContent=packRun ? "Pack results" : tray==="index"?"Collection":tray==="cards"?"Card stash":"My binder";
     area.scrollTop=0;
     view.context=mode==="earned" ? "Pack opened  ·  Added to collection" :
       mode==="trade" ? "Trade reward  ·  Added to collection" : "Item details";
@@ -3214,26 +4489,56 @@ void main(){
     setFinish(index);
     find("stage").focus({preventScroll:true});
   }
+  function inspectQuantity(key,copies){
+    const host=find("sellquantity");
+    const filed=binder.locations.get(key)?.length || 0;
+    const loose=copies-filed;
+    // In the pack results the sale must include the selected pull and
+    // leave every binder slot alone. In the collection show all copies.
+    const limit=view.mode==="earned"?loose:copies;
+    const multiple=view.item.bonus && limit>1;
+    host.hidden=!multiple;
+    if(!multiple){
+      view.sellCount=1;
+      host.replaceChildren();
+      return;
+    }
+    if(host.dataset.key===key && host.dataset.limit===String(limit) && host.dataset.loose===String(loose) &&
+       view.sellCount!==undefined && host.childElementCount)return;
+    host.dataset.key=key;
+    host.dataset.limit=String(limit);
+    host.dataset.loose=String(loose);
+    host.innerHTML=quantityPicker("Cards to sell",1,true)+'<small role="status"></small>';
+    const note=host.querySelector("small");
+    bindQuantity(host,limit,n=>{
+      view.sellCount=n;
+      const inBook=n-loose;
+      note.textContent=!n?"Enter 1–"+limit+" cards":inBook>0?"Includes "+inBook+" in binder":"";
+      note.hidden=!note.textContent;
+      paintInspectPrice();
+    });
+  }
   function paintInspectPrice(){
     const {item,index}=view;
     const sell=find("sellprint"),check=find("checkunid"),price=find("printvalue");
     const pending=usesTrade(item) && cardTradePending(item);
+    const valuable=pullCue(item,index)?.alert===6;
+    lightLoot(find("stage"),item,index,valuable);
+    price.toggleAttribute("data-valuable",valuable);
     const offer=offerFor(item,index);
     const quote=cachedTrade(item);
-    check.hidden=!usesTrade(item) || pending || !cardTradeDue(item);
+    check.hidden=!needsCardLookup(item) || pending || !cardTradeDue(item);
     check.title="Check "+label(item)+" price";
-    sell.disabled=!!offer.unavailable || (pending && !quote?.at);
-    sell.innerHTML=pending && !quote?.at?"Checking…":offer.unavailable || "Sell · "+money(offer.unit,offer.amount);
-    sell.title=quote?.at?quote.source+" · "+new Date(quote.at).toLocaleString():"";
-    price.hidden=!!item.bonus;
-    if(!price.hidden){
-      const html=cardPriceLine(item,index,"inspect");
-      if(price.innerHTML!==html)price.innerHTML=html;
-    }
+    const quantity=view.sellCount??1;
+    sell.disabled=!quantity || !!offer.unavailable || (pending && !quote?.at);
+    sell.textContent=quantity>1?"Sell "+quantity+" cards":"Sell now";
+    sell.title=sell.disabled?"":"Sell for "+(item.bonus?amountText(item.art,quantity):fundsText(offer.credit));
+    const html=quantity?cardPriceLine(item,index,"inspect",offer,quantity):'<span class="uv-value-empty">—</span>';
+    if(price.innerHTML!==html)price.innerHTML=html;
   }
   async function checkPriceManually(){
     const item=view?.item;
-    if(!item || !usesTrade(item) || !cardTradeDue(item))return;
+    if(!item || !needsCardLookup(item) || !cardTradeDue(item))return;
     const check=checkUniqueTrade(item,false,true);
     paintInspectPrice();
     await check;
@@ -3241,20 +4546,19 @@ void main(){
   }
   function showSide() {
     const {back,index,comparing,item}=view;
-    const f=finishes[index];
+    const f=finishes[faceRank(item,index)];
     const panel=find("inspect");
     panel.toggleAttribute("data-back",back);
     panel.toggleAttribute("data-comparing",!!comparing);
     find("finish").hidden=!!comparing;
-    find("finish").title=back ? f.back : f.note;
+    find("finish").title=back ? f.back : mirrorFoil(item)?"Tilt the card to move the light across the cut glass.":f.note;
     const stage=find("stage");
-    stage.setAttribute("aria-label",f.name+" · "+label(item)+(back?" · Show front":" · Show back")+" · Drag or use arrow keys");
+    stage.setAttribute("aria-label",faceName(item,index)+" · "+label(item)+(back?" · Show front":" · Show back")+" · Drag or use arrow keys");
+    stage.setAttribute("aria-description",back?f.back:cardDescription(item,index));
     stage.setAttribute("aria-pressed",String(back));
-    if(back){surface?.clear();press?.wake();}
-    else {
-      press?.wake();
-      if(!comparing)light(stage,false);
-    }
+    press?.wake();
+    // Keep the front ready to come into view on the return stroke.
+    if(!comparing)light(stage,false);
   }
   function flipCard(){
     if(!view || opening || sleeveDrag)return;
@@ -3283,14 +4587,18 @@ void main(){
       tab.tabIndex=tab===active?0:-1;
     }
     find("desk").setAttribute("aria-labelledby",owned?active.id:"uv-kind");
-    find("printactions").hidden=view.sleeves;
+    find("printactions").hidden=find("printvalue").parentElement.hidden=view.sleeves;
+    const odds=find("inspectodds");
+    const picked=packRun?.focus?.dataset.pick;
+    odds.hidden=view.sleeves || view.mode!=="earned" || view.index!==view.original || picked==null;
+    if(!odds.hidden)odds.innerHTML=pullChanceLine(packRun,Number(picked));
     find("rack").hidden=!view.sleeves;
     if(view.sleeves)paintSleeves();
   }
   function setFinish(index) {
     hideHint();
-    const finish=finishes[index];
-    const foil=index>0;
+    const finish=finishes[faceRank(view.item,index)];
+    const foil=finish!==finishes[0];
     view.foil=foil;
     view.index=index;
     const panel=find("inspect"), stage=find("stage");
@@ -3305,9 +4613,21 @@ void main(){
     const result=original && (view.mode==="earned" || view.mode==="trade");
     const status=owned ? (result?"Collected":"Owned") : (result?"Sold":"Missing");
     const copies=count?.byFinish[index]?.length || 0;
-    find("finish").textContent=finish.name+" · "+status+(copies>1?" ×"+copies:"");
+    find("finish").textContent=faceName(view.item,index)+" · "+status+(copies>1?" ×"+copies:"");
+    const choices=find("previews");
+    const catalogueView=tray==="index" && view.mode==="inspect" && !view.item.bonus;
+    let available=0;
+    for(const option of choices.children){
+      const rank=Number(option.dataset.previewRank);
+      // Retired finishes can still be inspected by their owners.
+      option.hidden=!catalogueView || (!canPull(view.item,rank) && !count?.byFinish[rank]?.length);
+      option.setAttribute("aria-pressed",String(index===rank));
+      if(!option.hidden)available++;
+    }
+    choices.hidden=available<2;
     find("all").hidden=!count || count.byFinish.filter(copies=>copies?.length).length<2;
     find("sellprint").hidden=!owned;
+    inspectQuantity(key,copies);
     paintInspectPrice();
     paintCardTabs(owned);
     const sleeve=owned?sleeveFor(key).id:"bare";
@@ -3489,11 +4809,11 @@ void main(){
     function resize() {
       if (!host || !image) return;
       const w=Math.max(1,host.clientWidth), h=Math.max(1,host.clientHeight);
-      const ratio=Math.min(640/Math.max(w,h),2,devicePixelRatio||1);
+      const ratio=Math.min(640/Math.max(w,h),2,Math.max(devicePixelRatio||1,host.closest(".uv-turn")?1.5:1));
       canvas.width=Math.max(1,Math.round(w*ratio));
       canvas.height=Math.max(1,Math.round(h*ratio));
       nativeSize(host,image);
-      const scale=itemScale(image,w,h);
+      const scale=itemScale(image,w,h,printDensity(host));
       fit[0]=scale*image.naturalWidth/w;
       fit[1]=scale*image.naturalHeight/h;
       gl.viewport(0,0,canvas.width,canvas.height);
@@ -3503,11 +4823,11 @@ void main(){
       frame=last=0;
     }
     function wake() {
-      if (ready && !frame && !document.hidden && host?.isConnected && dialog.isConnected) frame=requestAnimationFrame(draw);
+      if (ready && !frame && !cardHidden() && host?.isConnected && dialog.isConnected) frame=requestAnimationFrame(draw);
     }
     function draw(now) {
       frame=0;
-      if (!ready || !host?.isConnected || document.hidden || !dialog.isConnected) return;
+      if (!ready || !host?.isConnected || cardHidden() || !dialog.isConnected) return;
       const dt=last ? Math.min(.06,(now-last)/1000) : .016;
       if (last && !motion.matches && dt<.012) return wake();
       last=now;
@@ -3559,12 +4879,16 @@ void main(){
       ++job; pause(); host?.classList.remove("lit"); pipeline=null; ready=false;
     },{signal});
     canvas.addEventListener("webglcontextrestored",()=>{if(host) show(host,foil);},{signal});
-    document.addEventListener("visibilitychange",()=>document.hidden ? pause() : wake(),{signal});
+    onCardVisibility(()=>cardHidden() ? pause() : wake(),{signal});
     motion.addEventListener("change",wake,{signal});
     window.addEventListener("resize",()=>{if(ready){resize(); wake();}},{signal});
     return {show,clear,
-      aim(button,e) {
+      turn(button,lean) {
         if (motion.matches || !host || !button.contains(host)) return;
+        targetX=lean; targetY=0; wake();
+      },
+      aim(button,e) {
+        if (motion.matches || view?.back || !host || !button.contains(host)) return;
         const r=button.getBoundingClientRect();
         targetX=(e.clientX-r.left)/r.width*2-1;
         targetY=1-(e.clientY-r.top)/r.height*2;
@@ -3580,29 +4904,58 @@ void main(){
 
 
   let shop=null;
-  function openShop(key) {
+  function openShop({key,repeatPack,quantity=1,restore}={}) {
     if (shop || sleeveDrag || exchange || opening || activeGame()!=="poe2")return;
     hideHint();surface?.clear();press?.release();
     refresh();
-    shop={swapping:false,selling:!!key,cart:new Map(),rows:[],confirm:null,direct:!!key};
+    shop={swapping:false,selling:!!key,quantities:restore?.quantities || new Map(),cart:new Map(),rows:[],confirm:null,direct:!!key || !!repeatPack || !!restore?.direct};
     find("salequery").value="";
     find("salegroup").value=key?"all":"stash";
     find("shopnote").textContent="";
-    if(key)shop.cart.set(key,1);
-    paintShop();
-    find("shop").showModal();
-    if(key)reviewShop();
+    if(key)shop.cart.set(key,quantity);
+    // A direct sale or repeat order only needs the receipt. Avoid building
+    // and focusing a full list of cards that the next step would hide.
+    if(key || repeatPack)reviewShop(repeatPack?.id);
+    if(!shop.confirm){
+      paintShop();
+      find("shop").showModal();
+    }
+  }
+  function openWallet(restore){
+    if(shop || sleeveDrag || exchange || opening || activeGame()!=="poe2")return;
+    hideHint();surface?.clear();press?.release();
+    refresh();
+    shop={swapping:true,search:"",restore};
+    if(restore){
+      shop.from=units.find(u=>u!=="divine" && snapshot.funds[u]>0) || "exalted";
+      shop.to="divine";
+    }
+    find("shopreturn").hidden=!restore;
+    paintExchange();
+    find("walletpanel").showModal();
   }
   function closeShop() {
     if (!shop) return;
     clearProduct();
+    const panel=find(shop.swapping?"walletpanel":"shop");
+    shop.saleObserver?.disconnect();
     shop=null;
-    find("shop").close();
+    panel.close();
     for(const name of ["salelist","stock","reviewshop","swap"])find(name).replaceChildren();
     if(view && !view.back)light(find("stage"),false);
     press?.wake();
   }
   function backShop() {
+    if(shop.swapping){
+      const {restore}=shop;
+      closeShop();
+      if(!restore)return;
+      openShop({restore});
+      if(restore.product)inspectProduct(restore.product);
+      if(restore.review)reviewShop(restore.review);
+      else if(!restore.product)find("shopwallet").focus();
+      return;
+    }
     if(shop.product){
       const id=shop.product.id;
       clearProduct();paintShop();
@@ -3610,24 +4963,104 @@ void main(){
       return;
     }
     if(!shop.confirm || shop.direct)return closeShop();
-    const {id}=shop.confirm;
+    const {id,fromPreview,payment}=shop.confirm;
     shop.confirm=null;
     refresh(true);
+    if(fromPreview)return inspectProduct(fromPreview,payment?.quantity);
     const target=id ? find("stock").querySelector('[data-buy="'+id+'"]') : find("checksale");
     target?.focus({preventScroll:true});
   }
   function shopNote(text="") {
     const debt=shortfall(snapshot.funds);
-    find("shopnote").textContent=debt ?
+    find(shop?.swapping?"walletnote":"shopnote").textContent=debt ?
       "Reversed sale · Cover "+amountText(debt,-snapshot.funds[debt]/SCALE,"needed")+" before buying packs." : text;
   }
   function currencyOptions(selected){
     return units.map(u=>`<option value="${u}" ${selected===u?"selected":""}>${currency(u).name}</option>`).join("");
   }
+  function bulkExchange(grid,balances,rates){
+    const bulk=shop.bulk,target=find("bulkto"),total=find("bulktotal");
+    const action=find("bulkapply"),cancel=find("bulkcancel"),select=find("bulkselect");
+    const defaults=()=>new Set(balances.map(b=>b.dataset.balance).filter(u=>u!=="divine" && !mirrorSeries.has(u)));
+    let lines=[],review=false;
+    function update(){
+      const to=bulk.to;
+      lines=[];
+      let credit=0;
+      for(const entry of balances){
+        const from=entry.dataset.balance;
+        const quote=quoteAll(from,to,snapshot,rates);
+        if(!quote)bulk.selected.delete(from);
+        const chosen=bulk.selected.has(from);
+        if(chosen){
+          lines.push(quote);
+          credit+=quote.credit;
+        }
+        entry.disabled=review || !quote;
+        entry.setAttribute("aria-pressed",String(chosen));
+        entry.title=from===to?"Receiving currency":!quote?"No balance or current rate":
+          (chosen?"Remove ":"Include ")+currency(from).name;
+      }
+      const fits=Number.isSafeInteger(snapshot.funds[to]+credit);
+      find("bulkcount").textContent=review?"Review "+lines.length+(lines.length===1?" balance":" balances"):lines.length+" selected";
+      select.textContent=lines.length?"Clear":"Select balances";
+      select.hidden=review;
+      target.disabled=review;
+      const premium=lines.filter(line=>mirrorSeries.has(line.from));
+      const note=find("bulkinfo");
+      note.textContent=premium.length ? "Includes "+premium.map(line=>amountText(line.from,line.debit/SCALE,"balance")).join(" and ")+"."
+        : "Full balances only. Select Mirrors and Locks individually.";
+      note.classList.toggle("uv-premium",!!premium.length);
+      find("bulklines").innerHTML=lines.map(line=>
+        `<div ${mirrorSeries.has(line.from)?'class="uv-premium"':""}>
+          ${money(line.from,line.debit/SCALE,"balance")}<span>→</span>${money(to,line.credit/SCALE,"balance")}
+        </div>`).join("") || "<p>Select balances to exchange.</p>";
+      total.innerHTML=fits?"You receive "+money(to,credit/SCALE,"balance"):"Balance outside the exchange range.";
+      action.disabled=!lines.length || !fits;
+      action.textContent=review?"Confirm exchange":"Review exchange";
+      cancel.hidden=!review;
+    }
+    target.onchange=()=>{
+      bulk.to=target.value;
+      update();
+    };
+    select.onclick=()=>{
+      if(lines.length)bulk.selected.clear();
+      else bulk.selected=defaults();
+      update();
+    };
+    grid.onclick=event=>{
+      const entry=event.target.closest("[data-balance]");
+      if(!entry || entry.disabled || review)return;
+      const u=entry.dataset.balance;
+      if(bulk.selected.has(u))bulk.selected.delete(u);
+      else bulk.selected.add(u);
+      update();
+    };
+    cancel.onclick=()=>{review=false;update();action.focus();};
+    action.onclick=()=>{
+      if(action.disabled)return;
+      if(!review){
+        review=true;update();cancel.focus();
+        return;
+      }
+      let ok;
+      try {ok=commitExchange(lines);}
+      catch {shopNote("Couldn’t save. Your wallet is unchanged.");return;}
+      const received=lines.reduce((sum,q)=>sum+q.credit,0);
+      if(ok)shop.bulk=null;
+      refresh(true);
+      shopNote(ok?"Converted "+lines.length+(lines.length===1?" balance":" balances")+" to "+
+        amountText(bulk.to,received/SCALE,"balance")+".":"Balance or rates changed. Review the updated amounts.");
+    };
+    bulk.selected??=defaults();
+    shopNote();
+    update();
+  }
   function paintExchange(){
     const host=find("swap"),rates=currencyRates();
     if(!shop.from){
-      // Prefer a usable pair over a leftover fraction from automatic checkout.
+      // Prefer a usable whole bundle when the wallet opens from the binder.
       const funded=units.filter(u=>snapshot.funds[u]>=SCALE && rates[u]);
       const pairs=funded.flatMap(a=>units.map(b=>[a,b]));
       const available=pairs.find(([a,b])=>maxBundles(exchangeBundle(a,b,rates),a,b,snapshot)>0);
@@ -3635,15 +5068,39 @@ void main(){
       shop.to=available?.[1] || (shop.from==="exalted"?"chaos":"exalted");
     }
     shop.input??="1";
-    host.innerHTML=`<div class="uv-currency-grid">${units.map(u=>`<div>
+    // Keep the normal selector stable. Bulk exchange only lists held balances.
+    const order=units.filter(u=>!shop.bulk || snapshot.funds[u]>0).sort((a,b)=>Number(!!snapshot.funds[b])-Number(!!snapshot.funds[a]));
+    const scroll=host.querySelector(".uv-currency-grid")?.scrollTop || 0;
+    find("wallettotal").innerHTML=find("wallet").innerHTML;
+    host.innerHTML=`<section class="uv-holdings">
+      <div class="uv-wallet-tools"><h4>Balances</h4>
+        <input type="search" data-v-walletsearch placeholder="Find a currency…" aria-label="Find a currency" autocomplete="off">
+      </div>
+      <div class="uv-currency-grid" ${shop.bulk?"data-bulk":""}>${order.map(u=>`<button type="button" data-balance="${u}" title="Exchange from ${esc(currency(u).name)}">
         ${artwork(currency(u),true)}
-        <h4>${currency(u).name}</h4>
+        <strong>${esc(currency(u).name)}</strong>
         <b>${esc(numberText(snapshot.funds[u]/SCALE,"balance"))}</b>
         <small>${esc(exchangeRateText(u,rates))}</small>
-      </div>`).join("")}</div>
-      <form class="uv-convert">
+      </button>`).join("")}<p data-v-walletblank hidden>No matching currencies.</p></div>
+      </section>
+      <section class="uv-wallet-exchange">
+      <div class="uv-wallet-tools">
+        <h4>${shop.bulk?"Bulk exchange":"Exchange"}</h4>
+        <button class="uv-button" type="button" data-v-bulktoggle>${shop.bulk?"Single exchange":"Bulk exchange"}</button>
+      </div>
+      ${shop.bulk?`<div class="uv-bulk">
+        <label>Convert to<select data-v-bulkto>${currencyOptions(shop.bulk.to)}</select></label>
+        <div class="uv-wallet-tools"><strong data-v-bulkcount></strong><button type="button" class="uv-tool" data-v-bulkselect></button></div>
+        <div data-v-bulklines></div>
+        <small data-v-bulkinfo></small>
+        <output data-v-bulktotal aria-live="polite"></output>
+        <div class="uv-confirm-buttons">
+          <button type="button" class="uv-button" data-v-bulkcancel hidden>Cancel</button>
+          <button type="button" class="uv-button uv-open" data-v-bulkapply>Review exchange</button>
+        </div>
+      </div>`:`<form class="uv-convert">
         <label>From<select data-v-from>${currencyOptions(shop.from)}</select></label>
-        <label>Bundles<span><input data-v-amount type="text" inputmode="numeric" maxlength="8" autocomplete="off"><button class="uv-back" type="button" data-v-max>Max</button></span></label>
+        <label>Bundles<span><input data-v-amount type="text" inputmode="numeric" maxlength="8" autocomplete="off"><button class="uv-tool" type="button" data-v-max>Max</button></span></label>
         <label>To<select data-v-to>${currencyOptions(shop.to)}</select></label>
         <button class="uv-button uv-open" data-v-reviewswap type="submit">Review exchange</button>
         <output data-v-preview aria-live="polite"></output>
@@ -3653,9 +5110,38 @@ void main(){
           <button type="button" class="uv-button" data-v-convertall>Convert all</button>
         </div>
       </form>
-      <div class="uv-fx-details" data-v-fxdetails></div>
-      <p>${rates.divine?esc(market?.league||leagueId())+" · Cached poe.ninja rates · "+new Date(prices.fetchedAt).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}):"Refresh Economy for current league prices."}
-      <br>Rates expire after two hours.</p>`;
+      <div class="uv-fx-details" data-v-fxdetails></div>`}
+      <p>${rates.divine?esc(market?.league||leagueId())+" · poe.ninja · "+new Date(prices.fetchedAt).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}).replace(" ","&nbsp;"):window.sseStartup?.standalone?"Waiting for current league prices.":"Refresh Economy for current league prices."}
+      </p></section>`;
+    const search=find("walletsearch"),grid=host.querySelector(".uv-currency-grid");
+    const balances=[...grid.querySelectorAll("[data-balance]")];
+    search.value=shop.search;
+    function filterWallet(){
+      shop.search=search.value;
+      const query=marketKey(shop.search);
+      for(const button of balances){
+        const coin=currency(button.dataset.balance);
+        button.hidden=!marketKey(coin.name+" "+coin.short).includes(query);
+      }
+      find("walletblank").hidden=balances.some(button=>!button.hidden);
+    }
+    search.oninput=()=>{filterWallet();grid.scrollTop=0;};
+    filterWallet();
+    grid.scrollTop=scroll;
+    find("bulktoggle").onclick=()=>{
+      shop.bulk=shop.bulk?null:{to:"divine"};
+      shop.search="";
+      paintExchange();
+      find(shop.bulk?"bulkto":"from").focus({preventScroll:true});
+    };
+    if(shop.bulk)return bulkExchange(grid,balances,rates);
+    grid.onclick=event=>{
+      const button=event.target.closest("[data-balance]");
+      if(!button)return;
+      const from=find("from");
+      from.value=button.dataset.balance;
+      from.dispatchEvent(new Event("change"));
+    };
     const input=find("amount");
     input.value=shop.input;
     const preview=find("preview"),button=find("reviewswap"),details=find("fxdetails");
@@ -3667,6 +5153,7 @@ void main(){
       shop.to=find("to").value;
       shop.input=input.value;
       const {from,to}=shop,count=bundleCount(input.value);
+      for(const entry of balances)entry.setAttribute("aria-pressed",String(entry.dataset.balance===from));
       const pair=exchangeBundle(from,to,rates),limit=maxBundles(pair,from,to,snapshot);
       quote=pair && count<=limit ? exchangeQuote(from,to,count*pair.spend*SCALE,snapshot) : null;
       full=quoteAll(from,to,snapshot);
@@ -3675,6 +5162,7 @@ void main(){
         !snapshot.funds[from] ? "No "+currency(from).short+" to convert." : !pair ? "No rate available." : "Balance outside the exchange range.";
       button.disabled=!quote;
       find("max").disabled=!limit;
+      for(const u of [from,to])if(!orbIcons.has(u))currencyArt(currency(u));
       find("from").dataset.orb=from;
       find("to").dataset.orb=to;
       const total=count || 1;
@@ -3711,7 +5199,9 @@ void main(){
       details.innerHTML=`<p>${pending.all?"Convert all":"Exchange"} ${money(pending.from,pending.debit/SCALE,"balance")} for ${money(pending.to,pending.credit/SCALE,"balance")}?</p>
         <button class="uv-button" type="button" data-v-cancelconvert>Cancel</button>
         <button class="uv-button uv-open" type="button" data-v-convert>Confirm exchange</button>`;
-      find("cancelconvert").onclick=update;
+      find("cancelconvert").onclick=()=>{
+        update();(pending.all?all:button).focus({preventScroll:true});
+      };
       find("convert").onclick=()=>{
         let ok;
         try {ok=commitExchange(pending);}
@@ -3720,19 +5210,20 @@ void main(){
         shopNote(ok?"Exchanged "+amountText(pending.from,pending.debit/SCALE,"balance")+" for "+amountText(pending.to,pending.credit/SCALE,"balance")+".":
           "Balance or rates changed. Please check the new quote.");
       };
-      find("cancelconvert").focus();
+      find("cancelconvert").focus({preventScroll:true});
+      details.scrollIntoView({block:"nearest"});
     }
-    shopNote("Bundles exchange whole orbs. Convert all uses your full From balance, including fractions.");
+    shopNote();
     update();
   }
   const boxLabel=count=>'<b>'+count+(count===1?" pack":" packs")+'</b>'+setImprint;
-  function displayBox(remaining,stage="wrapped") {
+  function displayBox(remaining,stage="wrapped",contents=boxContents) {
     if(stage!=="open")return `<span aria-hidden="true" class="uv-carton-mini" data-carton="${stage}">
       <span class="uv-wrap-turn">${cartonArt(remaining,true)}</span></span>`;
     const visible=Math.min(booster.size,remaining);
     const stacks=[0,1].map(i=>{
       const count=Math.ceil((visible-i)/2);
-      const packets=Array.from({length:count},(_,j)=>'<i style="--row:'+j+'"></i>').join("");
+      const packets=Array.from({length:count},(_,j)=>'<i data-wrap="'+contents[i+j*2]+'" style="--row:'+j+'"></i>').join("");
       return '<span class="uv-carton-stack">'+packets+'</span>';
     });
     return `<span class="uv-carton" aria-hidden="true">
@@ -3743,13 +5234,16 @@ void main(){
   function productArt(p,inspectable=false){
     const art=p===booster ? displayBox(booster.size) : wrapArt(false);
     return inspectable ?
-      `<button type="button" class="uv-product-art" data-inspect-pack="${p.id}" aria-label="Inspect ${p.name}" title="Inspect ${p.name}${p===booster?"":" · "+CARDS_PER_PACK+" cards per pack"}">${art}</button>` :
+      `<button type="button" class="uv-preview-pack" data-inspect-pack="${p.id}" aria-label="Inspect ${p.name}" title="Inspect ${p.name}${p===booster?"":" · "+(p.items+1)+" cards per pack"}">
+        <span class="uv-product-art">${art}</span>
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="m12 12 6 6M5 8h6M8 5v6"/></svg>
+      </button>` :
       '<div class="uv-product-art" aria-hidden="true">'+art+'</div>';
   }
-  const boxSavings=booster.size*packs[0].divines-booster.divines;
+  const boxSavings=boxContents.reduce((sum,id)=>sum+packs.find(p=>p.id===id).divines,0)-booster.divines;
   function printProducts(container){
     for(const node of container.querySelectorAll(".uv-product-art")){
-      const product=packs.find(p=>p.id===node.parentElement.dataset.pack);
+      const product=packs.find(p=>p.id===node.closest("[data-pack]")?.dataset.pack);
       if(product)tablePrint(node,product);
     }
   }
@@ -3762,10 +5256,13 @@ void main(){
   }
   // An upright pair of packs per row. Only the inspect and opening views
   // need the individual wrappers inside the carton.
-  function cartonArt(size,compact=false){
-    const pack='<span class="uv-box-pack"><i></i><b></b><em></em></span>';
+  function prepareBoxPrints(contents){
+    for(const p of packs)if(p.orb && contents.includes(p.id))preparePlate(p);
+  }
+  function cartonArt(size,compact=false,contents=boxContents){
+    const pack=i=>'<span class="uv-box-pack" data-wrap="'+contents[i]+'"><i></i><b></b><em></em></span>';
     const rows=compact?"":Array.from({length:Math.ceil(size/2)},(_,i)=>
-      `<span class="uv-box-row" style="--row:${i}">${pack}${i*2+1<size?pack:""}</span>`).join("");
+      `<span class="uv-box-row" style="--row:${i}">${pack(i*2)}${i*2+1<size?pack(i*2+1):""}</span>`).join("");
     return `<span class="uv-wrap-side uv-wrap-reverse uv-box-back"></span>
       <span class="uv-box-lining"></span><span class="uv-box-slot"></span>
       <span class="uv-box-base"></span>${rows}
@@ -3781,10 +5278,60 @@ void main(){
         <span class="uv-peel-tab"></span>
       </span>`;
   }
-  function inspectProduct(p){
+  function quantityPicker(label,quantity,withMax=false){
+    return `<div class="uv-quantity uv-pack-qty" role="group" aria-label="${esc(label)}">
+      <button type="button" data-less aria-label="Decrease quantity">−</button>
+      <input data-quantity type="text" inputmode="numeric" autocomplete="off" aria-label="${esc(label)} quantity" value="${quantity}">
+      <button type="button" data-add aria-label="Increase quantity">+</button>
+      ${withMax?'<button type="button" data-max>Max</button>':""}
+    </div>`;
+  }
+  function bindQuantity(host,limit,render){
+    const input=host.querySelector("[data-quantity]");
+    if(!input){render(1);return ()=>render(1);}
+    const less=host.querySelector("[data-less]"),add=host.querySelector("[data-add]"),max=host.querySelector("[data-max]");
+    function update(){
+      const n=bundleCount(input.value),valid=n>0 && n<=limit;
+      less.disabled=n<=1;
+      add.disabled=n>=limit;
+      if(max)max.disabled=n===limit;
+      input.setAttribute("aria-invalid",String(!valid));
+      render(valid?n:0);
+    }
+    const step=offset=>{input.value=String(Math.max(1,Math.min(limit,bundleCount(input.value)+offset)));update();};
+    less.onclick=()=>step(-1);
+    add.onclick=()=>step(1);
+    if(max)max.onclick=()=>{input.value=String(limit);update();};
+    input.oninput=update;
+    input.onkeydown=e=>{
+      if(e.key!=="ArrowUp" && e.key!=="ArrowDown")return;
+      e.preventDefault();step(e.key==="ArrowUp"?1:-1);
+    };
+    update();
+    return update;
+  }
+  function quantityControl(product,quantity){
+    if(product===booster)return '<div class="uv-unit-price"><span>'+packPrice(product)+'</span><b class="uv-weekly" title="Resets Monday at midnight, local time">1 per week</b></div>';
+    return `<div class="uv-unit-price">
+      <span>${packPrice(product)} each</span>
+      ${quantityPicker(product.name,quantity)}
+    </div>`;
+  }
+  function bindOrder(host,product,render){
+    return bindQuantity(host,MAX_ORDER,n=>{
+      if(n)shop.quantities.set(product.id,n);
+      const bill=n?paymentFor(product,snapshot,n):null;
+      const note=!n?"Enter 1–"+MAX_ORDER+" whole packs.":
+        packUnavailable(product,snapshot) || (!bill?"Balance unavailable.":!bill.needed?"":
+        amountText("divine",bill.needed/SCALE,"needed")+" more needed.");
+      render(bill,note);
+    });
+  }
+  function inspectProduct(p,quantity=shop?.quantities.get(p?.id)||1){
     if(!shop || shop.confirm || shop.selling || shop.swapping || !p)return;
     clearProduct();
     const host=find("product"),box=p===booster;
+    if(box)prepareBoxPrints(boxContents);
     const index=offers.indexOf(p);
     shop.product={id:p.id};
     find("stock").hidden=find("shoptools").hidden=true;
@@ -3797,11 +5344,13 @@ void main(){
         </div>
       </div>
       <div class="uv-product-info">
-        <button type="button" class="uv-back" data-v-productback>‹ Back to packs</button>
+        <button type="button" class="uv-back" data-v-productback>Back to packs</button>
         <h4>${p.name}</h4>
-        <strong>${packPrice(p)}</strong>
-        <p>${box?p.size+" sealed Standard packs · Save "+boxSavings+" Div":"Turn the pack over for contents and odds."}</p>
+        ${quantityControl(p,quantity)}
+        <p>${box?boxMix+". Save "+boxSavings+" Div. Resets Monday at midnight.":p===mirrorPack?"1 currency + 4 Holofoil or better. Each item starts at 5 Div before foil bonuses.":p===currencyPack?"11 currency draws from "+units.length+" currencies. Higher values are rarer.":"Turn the pack over for contents and odds."}</p>
         ${box?'<button type="button" class="uv-button" data-v-lookinside>Inspect inside</button>':""}
+        <button type="button" class="uv-button uv-open" data-v-productbuy></button>
+        <small data-v-orderhint role="status"></small>
         <div class="uv-browse-packs">
           <button class="uv-button" type="button" data-v-productprev aria-label="Previous product">‹</button>
           <span>${index+1} / ${offers.length}</span>
@@ -3827,6 +5376,13 @@ void main(){
           moveCarton(wrap,1,open?0:2,open?670:1150,finish));
       };
     }
+    const buy=find("productbuy");
+    shop.product.update=bindOrder(host,p,(bill,note)=>{
+      buy.disabled=!!note;
+      buy.innerHTML=bill?"Buy · "+money("divine",bill.cost/SCALE):p===booster && snapshot.boxReset>Date.now()?"Sold out":"Buy";
+      find("orderhint").textContent=note;
+      buy.onclick=()=>reviewShop(p.id,bill?.quantity);
+    });
     find("productback").onclick=backShop;
     find("productprev").onclick=()=>inspectProduct(offers[(index+offers.length-1)%offers.length]);
     find("productnext").onclick=()=>inspectProduct(offers[(index+1)%offers.length]);
@@ -3835,42 +5391,44 @@ void main(){
     wrap.focus({preventScroll:true});
   }
   function paintShop() {
-    const {selling,confirm,swapping}=shop;
-    find("bank").innerHTML=walletBalances(snapshot.funds);
-    if(shop.product)return;
-    find("swapmode").setAttribute("aria-pressed",String(swapping));
-    find("swap").hidden=!swapping || !!confirm;
-    find("buymode").setAttribute("aria-pressed",String(!selling && !swapping));
+    if(shop.swapping)return paintExchange();
+    const {selling,confirm}=shop;
+    find("bank").innerHTML=find("wallet").innerHTML;
+    find("shopwallet").hidden=selling;
+    if(shop.product)return shop.product.update();
+    find("buymode").setAttribute("aria-pressed",String(!selling));
     find("sellmode").setAttribute("aria-pressed",String(selling));
     find("shopnav").hidden=!!confirm;
     find("sell").hidden=!selling || !!confirm;
-    find("shoptools").hidden=find("stock").hidden=selling || swapping || !!confirm;
+    find("shoptools").hidden=find("stock").hidden=selling || !!confirm;
     find("reviewshop").hidden=!confirm;
     find("shopinner").scrollTop=0;
     if (confirm) return;
-    if (swapping) return paintExchange();
     if (selling) return paintSales();
-    const rates=currencyRates();
     find("stock").innerHTML=`<div class="uv-offers">${offers.map(p=>{
         const n=snapshot.queue.get(p.id)?.count||0;
-        const payment=paymentFor(p,snapshot,rates);
-        const ready=payment?.needed===0;
-        const hint=!payment ? "Balance unavailable" : ready ?
-          (payment.debits.mirror ? "Uses Mirror balance" : payment.debits.divine<payment.cost ? "Converts at checkout" : "Pay from Divine balance") :
-          payment.unpriced ? "Refresh Economy for rates" : money("divine",payment.needed/SCALE,"needed",false)+" more needed";
         return `<article data-pack="${p.id}">
           ${productArt(p,true)}
           <h4>${p.name}</h4>
-          <strong>${p===booster?p.size+" packs · Save "+boxSavings+" Div":CARDS_PER_PACK+" cards"}</strong>
-          <button type="button" class="uv-button uv-open" data-buy="${p.id}" ${ready?"":"disabled"}>Buy · ${packPrice(p)}</button>
-          ${n?`<button type="button" class="uv-unseal" data-ownedpack="${p.id}">${p===booster?boxAction(snapshot.queue.get(p.id).carton):"Open sealed"} · ${n} ›</button>`:
-            `<small><span>${hint}</span></small>`}
+          <strong>${p===booster?p.size+" packs · Save "+boxSavings+" Div":p===mirrorPack?"1 currency + 4 foils":p===currencyPack?"11 currency cards":(p.items+1)+" cards"}</strong>
+          ${quantityControl(p,shop.quantities.get(p.id)||1)}
+          <button type="button" class="uv-button uv-open" data-buy="${p.id}"></button>
+          <div class="uv-pack-options">${n?`<button type="button" class="uv-tool uv-unseal" data-ownedpack="${p.id}">${p===booster?boxAction(snapshot.queue.get(p.id).carton):"Open sealed"} · ${n} ›</button>`:""}
+          <small data-cost-note role="status"></small></div>
         </article>`;
       }).join("")}</div>`;
+    for(const p of offers){
+      const tile=find("stock").querySelector('article[data-pack="'+p.id+'"]');
+      const buy=tile.querySelector("[data-buy]"),hint=tile.querySelector("[data-cost-note]");
+      bindOrder(tile,p,(bill,note)=>{
+        buy.disabled=!!note;
+        buy.innerHTML=bill?"Buy · "+money("divine",bill.cost/SCALE):p===booster && snapshot.boxReset>Date.now()?"Sold out":"Buy";
+        hint.hidden=!note;
+        hint.textContent=note;
+      });
+    }
     printProducts(find("stock"));
-    shopNote(!rates.divine ?
-      "Pay in Divines offline. Refresh Economy to include other currencies." :
-      "1 Divine = "+ex(rates.divine/SCALE)+" · Uses Divines, then Exalts, Chaos and Mirrors.");
+    shopNote();
   }
   function paintSales() {
     const book=readBinder(snapshot.counts);
@@ -3885,37 +5443,64 @@ void main(){
     }
     renderSales();
   }
-  // One copy per print can be filed. Its loose duplicates are still for sale.
+  // Leave filed copies alone unless the user includes binder cards.
   function saleLimit({count,filed},group) {
     if(group==="stash")return count-filed;
     if(group==="binder")return filed;
     if(group==="spare")return count-Math.max(1,filed);
     return count;
   }
+  function saleLocation(row) {
+    return row.slot===undefined?"Card stash":row.filed>1?row.filed+" in binder":"Slot "+pocketNumber(row.slot);
+  }
+  function saleBid(row) {
+    return (row.unavailable || payout(row.credit))+(row.source===row.unavailable?"":"<small>"+row.source+"</small>");
+  }
   function renderSales() {
     const list=find("salelist"),group=find("salegroup").value;
+    // Keep names, checkboxes and quantities available for keyboard navigation
+    // and batch operations. Decode art and build prices as rows approach view.
+    shop.saleObserver?.disconnect();
+    shop.saleObserver=null;
+    const lazy=shop.rows.length>40 && typeof IntersectionObserver!=="undefined";
+    let shown=0;
     list.innerHTML=shop.rows.map((row,i)=>{
-      const {rank,item,slot,count,source,amount}=row;
+      const {rank,item,slot}=row;
       const limit=saleLimit(row,group);
       if(!limit ||
           !(group==="all" || group==="stash" || group==="spare" || (group==="currency" && item.bonus) ||
-            group===String(rank) || (group==="binder" && slot!==undefined)))return "";
-      return `<div class="uv-sell-row" data-sale="${i}" data-print="${finishes[rank].id}">
+            group===(mirrorFoil(item)?"mirror":String(rank)) || (group==="binder" && slot!==undefined)))return "";
+      const later=lazy && ++shown>16;
+      return `<div class="uv-sell-row" data-quantity="0" ${later?"data-deferred":""} data-sale="${i}" data-print="${finishes[faceRank(item,rank)].id}">
         <label class="uv-batch-pick">
-          <input type="checkbox" data-wholerow ${row.unavailable?"disabled":""} aria-label="Select all ${limit} ${esc(item.name)} ${finishes[rank].name} in this filter">
-          ${spareEntry(row)}
+          <input type="checkbox" data-wholerow ${row.unavailable?"disabled":""} aria-label="Select all ${limit} ${esc(item.name)} ${faceName(item,rank)} in this filter">
+          ${spareEntry(row,later)}
         </label>
-        <div class="uv-lot">${limit} ${group==="stash"?"in stash":group==="spare"?"spare":group==="binder"?"filed":"owned"}<small></small></div>
-        <div class="uv-bid">${row.unavailable || money(row.unit,amount)}${source===row.unavailable?"":"<small>"+source+"</small>"}</div>
+        <div class="uv-lot">${limit} ${group==="stash"?"in stash":group==="spare"?"spare":group==="binder"?"filed":"owned"}<small>${saleLocation(row)}</small></div>
+        <div class="uv-bid">${later?"":saleBid(row)}</div>
         <div class="uv-quantity">
-          <button type="button" data-adjust="-1" aria-label="Remove one ${esc(item.name)} from sale">−</button>
-          <output></output>
-          <button type="button" data-adjust="1" aria-label="Add one ${esc(item.name)} to sale">+</button>
+          <button type="button" data-adjust="-1" disabled aria-label="Remove one ${esc(item.name)} from sale">−</button>
+          <output>0</output>
+          <button type="button" data-adjust="1" ${row.unavailable?"disabled":""} aria-label="Add one ${esc(item.name)} to sale">+</button>
         </div>
       </div>`;
     }).join("") + `<div class="uv-nosales" hidden>${shop.rows.length?"No cards match that filter.":"Open an earned pack to collect cards you can sell."}</div>`;
     updateSale();
     filterSales();
+    if(lazy && shown>16){
+      shop.saleObserver=new IntersectionObserver((entries,observer)=>{
+        if(shop?.saleObserver!==observer)return;
+        for(const {target,isIntersecting} of entries){
+          if(!isIntersecting)continue;
+          observer.unobserve(target);
+          const row=shop.rows[target.dataset.sale];
+          target.querySelector(".uv-mini").innerHTML=artwork(row.item);
+          target.querySelector(".uv-bid").innerHTML=saleBid(row);
+          target.removeAttribute("data-deferred");
+        }
+      },{root:list,rootMargin:"280px 0px"});
+      for(const node of list.querySelectorAll("[data-deferred]"))shop.saleObserver.observe(node);
+    }
   }
   // Preserve the loaded artwork and quantities while typing. Batch selection
   // still acts on the complete result, including rows outside the viewport.
@@ -3944,10 +5529,12 @@ void main(){
   }
   function updateSale(changed) {
     const group=find("salegroup").value;
-    const credits=wallet();let qty=0,last=0;
+    const credits=wallet();let qty=0,last=0,tooLarge=false;
     for(const row of shop.rows) {
       const n=shop.cart.get(row.key)||0;
-      credits[row.unit]+=row.amount*n*SCALE;qty+=n;
+      if(!n)continue;
+      if(!addCredit(credits,row.credit,n))tooLarge=true;
+      qty+=n;
       if(n===row.count)last++;
     }
     for(const node of changed?[changed]:find("salelist").querySelectorAll("[data-sale]")) {
@@ -3963,67 +5550,87 @@ void main(){
       node.querySelector("output").value=n;
       node.querySelector('[data-adjust="-1"]').disabled=n===0;
       node.querySelector('[data-adjust="1"]').disabled=!!row.unavailable || n>=limit;
-      node.querySelector(".uv-lot small").textContent=n===row.count?"Last copy":row.slot===undefined?"Card stash":
-        row.filed>1?row.filed+" in binder":"Slot "+pocketNumber(row.slot);
+      node.querySelector(".uv-lot small").textContent=n===row.count?"Last copy":saleLocation(row);
     }
-    find("estimate").innerHTML=qty?qty+(qty===1?" card":" cards")+" · +"+payout(credits):"Choose cards to sell";
-    find("checksale").disabled=find("clearsale").disabled=!qty;
+    if(units.some(u=>!Number.isSafeInteger(snapshot.funds[u]+credits[u])))tooLarge=true;
+    const types=units.filter(u=>credits[u]).length;
+    const estimate=types>3?"Payout in "+types+" currencies":"+"+payout(credits);
+    find("estimate").innerHTML=tooLarge?"Select fewer cards":qty?qty+(qty===1?" card":" cards")+" · "+estimate:"Choose cards to sell";
+    find("clearsale").disabled=!qty;
+    find("checksale").disabled=!qty || tooLarge;
     shopNote(last?last+" last "+(last===1?"copy":"copies")+" selected. Review before selling.":
       group==="stash"?"Cards in binder pockets stay in your binder.":"Select spares keeps one of each finish.");
   }
-  function reviewShop(id) {
+  function walletChanges(credits){
+    return walletOrder.map(u=>{
+      const delta=credits[u];
+      if(!delta)return "";
+      return "<span>"+money(u,snapshot.funds[u]/SCALE,"balance")+" → "+money(u,(snapshot.funds[u]+delta)/SCALE,"balance",false)+"</span>";
+    }).join("");
+  }
+  function reviewShop(id,quantity=shop?.quantities.get(id)||1) {
     if(!shop || shop.confirm)return;
     const product=offers.find(p=>p.id===id);
-    const payment=product && paymentFor(product,snapshot);
-    if(id && payment?.needed!==0){refresh(true);return;}
+    if(id && !product)return;
     const group=find("salegroup").value;
-    const scope=shop.direct && view && binder.slots.get(view?.slot)===shop.cart.keys().next().value ? view.slot :
+    const pull=shop.direct && view?.mode==="earned" && view.index===view.original ?
+      packRun?.cards[Number(packRun.focus?.dataset.pick)] : undefined;
+    const scope=pull ? "stash" : shop.direct && view && binder.slots.get(view?.slot)===shop.cart.keys().next().value ? view.slot :
       group==="binder"?"binder":group==="stash" || group==="spare"?"stash":"all";
-    const quote=product?null:quoteSale(shop.cart,snapshot,scope);
+    const quote=product?null:quoteSale(shop.cart,snapshot,scope,pull);
     if (!product && !quote) return;
-    shop.confirm={id,quote,payment};
-    const receipt=units.map(u=>{
-      const delta=product ? -payment.debits[u]+(u==="exalted"?payment.change:0) : quote.credits[u];
-      if(!delta)return "";
-      return money(u,snapshot.funds[u]/SCALE,"balance")+" → "+money(u,(snapshot.funds[u]+delta)/SCALE,"balance",false);
-    }).filter(Boolean).join("<br>");
-    const converts=product && payment.debits.divine<payment.cost;
+    const fromPreview=shop.product?product:null;
+    if(fromPreview)clearProduct();
+    shop.confirm={id,quote,fromPreview};
     const warning=quote?.last;
+    const mixedSale=quote && units.filter(u=>quote.credits[u]).length>3;
     const recap=product?
       `<div class="uv-checkpack" data-pack="${id}">
         ${productArt(product)}
         <div>${product===booster?`<span class="uv-label">${booster.size} sealed packs</span><h4>Booster Box</h4>
-        <strong>${booster.size} Standard packs · Save ${boxSavings} Div</strong>`:
-        `<span class="uv-label">Sealed pack · ${CARDS_PER_PACK} cards</span><h4>${product.name}</h4>`}
-        <p>${product===booster?"Box":"Pack"} price · ${packPrice(product)}</p>
-        ${converts?`<p data-v-funding>You pay · ${paymentOrder.filter(u=>payment.debits[u]).map(u=>money(u,payment.debits[u]/SCALE)).join(" + ")}</p>`:""}
-        ${payment.change?`<p>Change returned · ${money("exalted",payment.change/SCALE)}</p>`:""}
-        ${payment.debits.mirror?'<p class="uv-lastwarn">This purchase uses part of your Mirror balance.</p>':""}</div>
+        <strong>${boxMix}</strong><p>Save ${boxSavings} Div. Resets Monday at midnight.</p>`:
+        `<span class="uv-label">Sealed pack · ${product.items+1} cards</span><h4>${product.name}</h4>`}
+        ${quantityControl(product,quantity)}
+        <div data-v-funding role="status"></div></div>
       </div>` :
-      `<h4>Sell ${quote.quantity} ${quote.quantity===1?"card":"cards"} for ${payout(quote.credits)}?</h4>
+      `<h4>Sell ${quote.quantity} ${quote.quantity===1?"card":"cards"}${mixedSale?"":" for "+payout(quote.credits)}?</h4>
         ${warning?`<p class="uv-lastwarn">Selling the last copy removes that finish from your collection, including any binder placement and sleeve. Unlocked sleeve designs stay yours.</p>`:""}
         ${quote.lines.some(line=>line.unfile.length)?'<p class="uv-lastwarn">This sale removes '+quote.lines.reduce((n,line)=>n+line.unfile.length,0)+' from the binder. Review the marked slots.</p>':""}
         <div class="uv-sale-list">${quote.lines.map(line=>`<div class="uv-review-row ${line.final?"uv-final":""}">
           ${spareEntry(line)}
           <div>${line.final?"Last copy":line.unfile.length?"Binder":"Spare"}${line.unfile.length?" · "+(line.unfile.length===1?"Slot ":"Slots ")+line.unfile.map(pocketNumber).join(", "):""}
-          <small>${line.priced?esc(line.source)+" · ":""}${line.n} × ${amountText(line.unit,line.amount)}${line.final && line.sleeve!=="bare"?" · "+sleeveLabel(line.key):""}</small></div>
-          <b>+${money(line.unit,line.amount*line.n)}</b>
+          <small>${esc(line.source)}${line.n>1?" · "+line.n+" copies":""}${line.final && line.sleeve!=="bare"?" · "+sleeveLabel(line.key):""}</small></div>
+          <b>+${payout(line.credit,line.n)}</b>
         </div>`).join("")}</div>`;
-    find("reviewshop").innerHTML=recap+`<div class="uv-receipt">SSE wallet <b>${receipt}</b></div>
+    find("reviewshop").innerHTML=recap+`<div class="uv-receipt">SSE wallet <b data-v-afterorder>${product?"":walletChanges(quote.credits)}</b></div>
       <div class="uv-confirm-buttons">
         <button class="uv-button" type="button" data-v-backshop>Cancel</button>
         <button class="uv-button uv-open" type="button" data-v-commitshop>
           ${product?"Buy for "+packPrice(product):warning?(warning===1?"Sell including last copy":"Sell including "+warning+" last copies"):"Confirm sale"}</button>
       </div>`;
     paintShop();
-    if(product)printProducts(find("reviewshop"));
-    shopNote(converts?"Automatic conversion · Any change stays in your SSE wallet.":product?"Pay with your SSE Divines.":"Sales are final. The shop will recheck the offer before saving.");
+    if(product){
+      const review=find("reviewshop");
+      printProducts(review);
+      bindOrder(review,product,(bill,note)=>{
+        shop.confirm.payment=bill;
+        const buy=find("commitshop");
+        buy.disabled=!!note;
+        buy.innerHTML=bill?"Buy for "+money("divine",bill.cost/SCALE):"Buy";
+        find("afterorder").innerHTML=note?"Unchanged":walletChanges({divine:-bill.cost});
+        const count=bill?.quantity*(product.size||1);
+        find("funding").innerHTML=note?`<p class="uv-lastwarn">${esc(note)}</p>`:
+          `<p>${count} sealed pack${count===1?"":"s"} · ${money("divine",bill.cost/SCALE)}</p>`;
+        shopNote(note?"Check the quantity and your Divine balance.":"Pay with your SSE Divines.");
+      });
+    }else shopNote("Sales are final. The shop will recheck the offer before saving.");
     find("backshop").onclick=backShop;
     find("commitshop").onclick=commitShop;
+    if(!find("shop").open)find("shop").showModal();
     find("backshop").focus({preventScroll:true});
   }
   function commitShop() {
-    if (!shop?.confirm)return;
+    if (!shop?.confirm || find("commitshop").disabled)return;
     const {id,quote,payment}=shop.confirm;
     let ok;
     try { ok=id ? buyPack(id,payment) : sellCards(quote); }
@@ -4032,6 +5639,11 @@ void main(){
       return;
     }
     if(!ok) {
+      if(id && shop.direct){
+        closeShop();refresh(true);
+        showToast("Your balance or rates changed. Review your order again.");
+        return;
+      }
       shop.confirm=null;shop.direct=false;
       if(view)leaveItem();
       refresh(true);
@@ -4042,28 +5654,39 @@ void main(){
     shop.cart.clear();
     shop.confirm=null;
     if(id || direct)closeShop();
-    if(direct) leaveItem();
+    if(id && packRun)endPack();
+    else if(direct)leaveItem();
     refresh(true);
     paintPackCount();
     if(id===booster.id){
-      showToast(booster.size+" sealed Standard packs added to your table.");
+      showToast("Weekly Booster Box added · "+boxMix);
       find("open").focus({preventScroll:true});
       return;
     }
     if(id) return unseal(id);
-    const message="Sold "+quote.quantity+(quote.quantity===1?" card":" cards")+" for "+fundsText(quote.credits)+".";
+    const types=units.filter(u=>quote.credits[u]).length;
+    const message="Sold "+quote.quantity+(quote.quantity===1?" card":" cards")+(types>3?" · Paid in "+types+" currencies":" for "+fundsText(quote.credits))+".";
     if(direct)showToast(message);
     else {shopNote(message);find("buymode").focus({preventScroll:true});}
   }
   function wireShop() {
     find("shopopen").onclick=()=>openShop();
-    find("sellprint").onclick=()=>{if(view)openShop(printKey(view.item.id,view.index));};
+    find("sellprint").onclick=()=>{if(view?.sellCount)openShop({key:printKey(view.item.id,view.index),quantity:view.sellCount});};
     find("checkunid").onclick=checkPriceManually;
     find("shop").oncancel=e=>{e.preventDefault();backShop();};
     find("shopclose").onclick=closeShop;
-    find("buymode").onclick=()=>{clearProduct();shop.selling=shop.swapping=false;paintShop();};
-    find("sellmode").onclick=()=>{clearProduct();shop.swapping=false;shop.selling=true;paintShop();};
-    find("swapmode").onclick=()=>{clearProduct();shop.swapping=true;shop.selling=false;paintShop();};
+    find("buymode").onclick=()=>{clearProduct();shop.selling=false;paintShop();};
+    find("sellmode").onclick=()=>{clearProduct();shop.selling=true;paintShop();};
+    find("walletopen").onclick=()=>openWallet();
+    find("shopwallet").onclick=()=>{
+      const restore={quantities:shop.quantities,direct:shop.direct,review:shop.confirm?.id,
+        product:shop.confirm?.fromPreview || offers.find(p=>p.id===shop.product?.id)};
+      closeShop();
+      openWallet(restore);
+    };
+    find("shopreturn").onclick=backShop;
+    find("walletclose").onclick=backShop;
+    find("walletpanel").oncancel=e=>{e.preventDefault();backShop();};
     for (const host of [find("stock"),find("reviewshop")]) {
       host.onpointermove=e=>{
         const product=e.target.closest("[data-pack]");
@@ -4114,9 +5737,13 @@ void main(){
   }
 
   let exchange;
-  function spareEntry(row) {
-    return `<span class="uv-mini">${artwork(row.item)}</span>
-      <span class="uv-ident"><b>${esc(row.item.name)}</b><small>${finishes[row.rank].name}</small></span>`;
+  function spareEntry(row,deferArt=false) {
+    return `<span class="uv-mini">${deferArt?"":artwork(row.item)}</span>
+      <span class="uv-ident"><b>${esc(row.item.name)}</b><small>${faceName(row.item,row.rank)}</small></span>`;
+  }
+  function tradeEntry(row){
+    const credit=row.credit ?? tradeCredit(row.item,row.rank);
+    return spareEntry(row)+'<span class="uv-trade-value">'+(credit?cardAmount(credit):"Unpriced")+'</span>';
   }
   function openExchange() {
     if (opening || view || activeGame()!=="poe2") return;
@@ -4124,7 +5751,8 @@ void main(){
     surface?.clear();
     find("main").hidden=true;
     find("trade").hidden=false;
-    find("lookup").value=find("sort").value="";
+    find("lookup").value="";
+    find("sort").value="high";
     listSpares();
     find("lookup").focus({preventScroll:true});
   }
@@ -4137,60 +5765,90 @@ void main(){
     find("main").hidden=false;
     if(dialog.isConnected)find("shopopen").focus({preventScroll:true});
   }
-  function listSpares() {
+  function spareRows(counts,locations,order) {
     const rows=[];
     for(const item of pool.values()){
-      snapshot.counts.get(item.id)?.byFinish.forEach((copies,rank)=>{
-        const keep=binder.locations.get(printKey(item.id,rank))?.length||1;
-        if(copies.length>keep)rows.push({item,rank,copies:copies.slice(keep)});
+      counts.get(item.id)?.byFinish.forEach((copies,rank)=>{
+        const keep=locations.get(printKey(item.id,rank))?.length||1;
+        if(copies.length>keep)rows.push({item,rank,copies:copies.slice(keep),credit:tradeCredit(item,rank)});
       });
     }
+    // Compare a single copy in the same units as the trade, including its finish.
+    // Equal values retain catalogue order. Missing quotes always go last.
+    return rows.sort((a,b)=>{
+      if(!a.credit || !b.credit)return Number(!a.credit)-Number(!b.credit);
+      return order==="low"?a.credit-b.credit:b.credit-a.credit;
+    });
+  }
+  function listSpares(resort=false) {
+    const rows=spareRows(snapshot.counts,binder.locations,find("sort").value);
     const prior=exchange?.picks || [];
     const picks=[];
     for(const box of prior){
       if(rows.some(row=>row.copies.includes(box)))picks.push(box);
     }
-    exchange={rows,picks,review:false};
+    const review=resort && exchange?.review && picks.length===TRADE_SIZE;
+    exchange={rows,picks,review};
     const available=rows.reduce((n,row)=>n+row.copies.length,0);
     find("available").textContent=available+(available===1?" spare":" spares");
     find("spares").innerHTML=rows.map((row,i)=>`
       <button type="button" class="uv-copy" data-print="${finishes[row.rank].id}" data-uv-add="${i}">
-        ${spareEntry(row)}<span class="uv-left"></span><span aria-hidden="true">+</span>
+        ${tradeEntry(row)}<span class="uv-left"></span><span aria-hidden="true">+</span>
       </button>`).join("");
+    filterSpares();
     updateTrade();
     if(prior.length!==exchange.picks.length)find("warning").textContent="Your collection changed. Check the remaining cards.";
+  }
+  // Searching only changes which stacks are visible. It doesn't change
+  // the five inputs, so keep the selected cards and their odds in place.
+  function filterSpares(){
+    const {rows}=exchange;
+    const query=find("lookup").value.trim().toLowerCase();
+    let matches=0;
+    for(const btn of find("spares").children){
+      const row=rows[btn.dataset.uvAdd];
+      const visible=!query || label(row.item).toLowerCase().includes(query);
+      if(btn.hidden===visible)btn.hidden=!visible;
+      if(visible)matches++;
+    }
+    find("empty").hidden=matches>0;
+    find("empty").textContent=rows.length ? "No matching spares." : "No spare cards yet. A second copy of the same item and finish will appear here.";
   }
   function updateTrade() {
     const {rows,picks,review}=exchange;
     const full=picks.length===TRADE_SIZE;
     const foilCount=picks.filter(box=>box.foil===true).length;
-    const query=find("lookup").value.trim().toLowerCase(), edition=find("sort").value;
-    let matches=0;
     for(const btn of find("spares").children){
       const row=rows[btn.dataset.uvAdd];
-      btn.hidden=(edition!=="" && Number(edition)!==row.rank) ||
-        !label(row.item).toLowerCase().includes(query);
-      if(btn.hidden)continue;
-      matches++;
       const left=row.copies.length-picks.filter(box=>row.copies.includes(box)).length;
-      btn.querySelector(".uv-left").textContent=left+" left";
-      btn.disabled=full || !left;
+      if(row.left!==left){
+        row.left=left;
+        btn.querySelector(".uv-left").textContent=left+" left";
+      }
+      if(btn.disabled!==(full || !left))btn.disabled=full || !left;
     }
-    find("empty").hidden=matches>0;
-    find("empty").textContent=rows.length ? "No matching spares." : "No spare cards yet. A second copy of the same item and finish will appear here.";
     find("picks").innerHTML=Array.from({length:TRADE_SIZE},(_,i)=>{
       const box=picks[i];
       if(!box)return `<span class="uv-socket" aria-hidden="true">${["I","II","III","IV","V"][i]}</span>`;
       const rank=savedFinish(box),item=pool.get(cardId(box.item));
       return `<button type="button" data-print="${finishes[rank].id}" class="uv-copy" data-uv-remove="${i}" ${review?"disabled":""}
-        aria-label="Remove ${esc(label(item))} · ${finishes[rank].name}">${spareEntry({item,rank})}<span aria-hidden="true">${review?"✓":"×"}</span></button>`;
+        aria-label="Remove ${esc(label(item))} · ${finishes[rank].name}">${tradeEntry({item,rank})}<span aria-hidden="true">${review?"✓":"×"}</span></button>`;
     }).join("");
     find("selected").textContent=review ? "Confirm these five" : "Selected · "+picks.length+" / "+TRADE_SIZE;
     find("reset").disabled=review || !picks.length;
+    const odds=exchange.odds=tradeTable(picks);
+    const priced=market.exaltedPerDivine>0 && (market.priced || market.traded);
+    find("tradevalue").innerHTML=priced?"Trade value "+cardAmount(odds.ticks):"One random unique";
+    const rates=find("tradeodds");
+    rates.hidden=!priced;
+    rates.innerHTML=priced?tradeThresholds.map((min,i)=>
+      `<span>${min}+ Div <b>${esc(numberText(odds.chances[i]*100))}%</b></span>`).join(""):"";
+    const hint=!priced?"No market prices available. Normal item odds apply.":
+      odds.unpriced?"Unpriced cards give no boost.":
+      "Higher trade value improves the odds of an expensive item.";
     find("warning").textContent=review ?
-      "You’ll spend these five cards"+(foilCount?", including "+foilCount+(foilCount===1?" foil":" foils"):"")+". The reward can be a duplicate." :
-      foilCount ? "You picked "+foilCount+(foilCount===1?" foil.":" foils.")+" Trading foils keeps the same odds." :
-      "Choose five spare items. Sell currency cards in the shop.";
+      "Spend all five cards"+(foilCount?", including "+foilCount+(foilCount===1?" foil":" foils"):"")+"? The reward can be a duplicate or worth less." :
+      "Trade five spares for one item. "+hint;
     find("review").hidden=review;
     find("review").disabled=!full;
     find("verify").hidden=!review;
@@ -4204,7 +5862,8 @@ void main(){
   function confirmTrade() {
     if (!exchange?.review || !dialog.isConnected || view || opening || ui.view!=="cards" || activeGame()!=="poe2")return;
     let result;
-    try { result=tradeCopies(exchange.picks); }
+    const inputs=exchange.picks;
+    try { result=tradeCopies(inputs,exchange.odds); }
     catch {
       reviewTrade(false);
       find("warning").textContent="Couldn’t save the trade. Your five cards are still here.";
@@ -4212,12 +5871,12 @@ void main(){
     }
     if (!result) {
       refresh(true);
-      find("warning").textContent="Your collection changed. Check the selected cards.";
+      find("warning").textContent="Prices or cards changed. Review the updated odds.";
       return;
     }
     leaveExchange();
     refresh(true);
-    inspect(pool.get(result.item),result.foil,"trade",result.finish);
+    inspect(pool.get(result.item),result.foil,"trade",result.finish,undefined,inputs);
   }
 
   // Only the location and sleeve of a print are saved here. The receipt
@@ -4361,6 +6020,11 @@ void main(){
   let binder, pocket=0, tray="box", dragging=null, rewardsMinute=-1;
   function updateTime(result) {
     if (!dialog?.isConnected || !snapshot) return;
+    updatePackLock();
+    if(snapshot.boxReset && snapshot.boxReset<=Date.now()){
+      snapshot.boxReset=0;
+      if(shop && !shop.confirm && !shop.swapping && !shop.selling)paintShop();
+    }
     const ms=cardRuntime(), left=CARD_INTERVAL - ms % CARD_INTERVAL;
     find("timer").textContent=clockTime(left);
     find("timerbar").value=ms%CARD_INTERVAL;
@@ -4536,39 +6200,45 @@ void main(){
   }
   // This is a view over physical pockets. Never write its display order
   // to the binder, even when inspecting or selling one of several copies.
-  function filteredSlots(book,price,finish) {
-    if(!price && !finish)return null;
-    const rates=currencyRates(),values=new Map(),slots=[];
+  const searchKey=value=>marketKey(value).replaceAll("'","");
+  // Price one print, not its stack. Inspect rounds the Exalt quote before
+  // applying the finish bonus. Currency cards always pay one of their unit.
+  function printValue(item,rank,rates){
+    let value;
+    if(item.bonus)value=item.art==="divine"?1:rates[item.art]/rates.divine;
+    else {
+      const offer=offerFor(item,rank);
+      value=offer.priced && market.exaltedPerDivine>0 ? offer.amount/market.exaltedPerDivine :
+        (cachedTrade(item)?.divine ?? marketRow(item.id)?.divine)*finishBonus[rank];
+    }
+    return Number.isFinite(value) && value>0 ? value : null;
+  }
+  function priceOrder(a,b,order){
+    if(a===null || b===null)return (a===null)-(b===null);
+    return order==="high"?b-a:a-b;
+  }
+  const printBadge=value=>value===undefined?"":'<span class="uv-pocket-price">'+
+    (value===null?"Unpriced":esc(marketLabel(value,market.exaltedPerDivine)))+'</span>';
+  function filteredSlots(book,price,finish,query="") {
+    const needle=searchKey(query);
+    if(!price && !finish && !needle)return null;
+    const rates=price?currencyRates():null,values=new Map(),slots=[];
     for(const [slot,key] of book.slots){
       const {item,rank}=book.prints.get(key);
-      if(finish && (finish==="foil"?!rank:finishes[rank].id!==finish))continue;
-      if(price && !values.has(item.id)){
-        const value=item.bonus ? (item.art==="divine"?1:rates[item.art]/rates.divine) :
-          market.items.get(item.id)?.divine ?? cachedTrade(item)?.divine;
-        values.set(item.id,Number.isFinite(value) && value>0 ? value : null);
-      }
-      const value=values.get(item.id);
-      if(price==="unknown" && value!==null)continue;
-      if(price==="under" && !(value && value<1))continue;
-      if(Number(price)>0 && !(value>=Number(price)))continue;
-      slots.push({slot,value});
+      if(!matchesFinish(item,rank,finish))continue;
+      if(needle && !searchKey([item.name,item.base,item.variant,item.type].join(" ")).includes(needle))continue;
+      if(price && !values.has(key))values.set(key,printValue(item,rank,rates));
+      slots.push({slot,value:values.get(key)});
     }
-    slots.sort((a,b)=>{
-      if(price==="high" || price==="low"){
-        if(a.value===null || b.value===null)return (a.value===null)-(b.value===null) || a.slot-b.slot;
-        if(a.value!==b.value)return price==="high"?b.value-a.value:a.value-b.value;
-      }
-      return a.slot-b.slot;
-    });
+    slots.sort((a,b)=>(price && priceOrder(a.value,b.value,price)) || a.slot-b.slot);
     return slots;
   }
   let savedPocket=null;
   function filterBinder(reset=false){
-    if(reset)find("bookprice").value=find("bookfinish").value="";
-    if(find("bookprice").value || find("bookfinish").value){
+    if(reset)find("bookprice").value=find("bookfinish").value=find("booksearch").value="";
+    if(find("bookprice").value || find("bookfinish").value || searchKey(find("booksearch").value)){
       savedPocket??=pocket;
       pocket=0;
-      tray="box";
     }else{
       pocket=savedPocket??pocket;
       savedPocket=null;
@@ -4583,10 +6253,9 @@ void main(){
       if (!row) return `<button type="button" class="uv-pocket" data-pocket="${pos}" aria-label="Slot ${n}, empty">
         <small>${n}</small><span class="uv-plus" aria-hidden="true"></span></button>`;
       const {item,rank}=row;
-      const tag=match?.value===undefined?"":'<span class="uv-pocket-price">'+
-        (match.value===null?"Unpriced":esc(marketLabel(match.value,market.exaltedPerDivine)))+'</span>';
-      return `<button type="button" class="uv-pocket uv-slot ${rank?"is-foil":"is-owned"}" data-pocket="${pos}" data-uv-id="${esc(item.id)}"
-        draggable="false" aria-label="Slot ${n}, ${esc(label(item))}, ${finishes[rank].name}, ${sleeveLabel(key)}">
+      const tag=printBadge(match?.value);
+      return `<button type="button" class="uv-pocket uv-slot ${faceRank(item,rank)?"is-foil":"is-owned"}" data-pocket="${pos}" data-uv-id="${esc(item.id)}"
+        draggable="false" aria-label="Slot ${n}, ${esc(label(item))}, ${faceName(item,rank)}, ${sleeveLabel(key)}">
         ${card(item,rank)}${tag}</button>`;
     }).join("")+'</div>';
   // Count only real, verified placements. Two finishes of the same unique
@@ -4604,7 +6273,7 @@ void main(){
       }
       (entry.byFinish[rank]??=[]).push(key);
       entry.best=Math.max(entry.best,rank);
-      if(rank)foils++;
+      if(faceRank(item,rank))foils++;
     }
     return {counts,unique:counts.size-currency,currency,foils};
   }
@@ -4636,7 +6305,7 @@ void main(){
     const list=find("list"),spread=list.querySelector(".uv-spread"),front=find("bookface");
     find("latch").textContent=closedBook?"Open binder":"Close binder";
     find("latch").setAttribute("aria-expanded",String(!closedBook));
-    find("booknav").hidden=closedBook;
+    find("booknav").hidden=closedBook || (animate && !reduced());
     list.setAttribute("aria-label",closedBook?"Binder cover":"Binder pages "+(spreadIndex()*2+1)+" and "+(spreadIndex()*2+2));
     spread.inert=closedBook;
     front.inert=!closedBook;
@@ -4659,17 +6328,19 @@ void main(){
     const lid=document.createElement("div"),leaf=spread.firstElementChild;
     lid.className="uv-lid";
     lid.inert=true;
-    lid.style.width=front.offsetWidth+"px";
-    lid.style.height=front.offsetHeight+"px";
     lid.innerHTML='<div class="uv-lining"></div><i class="uv-bound-edge"></i><i class="uv-bound-foot"></i>';
     leaf.replaceWith(document.createElement("div"));
-    lid.firstElementChild.append(leaf);
+    // Carry the left half of the binding with the real page. The lining uses
+    // the same two-page grid as the stationary half, including the metalwork.
+    lid.firstElementChild.append(leaf,spread.querySelector(".uv-spine").cloneNode(true));
     spread.classList.add("uv-half-open");
     front.replaceWith(lid);lid.append(front);
-    const camera="perspective("+Math.max(2400,spread.offsetWidth*5)+"px) ";
+    const camera="perspective("+Math.max(2400,spread.offsetWidth*5)+"px) translateZ(calc(var(--thickness) / -2)) ";
     const opts={duration:540,fill:"both",easing:scrub?"linear":"cubic-bezier(.42,.02,.25,1)",direction:closedBook!==scrub?"normal":"reverse"};
-    const slide=spread.animate([{transform:"translateX(0)"},{transform:"translateX(0)",offset:.5},
-      {transform:"translateX(-25%)"}],opts);
+    const slide=spread.animate([
+      {transform:"translateX(0)",clipPath:"inset(-18% -15% -18% 47.9%)"},
+      {transform:"translateX(0)",clipPath:"inset(-18% -15% -18% 47.9%)",offset:.5},
+      {transform:"translateX(-25%)",clipPath:"inset(-18% -15% -18% 50%)"}],opts);
     const turnCover=lid.animate([
       {transform:camera+"translateX(50%) rotateY(-180deg)"},
       {transform:camera+"translateX(50%) rotateY(-90deg)",offset:.5},
@@ -4698,10 +6369,13 @@ void main(){
     const list=find("list");
     binder=readBinder(snapshot.counts);
     binder.collection=binderCollection(binder);
-    const matches=binder.filtered=filteredSlots(binder,find("bookprice").value,find("bookfinish").value);
+    const matches=binder.filtered=filteredSlots(binder,find("bookprice").value,find("bookfinish").value,find("booksearch").value);
     if(matches)pocket=Math.max(0,Math.min(pocket,matches.length-1));
     find("bookclear").hidden=!matches;
-    if(matches)find("bookclear").textContent=matches.length?"Clear · "+matches.length:"No matches · Clear";
+    if(matches){
+      find("bookclear").textContent="Clear · "+matches.length;
+      find("bookclear").setAttribute("aria-label","Clear filters · "+matches.length+" matches");
+    }
     find("main").classList.toggle("uv-filtered",!!matches);
     const pageIndex=Math.floor(pocket/PER_SPREAD);
     const first=pageIndex*PER_SPREAD;
@@ -4714,9 +6388,10 @@ void main(){
     find("spread").title=matches ? matches.length+" matches · Clear filters to move cards" : binder.slots.size+" displayed in your binder";
     find("dupecount").textContent=binder.spares;
     list.className="uv-list uv-binder uv-book";
-    const edge=(dir,label)=>'<button type="button" class="uv-corner" data-turn="'+dir+'" aria-label="'+label+'" title="'+label+' · Drag or click"></button>';
-    const ears=edge(-1,pageIndex?"Previous page":"Close cover")+(pageIndex<spreads-1?edge(1,"Next page"):"");
-    list.innerHTML='<div class="uv-spread">'+leaf(first)+'<div class="uv-spine" aria-hidden="true"><i></i><i></i><i></i><i></i></div>'+leaf(first+4)+ears+'</div>'+bookFront();
+    list.style.setProperty("--pocket-density",pocketDensity());
+    const edge=(dir,label)=>'<button type="button" class="uv-page-edge" data-turn="'+dir+'" aria-label="'+label+'" title="'+label+' · Drag or click"></button>';
+    const edges=edge(-1,pageIndex?"Previous page":"Close cover")+(pageIndex<spreads-1?edge(1,"Next page"):"");
+    find("sheets").innerHTML='<div class="uv-spread">'+leaf(first)+'<div class="uv-spine" aria-hidden="true"><i></i><i></i><i></i><i></i></div>'+leaf(first+4)+edges+'</div>'+bookFront();
     positionBook();
     for(const slot of list.querySelectorAll("[data-uv-id]")) wearSleeve(slot,binder.slots.get(Number(slot.dataset.pocket)));
     applyPrints(list);
@@ -4728,31 +6403,38 @@ void main(){
       slot.setAttribute("aria-pressed",String(Number(slot.dataset.pocket)===(binder.filtered?.[pocket]?.slot??pocket)));
     }
     showSupplies();
-    binderMessage();
+    binderMessage(!closedBook && binder.filtered?.length===0?"No matching cards in the binder.":"");
   }
   // Collection counts filed copies. The stash contains the remaining copies.
   function stashRows(book,counts,scope,group,type,query) {
     const rows=[];
+    const filtered=scope!=="loose" && !!group && group!=="placed" && group!=="spares";
     for(const item of catalogue){
       if(type && type!==item.type)continue;
-      const count=counts.get(item.id);
+      let count=counts.get(item.id);
+      // A Standard in the binder doesn't fill its missing Holofoil. Keep
+      // retired prints available in All finishes and the physical stash.
+      if(filtered && count && !count.byFinish.some((copies,i)=>
+          copies?.length && canPull(item,i) && matchesFinish(item,i,group)))count=null;
       if(scope==="missing" ? count : scope!=="all" && !count)continue;
       if(query && ![item.name,item.base,item.type,item.variant,...item.mods].join(" ").toLowerCase().includes(query))continue;
       if(!count){
-        if(!group)rows.push({item,rank:item.id==="Voices"?2:0,qty:0});
+        // Pick a real finish before adding a missing card to the catalogue.
+        const rank=finishes.findIndex((_,i)=>canPull(item,i) && matchesFinish(item,i,group));
+        if(rank>=0)rows.push({item,rank,qty:0});
         continue;
       }
       for(let rank=finishes.length-1;rank>=0;rank--){
         const total=count.byFinish[rank]?.length;
-        if(!total)continue;
+        if(!total || (filtered && !canPull(item,rank)))continue;
         const key=printKey(item.id,rank),slot=book.positions.get(key);
         const qty=total-(scope==="loose"?(book.locations.get(key)?.length||0):0);
         if(!qty)continue;
-        if(group==="placed"?slot===undefined:group==="spares"?total<2:
-          group==="foil"?!rank:group && finishes[rank].id!==group)continue;
+        if(group==="placed"?slot===undefined:group==="spares"?total<2:!matchesFinish(item,rank,group))continue;
         rows.push({item,rank,qty,key,slot});
       }
     }
+    if(filtered && group==="gold")rows.sort((a,b)=>specialOnly.indexOf(a.item.id)-specialOnly.indexOf(b.item.id));
     return rows;
   }
   // The loose rows include every matching page, in catalogue order with the
@@ -4794,6 +6476,7 @@ void main(){
     catch { binderMessage("Couldn’t save. Your binder is unchanged.");return; }
     const slots=[...changes.keys()];
     if(!slots.length){refresh(true);return;}
+    if(binder.filtered)filterBinder(true);
     const current=spreadIndex();
     pocket=slots.find(n=>Math.floor(n/PER_SPREAD)===current)??slots[0];
     refresh(true);
@@ -4811,57 +6494,127 @@ void main(){
       delay+=38;
     }
   }
+  let stashSort="",stashOrder="";
+  function orderStacks(rows,field,order){
+    if(field==="price"){
+      const rates=currencyRates();
+      for(const row of rows)row.value=printValue(row.item,row.rank,rates);
+      rows.sort((a,b)=>priceOrder(a.value,b.value,order));
+    }else if(field==="foil"){
+      rows.sort((a,b)=>priceOrder(faceRank(a.item,a.rank),faceRank(b.item,b.rank),order));
+    }
+  }
+  function toggleStashOrder(field){
+    if(tray!=="cards" || dragging)return;
+    const same=field===stashSort;
+    stashOrder=!same?"high":stashOrder==="high"?"low":"";
+    stashSort=stashOrder?field:"";
+    for(const button of find("stashsort").children){
+      const active=button.dataset.sort===stashSort,high=stashOrder==="high";
+      const price=button.dataset.sort==="price";
+      const next=!active?(price?"Highest price first":"Foils first"):
+        high?(price?"Lowest price first":"Standard first"):"Restore original order";
+      button.setAttribute("aria-pressed",String(active));
+      button.title=next;
+      button.querySelector("span").textContent=!active?"↕":high?"↓":"↑";
+    }
+    find("owned").scrollTop=0;
+    paintOwned();
+  }
+  // Keep native scrolling and one keyboard stop per stack. Only paint
+  // the near rows, so hundreds of foils don't need hundreds of canvases.
+  let stashObserver;
+  function clearStacks(){
+    stashObserver?.disconnect();
+    stashObserver=null;
+    press?.clear(find("owned"));
+    find("owned").replaceChildren();
+  }
+  function fillStack(button,row){
+    const {item,rank,key,qty}=row;
+    button.innerHTML=card(item,rank)+printBadge(row.value)+(qty>1?'<span class="uv-stack">×'+qty+'</span>':"");
+    wearSleeve(button,key);
+  }
+  function scrollStacks(grid,rows){
+    if(rows.length<=15 || typeof IntersectionObserver==="undefined"){
+      rows.forEach((row,i)=>fillStack(grid.children[i],row));
+      applyPrints(grid);
+      return;
+    }
+    stashObserver=new IntersectionObserver((entries,observer)=>{
+      if(observer!==stashObserver)return;
+      let foils=false;
+      for(const {target,isIntersecting} of entries){
+        const row=rows[target.dataset.stackIndex];
+        if(isIntersecting===target.hasChildNodes())continue;
+        if(isIntersecting)fillStack(target,row);
+        else target.replaceChildren();
+        if(faceRank(row.item,row.rank))foils=true;
+      }
+      if(foils)applyPrints(grid);
+    },{root:grid,rootMargin:"165px 0px"});
+    for(const slot of grid.children)stashObserver.observe(slot);
+  }
   function paintOwned() {
     if(!inDrawer())return;
     hideHint();
     const index=tray==="index",group=find("stashgroup"),query=stashQuery();
-    group.disabled=index && filter==="missing";
     const rows=index?
-      stashRows(binder,binder.collection.counts,filter,group.disabled?"":group.value,find("type").value,query):
+      stashRows(binder,binder.collection.counts,filter,group.value,find("type").value,query):
       stashRows(binder,snapshot.counts,"loose","","",query);
     const actions=find("filing");
     actions.hidden=index;
     if(!index){
       const plan=stashPlan(binder,rows);
+      // Sorting is visual only. Auto-place always prefers the best finish.
+      orderStacks(rows,stashSort,stashOrder);
       for(const button of actions.children){
         const count=plan[button.dataset.file].size;
         button.disabled=!count;
         button.querySelector("b").textContent=count;
       }
     }
-    const size=9;
-    page=Math.max(0,Math.min(page,Math.ceil(rows.length/size)-1));
-    const start=page*size,shown=rows.slice(start,start+size);
-    for(const tab of find("checktabs").children)tab.setAttribute("aria-pressed",String(tab.dataset.uvFilter===filter));
-    find("prev").disabled=page===0;
-    find("next").disabled=start+size>=rows.length;
-    find("range").textContent=shown.length?(start+1)+"–"+(start+shown.length)+" of "+rows.length:"0 matches";
+    let shown=rows;
+    if(index){
+      const size=9;
+      page=Math.max(0,Math.min(page,Math.ceil(rows.length/size)-1));
+      const start=page*size;
+      shown=rows.slice(start,start+size);
+      for(const tab of find("checktabs").children)tab.setAttribute("aria-pressed",String(tab.dataset.uvFilter===filter));
+      find("prev").disabled=page===0;
+      find("next").disabled=start+size>=rows.length;
+      find("range").textContent=shown.length?(start+1)+"–"+(start+shown.length)+" of "+rows.length:"0 matches";
+    }
     const grid=find("owned");
-    grid.innerHTML=shown.map(({item,rank,qty,key,slot})=>{
+    const scroll=index?0:grid.scrollTop;
+    clearStacks();
+    grid.innerHTML=shown.map(({item,rank,qty,key,slot},i)=>{
       // Missing on the cover means absent from the book. A loose copy
       // can still be inspected and placed without granting a new card.
-      const looseCopy=index && !qty && snapshot.counts.get(item.id);
-      if(looseCopy)rank=looseCopy.best;
+      const loose=index && !qty && snapshot.counts.get(item.id);
+      if(loose && (!group.value || (group.value==="foil" && loose.best)) && canPull(item,loose.best))rank=loose.best;
+      const looseCopy=loose?.byFinish?.[rank]?.length;
       const status=index?(qty?"Slot "+pocketNumber(slot):looseCopy?"In stash":"Missing"):
-        finishes[rank].name+" ×"+qty+(slot===undefined?", drag to binder":", extra copy");
+        faceName(item,rank)+" ×"+qty+(slot===undefined?", drag to binder":", extra copy");
       const badge=index && (qty || looseCopy)?`<span class="uv-stashed">${qty?bookIcon+" "+pocketNumber(slot):"Stash"}</span>`:"";
-      return `<button type="button" draggable="false" class="uv-slot ${qty?rank?"is-foil":"is-owned":""}" data-uv-id="${esc(item.id)}" data-rank="${rank}"
-        ${!index?`data-print-key="${esc(key)}"`:""} aria-label="${esc(label(item)+", "+status)}">
-        ${card(item,rank)}${badge}${qty>1?`<span class="uv-stack">×${qty}</span>`:""}</button>`;
+      return `<button type="button" draggable="false" class="uv-slot ${qty?faceRank(item,rank)?"is-foil":"is-owned":""}" data-uv-id="${esc(item.id)}" data-rank="${rank}"
+        ${!index?`data-stack-index="${i}" data-print-key="${esc(key)}"`:""} aria-label="${esc(label(item)+", "+status)}">${index?
+          card(item,rank)+badge+(qty>1?`<span class="uv-stack">×${qty}</span>`:""):""}</button>`;
     }).join("") || `<div class="uv-emptytray">${insignia}<b>${!index && !query?"Your stash is empty":"No matching cards"}</b>
       <p>${!index && !query?"New cards go here until you place them.":"Try a different search."}</p>
       ${index || query?'<button type="button" class="uv-button" data-v-resetstash>Clear filters</button>':""}</div>`;
-    shown.forEach(({key},i)=>{if(key)wearSleeve(grid.children[i],key);});
-    applyPrints(grid);
-    grid.scrollTop=0;
+    grid.scrollTop=scroll;
+    if(index){
+      shown.forEach(({key},i)=>{if(key)wearSleeve(grid.children[i],key);});
+      applyPrints(grid);
+    }else if(rows.length)scrollStacks(grid,rows);
   }
   function resetStash(scope){
-    page=0;filter=scope;
+    page=0;filter=scope;find("owned").scrollTop=0;
     find("search").value=find("type").value=find("stashgroup").value="";
   }
   function openStash(index=false){
     if(turn || dragging || find("main").hidden)return;
-    if(!index && binder.filtered)filterBinder(true);
     if(!index && closedBook)toggleBook();
     resetStash(index && binder.slots.size?"owned":"all");
     changeTray(index?"index":"cards");
@@ -4882,10 +6635,6 @@ void main(){
     rewardsMinute=Math.floor(elapsed);
     find("runtime").textContent=hoursLabel(rewardsMinute)+" in SSE";
     find("claimed").textContent=CARD_SLEEVES.filter(unlocked).length+" / "+CARD_SLEEVES.length+" sleeves";
-    const claimed=!!state.poe2Cards?.welcomeClaimed;
-    find("welcome").hidden=claimed;
-    find("welcometitle").textContent=claimed?"Welcome packs claimed":"Welcome code";
-    find("welcomeback").hidden=!claimed || !snapshot?.sealed;
     if(!list.children.length)list.innerHTML=CARD_SLEEVES.map(s=>`<button type="button" class="uv-swatch" data-claim="${s.id}">
       <span class="uv-sleeve-sample" aria-hidden="true">${jacket(s.id)}</span>
       <span><b>${s.name}</b><small></small></span><em></em></button>`).join("");
@@ -4911,8 +6660,10 @@ void main(){
       else if(e.target.closest("[data-v-unfold]"))toggleBook();
     });
     find("stashclose").onclick=closeStash;
+    for(const button of find("stashsort").children)button.onclick=()=>toggleStashOrder(button.dataset.sort);
     for(const button of find("filing").children)button.onclick=()=>arrangeStash(button.dataset.file);
     find("stashgroup").onchange=()=>{page=0;paintOwned();};
+    find("booksearch").oninput=()=>filterBinder();
     find("bookprice").onchange=find("bookfinish").onchange=()=>filterBinder();
     find("bookclear").onclick=()=>{filterBinder(true);find("bookprice").focus({preventScroll:true});};
     find("spread").onchange=e=>goSpread(Number(e.target.value));
@@ -4922,19 +6673,20 @@ void main(){
       if(turn || dragging)return;
       if(tray==="rewards")return closeRewards();
       changeTray("rewards");
-      find("rewardnote").textContent="Fit claimed sleeves in card inspection.";
-      const focus=state.poe2Cards?.welcomeClaimed?find("wardrobe").querySelector("button:enabled"):find("welcomecode");
-      (focus || find("rewardclose")).focus({preventScroll:true});
+      find("rewardnote").textContent=note.textContent="";
+      code.removeAttribute("aria-invalid");
+      code.focus({preventScroll:true});
     };
     find("rewardclose").onclick=closeRewards;
     const code=find("welcomecode"),note=find("welcomenote");
     code.oninput=()=>{note.textContent="";code.removeAttribute("aria-invalid");};
     find("welcome").onsubmit=e=>{
       e.preventDefault();
-      if(tray!=="rewards" || state.poe2Cards?.welcomeClaimed || activeGame()!=="poe2")return;
+      if(tray!=="rewards" || activeGame()!=="poe2")return;
       try {
         if(!redeemWelcome(code.value)){
-          note.textContent=code.value.trim()?"That code isn’t valid. Try again.":"Enter your welcome code.";
+          note.textContent=code.value.trim().toUpperCase()==="WELCOME" && state.poe2Cards?.welcomeClaimed ?
+            "Code already redeemed." : code.value.trim()?"Invalid code.":"Enter a code.";
           code.setAttribute("aria-invalid","true");
           code.focus();
           code.select();
@@ -4948,11 +6700,8 @@ void main(){
       note.textContent="";
       paintPackCount();
       refresh(true);
-      find("welcomeback").focus({preventScroll:true});
-    };
-    find("welcomeback").onclick=()=>{
-      closeRewards();
-      find("open").focus({preventScroll:true});
+      showToast("Code redeemed. Your packs are on the table.");
+      code.focus({preventScroll:true});
     };
     find("wardrobe").onclick=e=>{
       const button=e.target.closest("[data-claim]");
@@ -4995,14 +6744,17 @@ void main(){
     // Show the top wrappers from each real stack, bounded for large inventories.
     const types=packs.flatMap(p=>Array(Math.min(9,snapshot.queue.get(p.id)?.count||0)).fill(p.id)).slice(-9);
     const carton=snapshot.queue.get(booster.id)?.carton,remaining=carton?.remaining||0;
-    const stack=types.join("/")+"#"+remaining+"#"+carton?.stage;
+    if(carton?.stage==="open")prepareBoxPrints(carton.contents);
+    const stack=snapshot.queue.size+"#"+types.join("/")+"#"+remaining+"#"+carton?.stage+"#"+carton?.contents.join(",");
     if (pile.dataset.amount===String(n) && pile.dataset.stack===stack) return;
     pile.dataset.stack=stack;
     const previous=Number(pile.dataset.amount);
     pile.dataset.amount=String(n);
     pile.classList.toggle("uv-has-box",!!remaining);
-    pile.innerHTML=remaining?
-      '<button type="button" data-stack-open="booster" aria-label="'+boxAction(carton)+', '+remaining+' left" title="'+boxAction(carton)+'">'+displayBox(remaining,carton.stage)+'</button>' : n ? '<button type="button" aria-label="Open a sealed pack" data-stack-open>'+
+    const action=snapshot.queue.size>1?"Choose pack":remaining?boxAction(carton)+", "+remaining+" left":"Open a sealed pack";
+    const popup=snapshot.queue.size>1?' aria-haspopup="dialog"':"";
+    const button='<button type="button" data-stack-open'+popup+' aria-label="'+action+'" title="'+action+'">';
+    pile.innerHTML=remaining?button+displayBox(remaining,carton.stage,carton.contents)+'</button>' : n ? button+
       types.map((id,i)=>{
         const depth=types.length-i-1,fan=depth/Math.max(4,types.length-1);
         return '<span class="uv-loose-pack" data-pack="'+id+'" style="--fan:'+fan+';--depth:'+depth+'">'+wrapArt(false)+'</span>';
@@ -5035,7 +6787,7 @@ void main(){
     if (key) wearSleeve(deck,key);
     find("boxindex").textContent=row ? "Recent · "+(boxIndex+1)+" / "+loose.length : "Empty";
     find("boxname").textContent=row?row.item.name:"";
-    find("boxfinish").textContent=row?finishes[row.rank].name+(qty>1?" ×"+qty:""):!binder.prints.size?"Open a pack to fill your stash.":"All cards are in the binder.";
+    find("boxfinish").textContent=row?faceName(row.item,row.rank)+(qty>1?" ×"+qty:""):!binder.prints.size?"Open a pack to fill your stash.":"All cards are in the binder.";
     find("priorcard").disabled=find("boxnext").disabled=loose.length<2;
     applyPrints(deck);
     if (shift && row && !reduced()) deck.querySelector(".uv-draw").animate([
@@ -5053,8 +6805,9 @@ void main(){
     const inBox=tray==="box",stash=inDrawer(),index=tray==="index";
     find("stash").classList.toggle("uv-checklist",index);
     find("drawertitle").textContent=index?"Collection":"Card stash";
-    find("stashclose").setAttribute("aria-label",index?"Close collection":"Close stash");
+    find("stashclose").hidden=find("stashnav").hidden=!index;
     find("checktabs").hidden=find("type").hidden=find("stashgroup").hidden=!index;
+    find("stashsort").hidden=index;
     find("index").setAttribute("aria-expanded",String(index));
     const rewards=tray==="rewards";
     find("main").classList.toggle("uv-stash-open",stash || rewards);
@@ -5076,10 +6829,7 @@ void main(){
     if(inBox)showBox();
     else press?.clear(find("deck"));
     if(stash)paintOwned();
-    else if(find("owned").childElementCount){
-      press?.clear(find("owned"));
-      find("owned").replaceChildren();
-    }
+    else if(find("owned").childElementCount)clearStacks();
     paintRewards();
   }
   function slideCard(source,dest,reverse=false) {
@@ -5089,15 +6839,15 @@ void main(){
     const dy=source.top+source.height/2-target.top-target.height/2;
     const angle=dx>0?9:-9;
     if (Math.hypot(dx,dy)<target.width*.8) {
-      dest.animate([{transform:"translate("+dx+"px,"+(dy-7)+"px) rotate(-3deg)"},{transform:"none"}],
+      dest.animate([{translate:dx+"px "+(dy-7)+"px",rotate:"-3deg"},{translate:"none",rotate:"none"}],
         {duration:210,easing:"ease-out"});
       return;
     }
     const frames=[
-      {transform:"translate("+dx+"px,"+dy+"px) rotate("+angle+"deg) scale("+Math.min(1.2,source.width/target.width)+")",opacity:.72},
-      {transform:"translate("+dx*.54+"px,"+(dy*.5-44)+"px) rotate("+(-angle*.8)+"deg) scale(1.07)",opacity:1,offset:.44},
-      {transform:"translateY(-12%) rotate(1deg) scale(1.02)",offset:.81},
-      {transform:"none"}
+      {translate:dx+"px "+dy+"px",transform:"rotate("+angle+"deg) scale("+Math.min(1.2,source.width/target.width)+")",opacity:.72},
+      {translate:dx*.54+"px "+(dy*.5-44)+"px",transform:"rotate("+(-angle*.8)+"deg) scale(1.07)",opacity:1,offset:.44},
+      {translate:"0 -6%",transform:"rotate(1deg) scale(1.02)",offset:.81},
+      {translate:"none",transform:"none"}
     ];
     dest.animate(frames,{duration:reverse?390:465,easing:"cubic-bezier(.18,.64,.33,1)"});
   }
@@ -5132,7 +6882,7 @@ void main(){
     });
     find("packpile").onclick=e=>{
       const stack=e.target.closest("[data-stack-open]");
-      if(stack)unseal(stack.dataset.stackOpen || undefined);
+      if(stack)unseal();
     };
     find("priorcard").onclick=()=>showBox(-1);
     find("boxnext").onclick=()=>showBox(1);
@@ -5261,12 +7011,36 @@ void main(){
     list.tabIndex=-1;
     let suppress=false;
     // Only the hardware catches this moving reflection. Leave no idle animation.
-    let metalFrame=0;
-    list.addEventListener("pointermove",e=>{
-      if(reduced() || metalFrame || e.pointerType==="touch")return;
+    let metalFrame=0, pointer=null, litTab=null;
+    function dimTab(){
+      if(litTab)litTab.style.removeProperty("--tab-light");
+      litTab=null;
+    }
+    function leaveMetal(){
+      cancelAnimationFrame(metalFrame);metalFrame=0;pointer=null;dimTab();
+    }
+    list.addEventListener("pointerleave",leaveMetal);
+    list.addEventListener("pointercancel",leaveMetal);
+    list.addEventListener("pointermove",event=>{
+      if(reduced() || event.pointerType==="touch")return leaveMetal();
+      pointer=event;
+      if(metalFrame)return;
       metalFrame=requestAnimationFrame(()=>{
         metalFrame=0;
         if(!list.isConnected)return;
+        const e=pointer;
+        const tab=e.target.closest(".uv-index-tab");
+        if(tab!==litTab)dimTab();
+        if(tab){
+          const box=tab.getBoundingClientRect();
+          if(!box.width || !box.height)return;
+          const x=clamp01((e.clientX-box.left)/box.width),y=clamp01((e.clientY-box.top)/box.height);
+          litTab=tab;
+          tab.style.setProperty("--tab-x",(x*100).toFixed(1)+"%");
+          tab.style.setProperty("--tab-y",(y*100).toFixed(1)+"%");
+          tab.style.setProperty("--tab-light",(.76-.35*y).toFixed(2));
+          return;
+        }
         const r=list.getBoundingClientRect();
         if(!r.width || !r.height)return;
         const u=clamp01((e.clientX-r.left)/r.width),v=clamp01((e.clientY-r.top)/r.height);
@@ -5286,12 +7060,13 @@ void main(){
       const x=(e.clientX-area.left)/area.width;
       const dir=cover || x>.5?1:-1;
       const target=spreadIndex()+dir;
-      const folding=!!cover || (dir<0 && (target<0 || (x<.016 && !e.target.closest("[data-turn]"))));
+      const folding=!!cover || target<0;
       if(!folding && target>=find("spread").options.length)return;
-      // Until the hand actually moves, keep the native button click (and
-      // empty pocket selection) intact. Never commandeer a card drag.
+      // The outer margin handles the page even beside a full pocket.
+      // A click still turns the page or selects an empty pocket.
       pageGrip={id:e.pointerId,x:e.clientX,y:e.clientY,dir,target,folding,
-        travel:area.width*(cover ? .85 : folding ? .56 : .74),
+        travel:area.width*(cover ? .85 : folding ? .56 : .59),
+        edge:!!e.target.closest("[data-turn]"),
         grabY:2*clamp01((e.clientY-area.top)/area.height)-1};
       e.target.setPointerCapture(e.pointerId);
     });
@@ -5300,7 +7075,7 @@ void main(){
       if(!g || e.pointerId!==g.id)return;
       const dx=(g.x-e.clientX)*g.dir;
       if(!g.moved){
-        if(Math.abs(dx)<6 || Math.abs(dx)<Math.abs(e.clientY-g.y)*.65)return;
+        if(dx<6 || dx<Math.abs(e.clientY-g.y)*.65)return;
         if(!e.buttons){pageGrip=null;return;}
         g.moved=suppress=true;
         list.focus({preventScroll:true});
@@ -5323,7 +7098,8 @@ void main(){
       if(!g || e.pointerId!==g.id || (e.type==="lostpointercapture" && g.moved && e.target!==list))return;
       pageGrip=null;
       if(!g.moved)return;
-      const commit=e.type==="pointerup" && g.progress>=.4;
+      const commit=e.type==="pointerup" && (g.folding ? g.progress>=.4 :
+        (g.x-e.clientX)*g.dir>=Math.min(g.edge?76:114,g.travel*.32));
       if(turn)settleTurn(commit);
       else if(commit){
         if(g.folding)toggleBook();
@@ -5334,9 +7110,9 @@ void main(){
     window.addEventListener("blur",()=>{if(pageGrip)drawBinder();});
     list.addEventListener("click",e=>{
       if(suppress && e.detail){suppress=false;e.preventDefault();e.stopImmediatePropagation();return;}
-      const corner=e.target.closest("[data-turn]");
-      if(corner && !turn){
-        const target=spreadIndex()+Number(corner.dataset.turn);
+      const edge=e.target.closest("[data-turn]");
+      if(edge && !turn){
+        const target=spreadIndex()+Number(edge.dataset.turn);
         if(target<0)toggleBook();
         else goSpread(target);
       }
@@ -5367,7 +7143,7 @@ void main(){
   }
   function bindPickup(main) {
     main.addEventListener("pointerdown",event=>{
-      if(closedBook || binder.filtered || turn || dragging || !event.isPrimary || event.button!==0)return;
+      if(closedBook || binder.filtered || turn || pageGrip || dragging || !event.isPrimary || event.button!==0)return;
       const home=event.target.closest("[data-print-key],[data-pocket]");
       if(!home)return;
       const key=home.dataset.printKey || binder.slots.get(Number(home.dataset.pocket));
@@ -5424,9 +7200,10 @@ void main(){
     window.addEventListener("blur",()=>{releaseGrip();if(tooltipTarget)hideHint();});
   }
   function createCollection() {
-    loadCatalog();
+    if(!pool)loadCatalog();
     const types = [...new Set(catalogue.map(item=>item.type))].sort();
     dialog = document.createElement("section");
+    onCardVisibility(syncCardVisibility);
     dialog.id = "unique-vault";
     dialog.setAttribute("aria-labelledby","unique-vault-heading");
     dialog.innerHTML = `
@@ -5435,29 +7212,11 @@ void main(){
         <div><div class="uv-label">Path of Exile 2</div><h2 id="unique-vault-heading">Card collection</h2></div>
         <div class="uv-tabs uv-modes" role="group" aria-label="Card view">
           <button type="button" data-v-rewards aria-controls="uv-rewards" aria-expanded="false" aria-pressed="false"><svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8h20v4H2zM4 12v9h16v-9M12 8v13M12 8C-1 7 8-4 12 8c4-12 13-1 0 0Z"/></svg>Rewards <b data-v-rewardcount hidden></b></button>
-          <button type="button" data-v-shopopen aria-haspopup="dialog"><span>Shop</span> <b data-v-wallet></b></button>
+          <button type="button" data-v-shopopen aria-haspopup="dialog"><svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v10h16V10M2 9l3-6h14l3 6c0 4-5 4-5 0 0 4-5 4-5 0 0 4-5 4-5 0 0 4-5 4-5 0ZM9 20v-6h6v6"/></svg>Shop</button>
+          <button type="button" data-v-walletopen aria-haspopup="dialog"><svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7V5l-2-2-13 2c-2 .3-2 3 0 3h16v12H5q-2 0-2-2V7m18 5h-6q-2 2 0 4h6"/><circle cx="16.5" cy="14" r=".5"/></svg>Wallet <b data-v-wallet></b></button>
           <button type="button" data-v-album aria-pressed="true">${bookIcon}Binder</button>
         </div>
         <button type="button" class="uv-latch" data-v-latch aria-controls="uv-book" aria-expanded="true">Close binder</button>
-        <div class="uv-bookbar" data-v-booknav>
-          <div class="uv-turnleaf">
-            <button type="button" data-v-earlier aria-label="Previous binder pages">‹</button>
-            <select data-v-spread aria-label="Binder pages"></select>
-            <button type="button" data-v-later aria-label="Next binder pages">›</button>
-          </div>
-          <div class="uv-book-filters" role="group" aria-label="Binder filters">
-            <select data-v-bookprice aria-label="Filter by market price" title="Market price in Divines">
-              <option value="">All prices</option><option value="high">Highest first</option><option value="low">Lowest first</option>
-              <option value="under">Under 1 Div</option><option value="1">1+ Div</option>
-              <option value="5">5+ Div</option><option value="20">20+ Div</option><option value="unknown">Unpriced</option>
-            </select>
-            <select data-v-bookfinish aria-label="Filter by foil finish">
-              <option value="">All finishes</option><option value="foil">Any foil</option>
-              ${finishes.map(f=>'<option value="'+f.id+'">'+f.name+'</option>').join("")}
-            </select>
-            <button type="button" data-v-bookclear title="Clear filters and return to your page" hidden></button>
-          </div>
-        </div>
         <div class="uv-total"><b data-v-total></b><span data-v-foils></span><progress aria-label="Cards in binder" data-v-progress max="${catalogue.length}"></progress></div>
       </header>
       <div class="uv-main uv-album" data-v-main>
@@ -5479,6 +7238,7 @@ void main(){
           <span data-v-guide role="status"></span>
         </div>
         <aside class="uv-tray" aria-label="Card stack" data-v-tray>
+          ${priceMeter("packprices")}
           <div class="uv-box" data-v-case>
             <button type="button" class="uv-button uv-count-action" data-v-stashopen aria-controls="uv-stash" hidden>
               <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M2 2h6v6H2zM12 2h6v6h-6zM2 12h6v6H2zM12 12h6v6h-6z"/></svg>
@@ -5497,26 +7257,54 @@ void main(){
           <div class="uv-stash-head"><h3 id="uv-reward-title">Rewards</h3>
             <span data-v-claimed></span><button type="button" data-v-rewardclose aria-label="Close rewards">×</button>
           </div>
-          <section class="uv-welcome">
-            <div><strong data-v-welcometitle role="status">Welcome code</strong><span>10 Standard · 1 Exalt · 1 Divine</span></div>
-            <form data-v-welcome>
-              <input data-v-welcomecode aria-label="Welcome code" aria-describedby="uv-welcome-note" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Enter code">
-              <button class="uv-button uv-open" type="submit">Redeem</button>
-              <span id="uv-welcome-note" data-v-welcomenote role="status"></span>
-            </form>
-            <button class="uv-button" type="button" data-v-welcomeback hidden>Back to table</button>
-          </section>
+          <form class="uv-redeem" data-v-welcome>
+            <input data-v-welcomecode aria-label="Reward code" aria-describedby="uv-code-note" maxlength="32" autocomplete="off" spellcheck="false" placeholder="Enter code">
+            <button class="uv-button uv-open" type="submit">Redeem</button>
+            <span id="uv-code-note" data-v-welcomenote role="status"></span>
+          </form>
           <div class="uv-runtime" data-v-runtime></div>
           <div class="uv-wardrobe" data-v-wardrobe></div>
           <p data-v-rewardnote role="status"></p>
         </aside>
-        <div class="uv-list" id="uv-book" data-v-list aria-label="Unique items"></div>
+        <div class="uv-list" id="uv-book" data-v-list aria-label="Unique items">
+          <div class="uv-bookbar" data-v-booknav role="group" aria-label="Binder tabs">
+            <div class="uv-book-pages">
+              <div class="uv-turnleaf uv-index-tab">
+                <button type="button" data-v-earlier aria-label="Previous binder pages">‹</button>
+                <select data-v-spread aria-label="Binder pages"></select>
+                <button type="button" data-v-later aria-label="Next binder pages">›</button>
+              </div>
+              <label class="uv-index-tab uv-index-search">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="m12.2 12.2 5 5"/></svg>
+                <input type="search" data-v-booksearch aria-label="Search binder" placeholder="Search binder" spellcheck="false" autocomplete="off">
+              </label>
+            </div>
+            <div class="uv-book-filters" role="group" aria-label="Binder filters">
+              <label class="uv-index-tab uv-index-price">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h7l7 7-6 6-8-7z"/><circle cx="7" cy="8" r="1.3"/></svg>
+                <select data-v-bookprice aria-label="Sort by sell value" title="Sell value including foil bonuses">
+                  <option value="high">Highest</option><option value="" selected>All</option><option value="low">Lowest</option>
+                </select>
+              </label>
+              <label class="uv-index-tab uv-index-foil">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 2c0 6-1 7-6.5 8C7 11 8 12 8 18c1-6 2-7 7-8-5-1-6-2-7-8Z"/><path d="M15 1v6m-3-3h6m-2 9v5m-2.5-2.5h5"/></svg>
+                <select data-v-bookfinish aria-label="Filter by foil finish">
+                  <option value="">All finishes</option><option value="foil">Any foil</option>
+                  <option value="mirror">Mirror foil</option>
+                  ${finishes.map(f=>'<option value="'+f.id+'">'+f.name+'</option>').join("")}
+                </select>
+              </label>
+              <button class="uv-index-tab uv-index-reset" type="button" data-v-bookclear title="Clear filters and return to your page" hidden></button>
+            </div>
+          </div>
+          <div data-v-sheets></div>
+        </div>
         <div class="uv-stash-peek" data-v-peek aria-hidden="true" hidden></div>
         <aside class="uv-stash" id="uv-stash" aria-labelledby="uv-drawer-title" data-v-stash hidden>
           <div class="uv-stash-head">
             <h3 id="uv-drawer-title" data-v-drawertitle>Card stash</h3>
             <span data-v-stashcount></span>
-            <button type="button" data-v-stashclose aria-label="Close stash">×</button>
+            <button type="button" data-v-stashclose aria-label="Close collection" hidden>×</button>
           </div>
           <div class="uv-tabs uv-stash-tabs" data-v-checktabs role="group" aria-label="Binder collection" hidden>
             <button type="button" data-uv-filter="owned">In binder</button>
@@ -5524,10 +7312,16 @@ void main(){
             <button type="button" data-uv-filter="all">All</button>
           </div>
           <div class="uv-filter">
-            <input type="search" data-v-search placeholder="Find a card…" aria-label="Find a card" autocomplete="off">
-            <div class="uv-filing" data-v-filing role="group" aria-label="Organise matching cards across all stash pages">
+            <div class="uv-stash-search">
+              <input type="search" data-v-search placeholder="Find a card…" aria-label="Find a card" autocomplete="off">
+              <div data-v-stashsort role="group" aria-label="Sort card stash">
+                <button type="button" class="uv-button" data-sort="price" aria-pressed="false" title="Highest price first">Price <span>↕</span></button>
+                <button type="button" class="uv-button" data-sort="foil" aria-pressed="false" title="Foils first">Foil <span>↕</span></button>
+              </div>
+            </div>
+            <div class="uv-filing" data-v-filing role="group" aria-label="Organise matching cards in the stash">
               <button type="button" class="uv-button uv-count-action" data-file="place"
-                title="Fill empty binder pockets with the best copy of each missing card across all matching pages.">
+                title="Fill empty binder pockets with the best copy of each missing card in your search results.">
                 ${bookIcon} Auto-place <b>0</b>
               </button>
               <button type="button" class="uv-button uv-count-action" data-file="upgrade"
@@ -5540,45 +7334,54 @@ void main(){
             <select data-v-stashgroup aria-label="Binder finish" hidden>
               <option value="">All finishes</option>
               ${finishes.map(f=>`<option value="${f.id}">${f.name}</option>`).join("")}
+              <option value="mirror">Mirror foil</option>
               <option value="foil">All foils</option>
             </select>
           </div>
           <div class="uv-stash-grid uv-binder" data-v-owned aria-label="Card stacks"></div>
-          <div class="uv-stash-nav">
+          <div class="uv-stash-nav" data-v-stashnav hidden>
             <div class="uv-pages"><button type="button" data-v-prev aria-label="Previous page">‹</button><span data-v-range aria-live="polite"></span><button type="button" data-v-next aria-label="Next page">›</button></div>
           </div>
         </aside>
       </div>
       <section class="uv-rates" data-v-rates hidden>
         <div class="uv-result-head">
-          <button type="button" class="uv-back" data-v-return>‹ Card shop</button>
+          <button type="button" class="uv-back" data-v-return>Back to shop</button>
           <h3>Drop rates</h3>
         </div>
         <div class="uv-rate-table">
           <p data-v-basis></p>
-          <table aria-label="SSE odds per item and per tier">
-            <thead><tr><th>Tier</th><th>Price in div</th><th>Cards</th><th>Per item</th><th>Any in tier</th></tr></thead>
-            <tbody data-v-bands></tbody>
-          </table>
-          <dl class="uv-rate-summary">
-            <dt>Earn a pack</dt><dd>${CARD_PACK_CHANCE*100}% every 10 min in PoE 2 mode, including idle time</dd>
-            <dt>Pack contents</dt><dd>Turn a pack over to see its final item odds.</dd>
-            <dt>Trade 5 spares</dt><dd>1 item · ${TRADE_FOIL_CHANCE*100}% foil</dd>
-          </dl>
-          <details><summary>Voices · Special Holofoil only</summary>
-            <p>1 in ${VOICES_ONE_IN.toLocaleString("en-US")} Special draws</p>
-            <table><thead><tr><th>Pack</th><th>Approx. chance per pack</th></tr></thead>
-            <tbody data-v-voicesodds></tbody></table>
-          </details>
-          <details><summary>Currency cards · 1 per pack</summary>
-            <table><thead><tr><th>Card</th><th>Sell for</th><th>Per pack</th></tr></thead>
-            <tbody data-v-currencyodds></tbody></table>
-          </details>
+          <p data-v-oddsrule></p>
+          <div class="uv-brackets">
+            <div>
+              <table>
+                <thead><tr><th>Under 1 Div &amp; estimates</th><th>Cards</th><th>Weight</th><th>Per card</th><th>Any in range</th></tr></thead>
+                <tbody data-v-bands></tbody>
+              </table>
+              <dl class="uv-rate-summary">
+                <dt>Earn a pack</dt><dd>${CARD_PACK_CHANCE*100}% every 10 min in PoE 2 mode, including idle time</dd>
+                <dt>Pack contents</dt><dd>Turn a pack over for its contents and odds.</dd>
+                <dt>Trade 5 spares</dt><dd>Value-based item odds · ${TRADE_FOIL_CHANCE*100}% foil</dd>
+              </dl>
+              <details><summary>Currency Pack · 11 draws</summary>
+                <table><thead><tr><th>Card</th><th>Sell for</th><th>Per slot</th></tr></thead>
+                <tbody data-v-weightedodds></tbody></table>
+              </details>
+              <details><summary>Other packs · 1 bonus currency</summary>
+                <table><thead><tr><th>Card</th><th>Sell for</th><th>Per pack</th></tr></thead>
+                <tbody data-v-currencyodds></tbody></table>
+              </details>
+            </div>
+            <table>
+              <thead><tr><th>1 Div and up</th><th>Cards</th><th>Weight</th><th>Per card</th><th>Any in range</th></tr></thead>
+              <tbody data-v-divbands></tbody>
+            </table>
+          </div>
         </div>
       </section>
       <section class="uv-trade" data-v-trade aria-label="Trade duplicates" hidden>
         <div class="uv-result-head">
-          <button type="button" class="uv-back" data-v-exit>‹ Card shop</button>
+          <button type="button" class="uv-back" data-v-exit>Back to shop</button>
           <h3>Trade duplicates</h3>
           <span data-v-available></span>
         </div>
@@ -5586,20 +7389,20 @@ void main(){
           <div class="uv-stock">
             <div class="uv-pickers">
               <input type="search" placeholder="Search spares" aria-label="Search spare cards" data-v-lookup autocomplete="off">
-              <select data-v-sort aria-label="Filter spares by finish">
-                <option value="">All finishes</option>
-                ${finishes.map((f,i)=>`<option value="${i}">${f.name}</option>`).join("")}
+              <select data-v-sort aria-label="Sort spares by trade value">
+                <option value="high">Highest price</option>
+                <option value="low">Lowest price</option>
               </select>
             </div>
             <div class="uv-spares" data-v-spares></div>
             <p class="uv-empty" data-v-empty hidden></p>
           </div>
           <div class="uv-order">
-            <div class="uv-receipt"><h3 data-v-selected aria-live="polite"></h3><button type="button" data-v-reset>Clear</button></div>
+            <div class="uv-receipt"><h3 data-v-selected aria-live="polite"></h3><button type="button" class="uv-tool" data-v-reset>Clear</button></div>
             <div class="uv-picks" data-v-picks></div>
-            <div class="uv-payoff">
-              <strong>One random unique</strong>
-              <p>${(1-TRADE_FOIL_CHANCE)*100}% Standard <i>◆</i> ${TRADE_FOIL_CHANCE*100}% foil</p>
+            <div class="uv-payoff" aria-live="polite">
+              <div><strong data-v-tradevalue></strong><span>${TRADE_FOIL_CHANCE*100}% foil</span></div>
+              <div data-v-tradeodds title="Chance of a regular item at or above each market price, before foil bonuses"></div>
             </div>
             <p class="uv-warning" data-v-warning role="status"></p>
             <button type="button" class="uv-button uv-open" data-v-review>Review trade</button>
@@ -5610,11 +7413,18 @@ void main(){
           </div>
         </div>
       </section>
+      <dialog class="uv-pack-picker" data-v-packpicker aria-labelledby="uv-picker-title">
+        <header>
+          <h3 id="uv-picker-title">Choose pack</h3>
+          <button type="button" class="uv-shopclose" data-v-pickerclose aria-label="Close pack selection">×</button>
+        </header>
+        <div class="uv-pack-choices" data-v-packchoices></div>
+      </dialog>
       <section class="uv-cinema uv-packs" data-v-pack aria-label="Card pack" hidden></section>
       <section class="uv-cinema" data-v-cinema aria-label="Card reveal" hidden></section>
       <section class="uv-inspect" data-v-inspect hidden>
         <div class="uv-result-head">
-          <button type="button" class="uv-back" data-v-back>‹  Collection</button>
+          <button type="button" class="uv-back" data-v-back>Collection</button>
           <div class="uv-card-mode">
             <div class="uv-tabs uv-card-tabs" data-v-cardtabs role="tablist" aria-label="Card tools" hidden>
               <button type="button" role="tab" id="uv-inspect-tab" data-v-inspecttab aria-controls="uv-card-desk">
@@ -5629,7 +7439,7 @@ void main(){
             <div class="uv-label" id="uv-kind" data-v-kind></div>
           </div>
           <div class="uv-finish-info">
-            <button type="button" class="uv-back" data-v-all>Compare owned</button>
+            <button type="button" class="uv-tool" data-v-all>Compare owned</button>
             <span data-v-finish aria-live="polite"></span>
           </div>
         </div>
@@ -5639,11 +7449,18 @@ void main(){
             <div class="uv-presentation">
               <div class="uv-halo" aria-hidden="true"></div>
               <button class="uv-stage" type="button" id="uv-stage" data-v-stage></button>
+              <div class="uv-side-value uv-pull-odds" data-v-inspectodds hidden></div>
+              <div class="uv-card-value uv-side-value">
+                <div id="uv-inspect-value" data-v-printvalue aria-live="polite"></div>
+                <div data-v-sellquantity hidden></div>
+                <button type="button" class="uv-button" data-v-sellprint aria-describedby="uv-inspect-value" hidden>Sell now</button>
+              </div>
             </div>
             <div class="uv-controls" data-v-printactions>
-              <div class="uv-card-value" data-v-printvalue aria-live="polite" hidden></div>
+              <div class="uv-tabs uv-print-options" data-v-previews role="group" aria-label="Preview card finish" hidden>
+                ${finishes.map((f,i)=>`<button type="button" data-preview-rank="${i}">${f.name}</button>`).join("")}
+              </div>
               <button type="button" class="uv-button" data-v-stats>Show stats</button>
-              <button type="button" class="uv-button" data-v-sellprint hidden>Sell</button>
               <button type="button" class="uv-button" data-v-checkunid hidden>Check trade</button>
             </div>
           </div>
@@ -5651,7 +7468,7 @@ void main(){
             <div class="uv-rack-head">
               <h3>Sleeves</h3>
               <small data-v-bare>Unsleeved</small>
-              <button type="button" data-v-takeoff aria-controls="uv-stage" hidden></button>
+              <button type="button" class="uv-tool" data-v-takeoff aria-controls="uv-stage" hidden></button>
             </div>
             <div class="uv-fits" role="group" aria-label="Sleeve fit" data-v-fits>
               ${Object.entries(sleeveShapes).map(([fit,name])=>`<button type="button" data-fit-choice="${fit}" aria-controls="uv-swatches">${name}</button>`).join("")}
@@ -5672,9 +7489,8 @@ void main(){
           <div class="uv-tabs" data-v-shopnav aria-label="Card shop">
             <button type="button" data-v-buymode>Packs</button>
             <button type="button" data-v-sellmode>Sell cards</button>
-            <button type="button" data-v-swapmode>Exchange</button>
           </div>
-          <div class="uv-bank" aria-label="SSE wallet" data-v-bank></div>
+          <button type="button" class="uv-button uv-bank" data-v-shopwallet title="Exchange currencies for Divines in Wallet">Wallet <b data-v-bank></b></button>
           <button type="button" class="uv-shopclose" data-v-shopclose aria-label="Close shop">×</button>
         </header>
         <div class="uv-shop-inner" data-v-shopinner>
@@ -5685,32 +7501,48 @@ void main(){
               <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><rect x="7" y="3" width="10" height="13" rx="1"/><path d="M5 5 1 6l3 12 8-1M9 10h6m-2-2 2 2-2 2"/></svg>
               Trade duplicates <b data-v-dupecount></b>
             </button>
-            <button type="button" data-v-odds>Drop rates</button>
+            <button type="button" class="uv-button uv-count-action" data-v-odds>
+              <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 17h16M4 14V9h2v5M9 14V3h2v11M14 14V6h2v8"/></svg>
+              Drop rates
+            </button>
           </div>
-          <div data-v-swap class="uv-currency-desk" hidden></div>
           <div class="uv-sell" data-v-sell hidden>
             <div class="uv-sale-filter">
               <input type="search" data-v-salequery placeholder="Find a card…" aria-label="Find a card to sell" autocomplete="off">
               <select data-v-salegroup aria-label="Cards to show">
                 <option value="stash">Card stash</option><option value="all">All owned</option><option value="currency">Currency cards</option><option value="spare">Duplicates only</option><option value="binder">In binder</option>
                 ${finishes.map((f,i)=>`<option value="${i}">${f.name}</option>`).join("")}
+                <option value="mirror">Mirror foil</option>
               </select>
               <button type="button" class="uv-button" data-v-spareonly title="Keep one of each finish. Replaces your current selection.">Select spares</button>
               <button type="button" class="uv-button" data-v-selectsale title="Select all copies in these results. Replaces your current selection.">Select all</button>
             </div>
             <div class="uv-sale-list" data-v-salelist></div>
-            <div class="uv-sale-total"><button class="uv-back" type="button" data-v-clearsale>Clear</button>
+            <div class="uv-sale-total"><button class="uv-tool" type="button" data-v-clearsale>Clear</button>
               <span data-v-estimate aria-live="polite"></span>
               <button type="button" class="uv-button uv-open" data-v-checksale>Review sale</button>
             </div>
             <details class="uv-payout"><summary>How offers work</summary>
-              <p>We use recent poe.ninja prices for your league and the Exalt exchange rate. Without a reliable quote, the shop shows a fixed estimate based on the item’s tier.</p>
+              <p>Each item pays whole Divines plus the remainder in Exalts. Holofoil pays 2× and Special pays 5×. Currency cards pay one matching orb.</p>
             </details>
           </div>
           <div data-v-reviewshop class="uv-reviewshop" hidden></div>
         </div>
         <footer><div data-v-shopnote role="status"></div><small>Collection only · No in-game currency or trades</small></footer>
+        ${cardFrame}
       </dialog>
+      <dialog class="uv-shop uv-wallet" data-v-walletpanel aria-labelledby="uv-wallet-heading">
+        <header>
+          <div><div class="uv-label">SSE · Card collection</div><h3 id="uv-wallet-heading">Wallet</h3></div>
+          <button type="button" class="uv-button" data-v-shopreturn hidden>← Back to shop</button>
+          <div class="uv-bank">Divine balance <b data-v-wallettotal></b></div>
+          <button type="button" class="uv-shopclose" data-v-walletclose aria-label="Close wallet">×</button>
+        </header>
+        <div class="uv-shop-inner"><div class="uv-currency-desk" data-v-swap></div></div>
+        <footer><div data-v-walletnote role="status"></div><small>Collection only · No in-game currency or trades</small></footer>
+        ${cardFrame}
+      </dialog>
+      ${cardFrame}
       <div class="uv-tip" data-v-tip role="tooltip" id="uv-stats" hidden></div>`;
     wireBinder();
     wireShop();
@@ -5718,7 +7550,11 @@ void main(){
     find("return").onclick=()=>showRates(false);
     find("exchange").onclick=()=>{closeShop();openExchange();};
     find("exit").onclick=()=>{leaveExchange();openShop();find("exchange").focus({preventScroll:true});};
-    find("lookup").oninput=find("sort").onchange=updateTrade;
+    find("lookup").oninput=filterSpares;
+    find("sort").onchange=()=>{
+      listSpares(true);
+      find("spares").scrollTop=0;
+    };
     find("spares").onclick=event=>{
       const add=event.target.closest("[data-uv-add]");
       if(!add || add.disabled || exchange.review || exchange.picks.length>=TRADE_SIZE)return;
@@ -5738,8 +7574,27 @@ void main(){
     find("edit").onclick=()=>reviewTrade(false);
     find("confirm").onclick=confirmTrade;
     find("open").onclick = () => unseal();
+    const picker=find("packpicker");
+    find("pickerclose").onclick=()=>picker.close();
+    picker.onclick=event=>{
+      const choice=event.target.closest("[data-choose-owned]");
+      if(choice && picker.open){
+        picker.close();
+        unseal(choice.dataset.chooseOwned);
+      }else if(event.target===picker){
+        const r=picker.getBoundingClientRect();
+        if(event.clientX<r.left || event.clientX>r.right || event.clientY<r.top || event.clientY>r.bottom)picker.close();
+      }
+    };
     find("back").onclick = leaveItem;
     find("all").onclick = ()=>compare(true);
+    find("previews").onclick=event=>{
+      const button=event.target.closest("[data-preview-rank]");
+      if(!button || button.hidden || find("previews").hidden || !view || view.sleeves || view.comparing)return;
+      releaseSleeve();
+      surface?.clear();
+      setFinish(Number(button.dataset.previewRank));
+    };
     const cardTabs=find("cardtabs");
     cardTabs.onclick=event=>{
       const tab=event.target.closest('[role="tab"]');
@@ -5752,10 +7607,10 @@ void main(){
       selectCardTab(tab);
       tab.focus({preventScroll:true});
     };
-    bindTurn(find("stage"),{back:()=>!!view?.back,flip:flipCard,tap:true,rotate:angle=>turnSleeve(find("stage"),angle)});
+    bindTurn(find("stage"),{back:()=>!!view?.back,flip:flipCard,tap:true,rotate:angle=>turnCard(find("stage"),angle)});
     bindTurn(find("compare"),{
       back:()=>!!view?.back,flip:flipCard,
-      rotate:angle=>turnSleeve(find("compare"),angle),
+      rotate:angle=>turnCard(find("compare"),angle),
       allow:e=>!!e.target.closest("[data-uv-compare]")
     });
     find("compare").onclick = event=>{
@@ -5772,7 +7627,7 @@ void main(){
     };
     find("prev").onclick=()=>{page--;paintOwned();};
     find("next").onclick=()=>{page++;paintOwned();};
-    find("search").oninput=find("type").onchange=()=>{page=0;paintOwned();};
+    find("search").oninput=find("type").onchange=()=>{page=0;find("owned").scrollTop=0;paintOwned();};
     dialog.addEventListener("click",event=>{
       if(event.target.closest("[data-v-resetstash]")){resetStash("all");paintOwned();return;}
       const tab=event.target.closest("[data-uv-filter]");
@@ -5871,7 +7726,9 @@ void main(){
       }
     }, true);
     function dismissLayer(event) {
-      if (shop) { event.preventDefault(); backShop(); }
+      if(find("packpicker")?.open){event.preventDefault();find("packpicker").close();}
+      else if(find("soundpanel")?.open){event.preventDefault();find("soundpanel").close();}
+      else if (shop) { event.preventDefault(); backShop(); }
       else if(sleeveDrag){event.preventDefault();releaseSleeve();}
       else if (opening) { event.preventDefault(); endOpening(); }
       else if (!find("rates").hidden) { event.preventDefault(); showRates(false); }
@@ -5893,13 +7750,18 @@ void main(){
     dialog.addEventListener("keydown",event=>{
       if(event.key!=="Escape" || event.isComposing)return;
       if(event.repeat)event.preventDefault();
-      else dismissLayer(event);
+      else if(event.target===find("booksearch") && event.target.value){
+        event.preventDefault();
+        event.target.value="";
+        filterBinder();
+      }else dismissLayer(event);
     });
     dialog.addEventListener("scroll",hideHint,true);
     window.addEventListener("resize",()=>{
       if (!dialog?.isConnected) return;
       releaseSleeve();
       hideHint();
+      find("list").style.setProperty("--pocket-density",pocketDensity());
       for (const img of dialog.querySelectorAll(".uv-model img")) {
         if (img.naturalWidth) nativeSize(img.parentElement,img);
       }
@@ -5907,6 +7769,7 @@ void main(){
   }
 
   function leaveCollection() {
+    if(find("packpicker")?.open)find("packpicker").close();
     closeShop();
     releaseSleeve();
     stopTurn();
@@ -5924,8 +7787,8 @@ void main(){
     wrapperImages=null;
     bitmaps.clear();
     sheets.clear();
-    find("list").replaceChildren();
-    find("owned").replaceChildren();
+    find("sheets").replaceChildren();
+    clearStacks();
     find("deck").replaceChildren();
     loose=[];
     snapshot=binder=dragging=null;
@@ -5939,32 +7802,46 @@ void main(){
     drawBinder();
   }
 
-  function refresh(force=false) {
-    if (!dialog?.isConnected) return;
-    if (activeGame()!=="poe2" || ui.view!=="cards") return leaveCollection();
-    const current=inventory(collectionReceipts());
+  function refresh(force=false,quoteOnly=false) {
+    if (!cardsEnabled() || ui.view!=="cards" || !dialog?.isConnected){
+      if(dialog?.isConnected)leaveCollection();
+      if(cardsEnabled() && window.SSEUniqueCatalog && window.SSECardEdition){
+        if(!pool)loadCatalog();
+        else syncMarket();
+        packPriceStatus();
+      }
+      return;
+    }
     const changed=syncMarket();
+    if(quoteOnly || packRun?.phase==="sealed")updatePackLock();
     if(changed && !find("rates").hidden)tierOdds();
     paintPullPrices();
     if(view && !view.comparing && !opening)paintInspectPrice();
+    // A trade reply changes no receipts. Preserve a page turn, a dragged
+    // card and the shop's scroll position while pack checks are running.
+    if(quoteOnly && snapshot){
+      if(changed && shop && !shop.confirm && !shop.swapping)paintShop();
+      if(changed && exchange)listSpares();
+      if(changed && !turn && !pageGrip && !dragging){
+        if(find("bookprice").value)drawBinder();
+        else if(tray==="cards" && stashSort==="price")paintOwned();
+      }
+      return;
+    }
+    const current=inventory(collectionReceipts());
     if (!force && !changed && snapshot && sameFunds(current.funds,snapshot.funds) && current.sealed===snapshot.sealed && current.next===snapshot.next &&
         current.counts.size===snapshot.counts.size && current.foils===snapshot.foils && current.spares===snapshot.spares &&
         [...current.counts].every(([id,c])=>c.copies===snapshot.counts.get(id)?.copies && c.foil===snapshot.counts.get(id)?.foil && c.versions===snapshot.counts.get(id)?.versions)) return;
     snapshot=current;
+    if(find("packpicker")?.open)choosePack(current);
     find("boxes").textContent = current.sealed + (current.sealed===1 ? " sealed pack" : " sealed packs");
     find("open").disabled=!current.sealed;
-    find("open").textContent=current.queue.size>1?"Choose pack":current.queue.has(booster.id)?boxAction(current.queue.get(booster.id).carton):
-      "Open "+(current.sealed && packFor(current.next)!==packs[0]?packFor(current.next).name:"pack");
-    // Show buying power in the same unit as the packs. The wallet still
-    // holds the original currencies until the user confirms a purchase.
-    const rates=currencyRates(),base=BigInt(rates.divine||SCALE);
-    let value=BigInt(current.funds.divine)*base;
-    for(const u of units){
-      if(u!=="divine" && rates.divine && rates[u])value+=BigInt(current.funds[u])*BigInt(rates[u]);
-    }
-    const buyingPower=Number(value/base)/SCALE;
-    find("wallet").innerHTML=shortfall(current.funds)?"":money("divine",buyingPower,"balance");
-    find("wallet").title="Spendable in Divines, rounded down · Wallet holds "+fundsText(current.funds);
+    find("open").setAttribute("aria-haspopup",current.queue.size>1?"dialog":"false");
+    if(current.queue.size>1)find("open").textContent="Choose pack";
+    else if(current.queue.has(booster.id))find("open").textContent=boxAction(current.queue.get(booster.id).carton);
+    // The toolbar and shop show only what can be spent without an exchange.
+    find("wallet").innerHTML=money("divine",current.funds.divine/SCALE,"balance");
+    find("wallet").title="Divine balance · Open Wallet to exchange currencies";
     if(shop && !shop.confirm) paintShop();
     if(exchange)listSpares();
     browse();
@@ -5974,11 +7851,12 @@ void main(){
     else if (view) setFinish(view.index);
   }
   async function open() {
-    if (activeGame()!=="poe2" || dialog?.isConnected) return;
+    if (!cardsEnabled() || dialog?.isConnected) return;
     await ensureStyles();
-    if (activeGame()!=="poe2" || ui.view!=="cards" || dialog?.isConnected) return;
+    if (!cardsEnabled() || ui.view!=="cards" || dialog?.isConnected) return;
     if (!dialog) createCollection();
     document.getElementById("main").replaceChildren(dialog);
+    syncCardVisibility();
     document.dispatchEvent(new Event("sse-vault-visibility"));
     refresh(true);
     find(inDrawer()?"search":"album").focus({preventScroll:true});

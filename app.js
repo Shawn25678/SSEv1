@@ -1,6 +1,7 @@
 const STORAGE_KEY = "poe2-exile-ledger-v1";
 const APP_VERSION = window.sseStartup?.version || "";
 let closeWithGame = window.sseStartup?.closeWithGame === true;
+const standaloneBeta = window.sseStartup?.standalone === true;
 
 // Cultivated/Vaal unique identities, including copies without a Vaal property line.
 // Source: https://poe2db.tw/us/Unique_item#CultivatedUniques (2026-11-12).
@@ -456,6 +457,12 @@ function loadState() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaultState();
     const parsed = JSON.parse(raw);
+    if (standaloneBeta) {
+      // Legacy packs live on kill receipts. Only their card data is needed.
+      return {...defaultState(),league:parsed.league,poe2Cards:parsed.poe2Cards,
+        poe2CardsBetaEnabled:parsed.poe2CardsBetaEnabled,
+        logs:Array.isArray(parsed.logs) ? parsed.logs.map(row=>({id:row?.id,at:row?.at,uniqueBox:row?.uniqueBox})) : []};
+    }
     const restored = {
       ...defaultState(),
       ...parsed,
@@ -496,6 +503,7 @@ function defaultState() {
     claimed: {},
     farmBossId: "",
     quickLog: true,
+    poe2CardsEnabled: false,
     convertMain: "divine",
     convertView: "divine",
     hotkeyLog: "F8",
@@ -583,9 +591,22 @@ function applyTheme() {
 }
 
 let state = loadState();
+if (standaloneBeta) state.poe2CardsEnabled = state.poe2CardsBetaEnabled !== false;
 applyTheme();
 
 function save() {
+  if (standaloneBeta) {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+    saved.poe2Cards = state.poe2Cards;
+    saved.poe2CardsBetaEnabled = state.poe2CardsEnabled;
+    for (const [index, row] of state.logs.entries()) {
+      const original = saved.logs?.[index];
+      if (row.uniqueBox && original?.uniqueBox && original.id === row.id &&
+          original.uniqueBox.seed === row.uniqueBox.seed) original.uniqueBox = row.uniqueBox;
+    }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+    return;
+  }
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
 }
 
@@ -2158,6 +2179,9 @@ const CARD_SLEEVES = [
   { id:"sun", name:"Sunforged", minutes:1440 },
   { id:"prism", name:"Prismatic", minutes:3000 }
 ];
+function cardsEnabled() {
+  return state.poe2CardsEnabled === true && activeGame() === "poe2";
+}
 function cardRuntime() {
   const ms = state.poe2Cards?.elapsed;
   return Number.isSafeInteger(ms) && ms > 0 ? ms : 0;
@@ -2171,8 +2195,9 @@ function collectionReceipts() {
   return packs.length ? state.logs.concat(packs) : state.logs;
 }
 function paintPackCount() {
+  if (!cardsEnabled()) return;
   const badge = document.querySelector("[data-pack-count]");
-  if (!badge || activeGame() !== "poe2") return;
+  if (!badge) return;
   let n = 0;
   for (const row of collectionReceipts()) {
     const b = row?.uniqueBox;
@@ -2183,7 +2208,7 @@ function paintPackCount() {
   badge.setAttribute("aria-label", n + (n === 1 ? " sealed pack" : " sealed packs"));
 }
 function advanceCardTime(delta) {
-  if (activeGame() !== "poe2" || !Number.isSafeInteger(delta) || delta <= 0) return;
+  if (!cardsEnabled() || !Number.isSafeInteger(delta) || delta <= 0) return;
   const before = cardRuntime(), elapsed = before + delta;
   if (!Number.isSafeInteger(elapsed)) return;
   const first = Math.floor(before / CARD_INTERVAL), last = Math.floor(elapsed / CARD_INTERVAL);
@@ -2203,7 +2228,7 @@ function advanceCardTime(delta) {
 let cardOwner, cardMark, cardDirty = 0, cardSaveWarning = false;
 function syncCardClock(flush = false) {
   const now = Math.floor(performance.now());
-  if (cardOwner !== state || activeGame() !== "poe2") {
+  if (cardOwner !== state || !cardsEnabled()) {
     // Starting up, switching games or restoring a backup resets the timer origin.
     cardOwner = state;
     cardMark = now;
@@ -2235,18 +2260,91 @@ function syncCardClock(flush = false) {
   if (ui.view === "cards") {
     if (result?.won) globalThis.SSEVault?.refresh();
     globalThis.SSEVault?.updateTime(result);
+  } else if (Date.now() >= cardPriceWake) {
+    cardPriceWake = Date.now()+60000;
+    globalThis.SSEVault?.refresh();
   }
 }
 
+let cardTimer, cardPriceWake = 0;
+function loadCardSystem() {
+  return Promise.all([loadPoe2Script("unique-vault.js"),loadPoe2Script("unique-vault-data.js")]);
+}
+function manageCardClock() {
+  if (!cardsEnabled()) {
+    if (cardTimer !== undefined) clearInterval(cardTimer);
+    cardTimer = cardOwner = undefined;
+    cardTradeQueue.clear();
+    return;
+  }
+  if (cardTimer !== undefined) return;
+  syncCardClock();
+  cardTimer = setInterval(syncCardClock,1000);
+  // No artwork, canvases or binder DOM are needed to keep the prices up to date.
+  loadCardSystem().then(()=>{
+    if (cardsEnabled()) window.SSEVault.refresh();
+  }).catch(error=>console.warn("Card price checks unavailable",error));
+}
+
+function setCardsEnabled(enabled) {
+  if (activeGame() !== "poe2" || cardsEnabled() === enabled) return;
+  if (!enabled) syncCardClock(true);
+  const previous = state.poe2CardsEnabled;
+  state.poe2CardsEnabled = enabled;
+  try { save(); }
+  catch {
+    state.poe2CardsEnabled = previous;
+    showToast("Couldn't save the Cards setting.");
+    return;
+  }
+  manageCardClock();
+  syncCardTab();
+  if (standaloneBeta) {
+    if (enabled) ui.view = "cards";
+    renderBeta();
+  }
+  scheduleBossUnids();
+}
+
+function confirmEnableCards() {
+  const dialog = document.createElement("dialog");
+  dialog.className = "sheet cards-opt-in";
+  dialog.setAttribute("aria-labelledby", "cards-opt-in-title");
+  dialog.setAttribute("aria-describedby", "cards-opt-in-warning");
+  dialog.innerHTML = `<form method="dialog" class="sheet-inner">
+    <h2 id="cards-opt-in-title">Enable Cards?</h2>
+    <p id="cards-opt-in-warning">This experimental feature is just for fun.</p>
+    <div class="row-actions">
+      <button class="btn ghost" value="cancel" autofocus>Cancel</button>
+      <button class="btn gold" value="enable">Enable Cards</button>
+    </div>
+  </form>`;
+  dialog.addEventListener("close", () => {
+    dialog.remove();
+    if (dialog.returnValue !== "enable") return;
+    setCardsEnabled(true);
+    const toggle = document.querySelector("[data-cards-enabled]");
+    if (toggle) toggle.checked = cardsEnabled();
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function syncCardTab() {
+  const enabled = cardsEnabled();
+  document.querySelector('[data-view="cards"]')?.toggleAttribute("hidden",!enabled);
+  if (enabled) paintPackCount();
+}
+
 async function openUniqueVault(main) {
-  if (activeGame() !== "poe2" || ui.view !== "cards" || main.querySelector("#unique-vault, [data-cards-loading]")) return;
+  if (!cardsEnabled() || ui.view !== "cards" || main.querySelector("#unique-vault, [data-cards-loading]")) return;
   main.innerHTML = '<p class="muted" role="status" data-cards-loading>Opening collection…</p>';
   try {
-    await Promise.all([ensurePoe2Items(), loadPoe2Script("unique-vault.js"), loadPoe2Script("unique-vault-data.js")]);
-    if (activeGame() === "poe2" && ui.view === "cards") await window.SSEVault.open();
+    await Promise.all([ensurePoe2Items(),loadCardSystem()]);
+    if (cardsEnabled() && ui.view === "cards") await window.SSEVault.open();
   } catch (error) {
     console.warn("Unique collection unavailable", error);
-    if (ui.view !== "cards" || activeGame() !== "poe2") return;
+    if (ui.view !== "cards" || !cardsEnabled()) return;
     main.innerHTML = '<p role="alert">Couldn’t open the collection. Your cards are safe.</p><button type="button" class="btn">Try again</button>';
     main.querySelector("button").onclick = () => openUniqueVault(main);
   }
@@ -2352,6 +2450,7 @@ function tradeFetch(name, league, bust = false, thorough = false, extra = {}) {
       typeLine: extra.typeLine || "",
       category: extra.category || "",
       exactBase: extra.exactBase !== false,
+      ...(extra.includeOffline === true ? {includeOffline:true} : {}),
       ilvlMin: Number.isFinite(extra.ilvlMin) ? extra.ilvlMin : undefined,
       qualityMin: Number.isFinite(extra.qualityMin) ? extra.qualityMin : undefined,
       rolls: extra.rolls || [],
@@ -4033,13 +4132,15 @@ if (window.chrome?.webview) {
       return;
     }
     if (msg?.type === "hotkey") {
-      handleAppHotkey(msg);
+      if (standaloneBeta) signalUiPainted();
+      else handleAppHotkey(msg);
       return;
     }
     if (msg?.type === "companion-visibility") {
       companionVisible = !!msg.visible;
+      document.dispatchEvent(new Event("sse-companion-visibility"));
       scheduleBossUnids();
-      if (activeGame() === "poe2") renderStats(companionVisible && (ui.view === "dash" || ui.view === "log"));
+      if (!standaloneBeta && activeGame() === "poe2") renderStats(companionVisible && (ui.view === "dash" || ui.view === "log"));
       return;
     }
     if (msg?.type === "companion-hidden" && activeGame() === "poe1" && ui.hotkeyCapture) {
@@ -4053,7 +4154,7 @@ if (window.chrome?.webview) {
       mountTesterBanner();
       return;
     }
-    if (msg?.type === "active-game" && (msg.game === "poe1" || msg.game === "poe2") && state.activeGame !== msg.game) {
+    if (!standaloneBeta && msg?.type === "active-game" && (msg.game === "poe1" || msg.game === "poe2") && state.activeGame !== msg.game) {
       rememberEconPlace();
       syncCardClock(true);
       state.activeGame = msg.game;
@@ -6189,7 +6290,7 @@ function startPriceClock() {
   setInterval(paintPriceClock, 1000);
 }
 
-async function refreshPrices(force = false) {
+async function refreshPrices(force = false, cardsOnly = false) {
   selectPoe2Prices();
   const target = prices;
   if (prices.status === "loading" || prices.filling) {
@@ -6204,16 +6305,17 @@ async function refreshPrices(force = false) {
   try {
     const q = encodeURIComponent(league);
     const currency = await ninjaFetch(`/poe2/api/economy/exchange/current/overview?league=${q}&type=Currency`, true);
+    if (cardsOnly && !cardsEnabled()) { target.status = "idle"; return; }
     if (target !== prices || league !== leagueId()) return;
     if (!Array.isArray(currency?.lines) || !currency.lines.length) throw new Error("No currency prices returned");
-    const exchangeTypes = NINJA_EXCHANGE.filter((type) => type !== "Currency");
+    const exchangeTypes = cardsOnly ? [] : NINJA_EXCHANGE.filter((type) => type !== "Currency");
     const rest = await Promise.all([
       ...exchangeTypes.map((type) =>
         ninjaFetch(`/poe2/api/economy/exchange/current/overview?league=${q}&type=${type}`, true)
           .then((data) => ({ type, data }))
           .catch(() => null)
       ),
-      ...NINJA_ITEMS.map((type) =>
+      ...NINJA_ITEMS.filter(type => !cardsOnly || type.startsWith("Unique")).map((type) =>
         ninjaFetch(`/poe2/api/economy/stash/current/item/overview?league=${q}&type=${type}`, true)
           .then((data) => ({ type, data, items: true }))
           .catch(() => null)
@@ -6241,8 +6343,10 @@ async function refreshPrices(force = false) {
     if (!prices.byName.size) throw new Error("No poe.ninja prices returned");
     restoreCachedMisses(snapshot.byName);
     restoreCachedTables(snapshot.tables);
-    restoreCatalogPrices(snapshot.byName);
-    linkCatalogPrices();
+    if (!cardsOnly) {
+      restoreCatalogPrices(snapshot.byName);
+      linkCatalogPrices();
+    }
     prices.league = league;
     prices.retryAt = 0;
     prices.fetchedAt = Date.now();
@@ -6251,8 +6355,10 @@ async function refreshPrices(force = false) {
     prices.status = "ready";
     prices.checkedEmpty = new Set();
     snapshot = null;
-    persistPrices();
-    prefetchMissingIcons();
+    if (!cardsOnly) {
+      persistPrices();
+      prefetchMissingIcons();
+    }
   } catch (err) {
     if (target !== prices || league !== leagueId()) return;
     if (snapshot) {
@@ -12282,7 +12388,7 @@ function signalUiPainted() {
 function lastCompanionView() {
   const game = activeGame();
   const view = state.lastCompanionViews?.[game];
-  if (COMPANION_VIEWS.has(view) && !(game === "poe1" && (view === "dash" || view === "cards"))) return view;
+  if (COMPANION_VIEWS.has(view) && !(game === "poe1" && view === "dash") && (view !== "cards" || cardsEnabled())) return view;
   return game === "poe1" ? "econ" : "dash";
 }
 
@@ -12393,6 +12499,25 @@ const uniqueQuotes = new Map();
 // entries have no stored base, but each of their names has a single base.
 const uniqueTradeKey = (league,name,base=bossJewelBases.get(name)) => JSON.stringify([league,name,base]);
 const CARD_TRADE_INTERVAL = 60 * 60 * 1000;
+const CARD_GAP_INTERVAL = 4 * CARD_TRADE_INTERVAL;
+// The first completed pass belongs to a league. Later price refreshes can
+// update the weights without ever sealing that league's packs again.
+const cardCacheLeagues = new Map();
+function cardCacheReady(complete=false) {
+  const league=leagueId();
+  if (!league) return false;
+  const key="sse-poe2-card-prices-ready-v1:"+league;
+  if (!cardCacheLeagues.has(league)) {
+    let ready=false;
+    try { ready=localStorage.getItem(key)==="1"; } catch { /* Remember this session. */ }
+    cardCacheLeagues.set(league,ready);
+  }
+  if (complete && !cardCacheLeagues.get(league)) {
+    cardCacheLeagues.set(league,true);
+    try { localStorage.setItem(key,"1"); } catch { /* Remember this session. */ }
+  }
+  return cardCacheLeagues.get(league);
+}
 let cardPriceRevision = 0;
 const cardTradeChecks = new Map();
 function knownJewel(name,base) {
@@ -12401,21 +12526,64 @@ function knownJewel(name,base) {
     (name === "Heart of the Well" && base === "Diamond"));
 }
 
-// Expiry alone never triggers a lookup. Cards check only on reveal or inspection.
-function cardTradeDue(item) {
+// Count all Cards requests, including retries, across tabs, leagues and restarts.
+// Wait ten seconds between starts and five minutes after the third start.
+const CARD_TRADE_STEP = 10000, CARD_TRADE_PAUSE = 5 * 60 * 1000;
+const CARD_TRADE_PACE = "sse-poe2-card-trade-pace-v1";
+let cardBatch = 0, cardNext = 0;
+try {
+  const pace = JSON.parse(localStorage.getItem(CARD_TRADE_PACE));
+  if (Number.isSafeInteger(pace?.next) && pace.next <= Date.now() + 24 * CARD_TRADE_INTERVAL &&
+      [0,1,2].includes(pace.count)) {
+    cardNext = pace.next;
+    cardBatch = pace.count;
+  }
+} catch { /* The in-memory limiter still works without local storage. */ }
+
+function setCardPace(next,count) {
+  cardNext = next;
+  cardBatch = count;
+  try {
+    localStorage.setItem(CARD_TRADE_PACE,JSON.stringify({count,next}));
+  } catch { /* Keep the current session's pace. */ }
+}
+function recordCardTrade() {
+  const now = Date.now();
+  const lastStart = cardNext - CARD_TRADE_STEP;
+  const count = now-lastStart >= CARD_TRADE_PAUSE ? 1 : (cardBatch+1)%3;
+  setCardPace(now+(count ? CARD_TRADE_STEP : CARD_TRADE_PAUSE),count);
+}
+const cardTradeStart = () => Math.max(cardNext,bossSearchAfter,tradeRate.readyAt || 0);
+const cardQuoteUsable = entry => entry?.amount>0 && ["divine","exalted","chaos","mirror"].includes(entry.unit);
+const cardCheckPriced = entry => cardQuoteUsable(entry) && entry.at===entry.checkedAt;
+function cardTradeDueAt(entry,gap) {
+  // An empty search can retain a historical sale price. Only a recent
+  // successful price can clear a missing item for the pack draw.
+  if (!entry) return 0;
+  if (!gap) return entry.checkedAt+CARD_TRADE_INTERVAL;
+  if (entry.unlisted) return entry.checkedAt+CARD_GAP_INTERVAL;
+  if (entry.confirmDue) return entry.checkedAt+CARD_TRADE_PAUSE;
+  return entry.checkedAt + (cardCheckPriced(entry) || cardCacheReady() ? CARD_GAP_INTERVAL : CARD_TRADE_PAUSE);
+}
+function cardTradeDue(item,gap=false) {
   if (activeGame() !== "poe2" || !item || item.bonus) return false;
   const {name,base} = item;
   if (item.type === "Jewels" ? !knownJewel(name,base) : !window.SSEUniqueCatalog?.includes(item)) return false;
   loadUniqueQuotes();
   const entry = cardTradeChecks.get(uniqueTradeKey(leagueId(),name,base));
-  return !entry || Date.now()-entry.checkedAt >= CARD_TRADE_INTERVAL;
+  return Date.now() >= cardTradeDueAt(entry,gap);
+}
+
+function cardUnlisted(item) {
+  loadUniqueQuotes();
+  return cardTradeChecks.get(uniqueTradeKey(leagueId(),item.name,item.base))?.unlisted === true;
 }
 
 function cardTradeQuote(item) {
   if (activeGame() !== "poe2" || item.bonus) return;
   loadUniqueQuotes();
   const quote = cardTradeChecks.get(uniqueTradeKey(leagueId(),item.name,item.base));
-  if (quote?.amount && ["divine","exalted","chaos","mirror"].includes(quote.unit)) return quote;
+  if (cardQuoteUsable(quote)) return quote;
 }
 
 function uniqueTradeUrl(url, league) {
@@ -12442,8 +12610,9 @@ function loadUniqueQuotes() {
       if (!Number.isSafeInteger(checkedAt) || checkedAt <= 0 || checkedAt > now) continue;
       const key = uniqueTradeKey(league,name,base);
       if ((cardTradeChecks.get(key)?.checkedAt || 0) >= checkedAt) continue;
+      const flags = row.unlisted === true ? {unlisted:true} : row.confirmDue === true ? {confirmDue:true} : {};
       if (amount == null && at == null) {
-        if (now-checkedAt < CARD_TRADE_INTERVAL) cardTradeChecks.set(key,{checkedAt});
+        if (flags.unlisted || flags.confirmDue || now-checkedAt < CARD_GAP_INTERVAL) cardTradeChecks.set(key,{checkedAt,...flags});
         continue;
       }
       if (!Number.isSafeInteger(at) || at <= 0 || at > checkedAt ||
@@ -12452,7 +12621,7 @@ function loadUniqueQuotes() {
         amount, unit, at, listings:Number.isSafeInteger(listings) && listings > 0 ? listings : 0,
         url:uniqueTradeUrl(row.url,league)
       };
-      cardTradeChecks.set(key,{...quote,checkedAt});
+      cardTradeChecks.set(key,{...quote,checkedAt,...flags});
       // An empty search retains the card price, never a live dashboard listing.
       if (at === checkedAt && now-at < BOSS_UNID_KEEP) uniqueQuotes.set(key,quote);
     }
@@ -12464,7 +12633,7 @@ function saveUniqueQuotes() {
     const rows = [];
     for (const [key,quote] of cardTradeChecks) {
       const [league,name,base] = JSON.parse(key);
-      if (quote.amount || Date.now()-quote.checkedAt < CARD_TRADE_INTERVAL)
+      if (quote.amount || quote.unlisted || quote.confirmDue || Date.now()-quote.checkedAt < CARD_GAP_INTERVAL)
         rows.push({league,name,base,unique:knownJewel(name,base)?undefined:true,...quote});
     }
     rows.sort((a,b)=>b.checkedAt-a.checkedAt);
@@ -12477,16 +12646,27 @@ function bossUnidVisible() {
     window.chrome?.webview && window.navigator?.onLine !== false && !document.getElementById("unique-vault")?.open;
 }
 
-// Only cards seen in a reveal or in Inspect enter this queue. Reuse the
-// dashboard's timer so Reveal all and duplicate pulls cannot burst trade.
+// Pack checks and individual reveals share the same queue and throttle.
 const cardTradeQueue = new Map();
-function queueCardTrade(item, eligible) {
-  if (ui.view !== "cards" || !window.chrome?.webview || bossUnidBlocked ||
-      window.navigator?.onLine === false || !cardTradeDue(item)) return;
+function packTradeState(item) {
+  loadUniqueQuotes();
+  const key = uniqueTradeKey(leagueId(),item.name,item.base);
+  const entry = cardTradeChecks.get(key), request = uniqueQuotes.get(key);
+  const due = cardTradeDueAt(entry,true);
+  if (entry?.unlisted && due > Date.now()) return {unlisted:true};
+  if (due > Date.now() && (cardCheckPriced(entry) || cardCacheReady())) return {priced:true};
+  const status = request?.status || (entry ? (cardCheckPriced(entry) ? "Refresh due" : "No listing") : "Queued");
+  return {pending:!!request?.pending, status,
+    retryAt:Math.max(due,request?.retryAt || 0), blocked:bossUnidBlocked};
+}
+function queueCardTrade(item, eligible, gap=false) {
+  if (!cardsEnabled() || (!gap && ui.view !== "cards") || !window.chrome?.webview || bossUnidBlocked ||
+      window.navigator?.onLine === false || !cardTradeDue(item,gap)) return;
   const league = leagueId(), key = uniqueTradeKey(league,item.name,item.base);
   const previous = uniqueQuotes.get(key);
-  if (!league || cardTradeQueue.has(key) || previous?.pending || previous?.retryAt > Date.now()) return;
-  cardTradeQueue.set(key, {league,item,eligible});
+  if (!league || previous?.pending || previous?.retryAt > Date.now()) return;
+  if (cardTradeQueue.has(key) && (!gap || cardTradeQueue.get(key).gap)) return;
+  cardTradeQueue.set(key, {league,item,eligible,gap});
   scheduleBossUnids();
 }
 
@@ -12496,21 +12676,24 @@ function cardTradePending(item) {
 }
 
 function checkNextCardTrade() {
-  if (!companionVisible || document.hidden || !window.chrome?.webview || window.navigator?.onLine === false ||
-      [...uniqueQuotes.values()].some(q=>q.pending)) return;
-  for (const [key,{league,item,eligible}] of cardTradeQueue) {
-    if (league !== leagueId() || !cardTradeDue(item) || !eligible(item) || uniqueQuotes.get(key)?.retryAt > Date.now()) {
+  for (const [key,{league,item,eligible,gap}] of cardTradeQueue) {
+    if ((!gap && ui.view !== "cards") || league !== leagueId() || !cardTradeDue(item,gap) ||
+        !eligible(item) || uniqueQuotes.get(key)?.retryAt > Date.now()) {
       cardTradeQueue.delete(key);
       continue;
     }
-    const wait = Math.max(bossSearchAfter,tradeRate.readyAt || 0) - Date.now();
+    // Only the opt-in price pass continues away from the Cards tab.
+    if (!gap && (!companionVisible || document.hidden)) continue;
+    if (!window.chrome?.webview || window.navigator?.onLine === false ||
+        [...uniqueQuotes.values()].some(q=>q.pending)) return true;
+    const wait = cardTradeStart() - Date.now();
     if (wait > 0 || ui.inspect || ui.tradePreviewOpen) {
-      bossUnidTimer = setTimeout(scheduleBossUnids, Math.max(500,wait));
-      return;
+      bossUnidTimer = setTimeout(scheduleBossUnids,Math.max(1000,wait));
+      return true;
     }
     cardTradeQueue.delete(key);
-    void checkUniqueTrade(item,true,true); // Completion schedules the next distinct pull.
-    return;
+    void checkUniqueTrade(item,true,true,gap); // Completion schedules the next distinct card.
+    return true;
   }
 }
 
@@ -12519,8 +12702,8 @@ function checkNextCardTrade() {
 function scheduleBossUnids() {
   clearTimeout(bossUnidTimer);
   if (cardTradeQueue.size) {
-    if (ui.view === "cards" && activeGame() === "poe2" && !bossUnidBlocked) return checkNextCardTrade();
-    cardTradeQueue.clear();
+    if (!cardsEnabled() || bossUnidBlocked) cardTradeQueue.clear();
+    else if (checkNextCardTrade()) return;
   }
   if (!bossUnidVisible() || bossUnidBlocked) return;
   if ([...uniqueQuotes.values()].some(q=>q.pending)) return;
@@ -12592,22 +12775,24 @@ function checkBossJewel(name, automatic = false) {
   return checkUniqueTrade({name,base,type:"Jewels"},automatic,false);
 }
 
-async function checkUniqueTrade(item,automatic,card) {
+async function checkUniqueTrade(item,automatic,card,gap=false) {
   const {name,base:typeLine} = item;
   const league = leagueId();
   if (!league || activeGame() !== "poe2") return;
   if (card) {
-    if (ui.view !== "cards" || document.hidden || !window.chrome?.webview || window.navigator?.onLine === false ||
-        !cardTradeDue(item)) return;
+    if (!cardsEnabled() || (!gap && (ui.view !== "cards" || document.hidden)) ||
+        !window.chrome?.webview || window.navigator?.onLine === false || !cardTradeDue(item,gap)) return;
     if (automatic && (bossUnidBlocked || ui.inspect || ui.tradePreviewOpen)) return;
+    if ([...uniqueQuotes.values()].some(q=>q.pending)) return;
   }
   loadUniqueQuotes();
   const key = uniqueTradeKey(league,name,typeLine);
   const previous = uniqueQuotes.get(key);
   if (previous?.pending || (card && automatic && previous?.retryAt > Date.now())) return;
-  if (tradeWaiting() || (card && automatic && bossSearchAfter > Date.now())) {
+  const readyAt = card ? cardTradeStart() : tradeRate.readyAt;
+  if (tradeWaiting() || (card && readyAt > Date.now())) {
     if (automatic) return card ? undefined : scheduleBossUnids();
-    showToast("Trade is cooling down. Check again in " + Math.ceil((tradeRate.readyAt - Date.now()) / 1000) + "s.");
+    showToast("Trade is cooling down. Check again in " + Math.ceil((readyAt - Date.now()) / 1000) + "s.");
     return;
   }
   function paint(quote) {
@@ -12622,58 +12807,100 @@ async function checkUniqueTrade(item,automatic,card) {
     }
   }
   clearTimeout(bossUnidTimer);
+  if (card) recordCardTrade();
   bossSearchAfter = Date.now() + 6000;
   // Don't blank a good Unid quote while refreshing it or on a transient failure.
   const last = previous?.amount && Date.now()-previous.at < BOSS_UNID_KEEP ? previous : null;
   paint({...last, pending:true, status:"Checking…"});
   try {
-    const result = await tradeFetch(name, league, !automatic, false, {
-      game:"poe2", rarity:"Unique", typeLine, exactBase:true,
-      // Corruption-only uniques such as Palm can have no unidentified listing.
-      ...(item.type === "Jewels" ? {category:"jewel",unidentified:true} : {category:tradeCategory(item.type)}),
+    const jewel = item.type === "Jewels";
+    const category = jewel ? "jewel" : tradeCategory(item.type);
+    const saved = cardTradeChecks.get(key);
+    // A named unique can move to a new base. On a later scheduled attempt
+    // search by exact unique name and category, never by an unnamed base.
+    // Keep jewel bases strict (e.g. the three different Grand Spectrums).
+    const includeOffline = !!(gap && saved && (saved.unlisted || saved.confirmDue || saved.checkedAt !== saved.at));
+    const byName = includeOffline && !jewel && category &&
+      window.SSEUniqueCatalog.filter(row=>row.name === name).length === 1;
+    // The desktop cache also stores empty results for ten minutes, longer
+    // than the scheduled retry. Each due gap must actually check trade.
+    const result = await tradeFetch(name, league, !automatic || gap, false, {
+      game:"poe2", rarity:"Unique", typeLine, exactBase:!byName, category,
+      ...(includeOffline ? {includeOffline:true} : {}),
+      ...(jewel ? {unidentified:true} : {}),
     });
-    if (!result || (result.league && result.league !== league) || (result.name && result.name !== name))
+    const url = uniqueTradeUrl(result?.url,league);
+    // The exact query above pins the unique AND its base. Trade hides the
+    // name on unidentified listings, so the desktop can report just "Ruby".
+    const hiddenName = jewel && knownJewel(name,typeLine) && result?.name === typeLine &&
+      result.league === league && url;
+    if (!result || (result.league && result.league !== league) ||
+        (result.name && result.name !== name && !hiddenName) || (byName && result.name !== name))
       throw new Error("Unexpected trade response");
-    const amount = Number(result.amount);
-    const unit = tradeUnit(result.currency);
-    const url = uniqueTradeUrl(result.url,league);
+    let amount = Number(result.amount);
+    let unit = tradeUnit(result.currency);
+    if (card && !cardQuoteUsable({amount,unit}) && Array.isArray(result.offers)) {
+      // The cheapest offer may use a currency the price table cannot convert.
+      // Reuse the first supported offer from this same search without another request.
+      for (const offer of result.offers) {
+        const price = Number(offer?.amount), currency = tradeUnit(offer?.currency);
+        if (!Number.isFinite(price) || !cardQuoteUsable({amount:price,unit:currency})) continue;
+        amount = price;
+        unit = currency;
+        break;
+      }
+    }
     const priced = Number.isFinite(amount) && amount > 0 && unit;
-    if (card && priced && !["divine","exalted","chaos","mirror"].includes(unit))
+    if (card && priced && !cardQuoteUsable({amount,unit}))
       throw new Error("Unsupported card currency");
-    // A failed search can come back without a query ID. Don't discard a
-    // known price unless the trade site actually returned an empty search.
-    if (!priced && (result.listings > 0 || (!card && last && result.url === ""))) throw new Error("No trade response");
+    // A failed search can come back without a query ID. Don't record an
+    // empty market unless trade actually completed the search.
+    if (!priced && (result.listings > 0 || (gap && !url) || (!card && last && result.url === ""))) throw new Error("No trade response");
     bossUnidBlocked = false;
     const checkedAt = Date.now();
     if (priced) {
       const quote = {amount, unit, url, listings:Number(result.listings) || 0, at:checkedAt};
       const previousPrice = cardTradeChecks.get(key);
       cardTradeChecks.set(key,{...quote,checkedAt});
-      if (previousPrice?.amount !== amount || previousPrice?.unit !== unit) cardPriceRevision++;
+      if (previousPrice?.unlisted || previousPrice?.amount !== amount || previousPrice?.unit !== unit) cardPriceRevision++;
       paint(quote);
     } else {
-      cardTradeChecks.set(key,{...cardTradeChecks.get(key),checkedAt});
-      paint({status:"No listing", retryAt:Date.now()+BOSS_UNID_TTL});
+      // Only a validated, all-seller zero result can take the card out of
+      // draws. Keep any earlier quote for copies the player already owns.
+      const unlisted = includeOffline && result.confirmedEmpty === true && result.listings === 0 &&
+        result.name === name && result.league === league && !!url && !result.offers?.length;
+      if (includeOffline && !unlisted) throw new Error("No trade response");
+      const change = unlisted ? {unlisted:true,confirmDue:undefined} : gap ? {confirmDue:true} : {};
+      cardTradeChecks.set(key,{...cardTradeChecks.get(key),checkedAt,...change});
+      if (unlisted && !saved?.unlisted) cardPriceRevision++;
+      paint({status:"No listing", retryAt:checkedAt+(unlisted ? CARD_GAP_INTERVAL : gap ? CARD_TRADE_PAUSE : BOSS_UNID_TTL)});
     }
     saveUniqueQuotes();
   } catch (error) {
     const limited = tradeRateError(error), blocked = tradeBlockedError(error);
     const status = limited ? "Rate limited" : blocked ? "Blocked" :
-      /no listings/i.test(error?.message || "") ? "No listing" : "Retry";
-    if (limited) bossSearchAfter = Math.max(tradeRate.readyAt || 0, Date.now()+60000);
+      /no listings/i.test(error?.message || "") ? "No listing" :
+      error?.message === "Unexpected trade response" ? "Listing mismatch" :
+      error?.message === "Unsupported card currency" ? "Unsupported currency" :
+      /timed out/i.test(error?.message || "") ? "Timed out" : "Trade unavailable";
+    if (limited) {
+      bossSearchAfter = Math.max(tradeRate.readyAt || 0, Date.now()+(card ? CARD_TRADE_PAUSE : 60000));
+      if (card) setCardPace(bossSearchAfter,0);
+    }
     if (blocked) bossUnidBlocked = true; // A successful manual check re-enables automatic checks.
-    if (card && status === "No listing") {
+    if (card && (status === "No listing" || (gap && cardCacheReady() && !blocked && !limited))) {
       cardTradeChecks.set(key,{...cardTradeChecks.get(key),checkedAt:Date.now()});
       saveUniqueQuotes();
     }
-    paint({...last, status, retryAt:Date.now()+BOSS_UNID_TTL});
+    paint({...last, status, retryAt:Date.now()+(gap ? CARD_TRADE_PAUSE : BOSS_UNID_TTL)});
   } finally {
-    scheduleBossUnids();
-    if (ui.view === "cards" && leagueId() === league && activeGame() === "poe2") {
-      globalThis.SSEVault?.refresh(!automatic);
+    // Publish the price and recompute the draw table before testing the next gap.
+    if ((ui.view === "cards" || gap) && leagueId() === league && cardsEnabled()) {
+      globalThis.SSEVault?.refresh(!automatic,card && automatic);
       const status = uniqueQuotes.get(key)?.status;
       if (!automatic && card && status) showToast(status + (cardTradeChecks.get(key)?.amount ? " · Keeping the last price" : ""));
     }
+    scheduleBossUnids();
   }
 }
 
@@ -13307,6 +13534,8 @@ function applyImportedState(next) {
   const imported = {
     ...defaultState(),
     ...next,
+    // Importing a collection does not opt this device into background activity.
+    poe2CardsEnabled: state.poe2CardsEnabled === true,
     logs: next.logs || [],
     hunted: next.hunted || [],
     customBosses: next.customBosses || [],
@@ -16285,6 +16514,13 @@ function renderSettings() {
         </div>
         ${tradePreviewButtonHtml()}
       </article>
+      ${poe1 ? "" : `<article class="panel settings-cards">
+        <h3>Card collection</h3>
+        <label class="settings-check">
+          <input type="checkbox" data-cards-enabled ${cardsEnabled() ? "checked" : ""}>
+          <span>Enable Cards</span>
+        </label>
+      </article>`}
       </div>
 
     </section>
@@ -16743,8 +16979,79 @@ function wireFarmPad() {
   input.addEventListener("blur", () => setTimeout(hide, 120));
 }
 
+let betaPriceTimer;
+function manageBetaPrices() {
+  if (!cardsEnabled()) {
+    clearInterval(betaPriceTimer);
+    betaPriceTimer = undefined;
+    return;
+  }
+  if (betaPriceTimer !== undefined) return;
+  // The standalone client only needs currency and unique item tables. Never
+  // persist this partial snapshot over the normal economy's complete cache.
+  const update = async () => {
+    if (!cardsEnabled() || prices.status === "loading" || prices.retryAt > Date.now()) return;
+    if (ninjaPricesDue()) await refreshPrices(false, true);
+  };
+  const timer = betaPriceTimer = setInterval(update, 60000);
+  ninjaFetch("/poe2/api/economy/leagues").then(rows => {
+    if (timer !== betaPriceTimer || !Array.isArray(rows)) return;
+    const ids = rows.map(row => row?.id?.trim()).filter(Boolean);
+    if (ids.length && !ids.includes(leagueId())) state.league = ids[0];
+  }).catch(() => {}).finally(() => {
+    if (timer !== betaPriceTimer || !cardsEnabled()) return;
+    if (!prices.byName.size) hydratePriceCache();
+    window.SSEVault?.refresh();
+    update();
+  });
+}
+
+function renderBeta() {
+  const cards = cardsEnabled() && ui.view === "cards";
+  ui.view = cards ? "cards" : "settings";
+  document.body.classList.toggle("view-cards", cards);
+  manageCardClock();
+  manageBetaPrices();
+  syncCardTab();
+  document.querySelectorAll(".menu-nav [data-view]").forEach(tab => {
+    const current = tab.dataset.view === ui.view;
+    tab.classList.toggle("is-active", current);
+    if (current) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
+  });
+  const main = document.getElementById("main");
+  // Let the vault release its animation loop, graphics context and decoded
+  // artwork while its host is still connected, just like normal navigation.
+  window.SSEVault?.refresh();
+  if (cards) {
+    openUniqueVault(main);
+  } else if (!main.querySelector("[data-beta-return]")) {
+    main.innerHTML = `<section class="cards-only-settings">
+      <small>Beta tester</small><h2>Cards only</h2>
+      <label><input type="checkbox" data-cards-enabled ${cardsEnabled() ? "checked" : ""}> Card collection</label>
+      <p>Game shortcuts, overlays and tracking are off. Your collection stays saved when you switch back.</p>
+      <button type="button" data-beta-return class="btn ghost">Return to normal use</button>
+    </section>`;
+  }
+}
+
+function onBetaClick(event) {
+  const button = event.target.closest("button");
+  if (!button) return;
+  if (button.matches("[data-beta-return],[data-title-quit]")) {
+    if (cardsEnabled()) syncCardClock(true);
+    window.chrome?.webview?.postMessage({type:button.matches("[data-beta-return]") ? "beta-return" : "window-hide"});
+  } else if (button.dataset.view === "settings" || (button.dataset.view === "cards" && cardsEnabled())) {
+    ui.view = button.dataset.view;
+    renderBeta();
+  }
+}
+
 function render() {
+  if (standaloneBeta) return renderBeta();
   ensurePoe2Items();
+  if (ui.view === "cards" && !cardsEnabled()) ui.view = activeGame()==="poe1" ? "econ" : "dash";
+  manageCardClock();
   globalThis.SSEVault?.refresh();
   if (ui.view !== "settings" && ui.hotkeyCapture) {
     ui.hotkeyCapture = "";
@@ -16752,10 +17059,9 @@ function render() {
   }
   const shown = document.getElementById("item-tip")?.dataset.for || "";
   if (ui.view === "hunt" || ui.view === "bosses" || ui.view === "title" || ui.view === "decks" || ui.view === "guides") ui.view = "dash";
-  if (activeGame() === "poe1" && (ui.view === "dash" || ui.view === "cards")) ui.view = "econ";
-  document.querySelector('[data-view="cards"]')?.toggleAttribute("hidden", activeGame() !== "poe2");
+  if (activeGame() === "poe1" && ui.view === "dash") ui.view = "econ";
+  syncCardTab();
   document.body.classList.toggle("view-cards", ui.view === "cards");
-  paintPackCount();
   rememberCompanionView();
   document.querySelector('[data-view="dash"]')?.toggleAttribute("hidden", activeGame() === "poe1");
   document.body.classList.toggle("view-bosses", ui.view === "bosses");
@@ -16826,6 +17132,7 @@ function render() {
 }
 
 function onClick(event) {
+  if (standaloneBeta) return onBetaClick(event);
   const replay = event.target.closest("[data-wealth-replay]");
   if (replay) {
     toggleWealthReplay(replay);
@@ -17474,6 +17781,12 @@ function onChange(event) {
     if (ui.tradePreviewOpen) syncTradePreview();
     return;
   }
+  if (target.matches?.("[data-cards-enabled]")) {
+    if (target.checked) confirmEnableCards();
+    else setCardsEnabled(false);
+    target.checked = cardsEnabled();
+    return;
+  }
   if (target.matches?.("[data-close-with-game]")) {
     closeWithGame = target.checked;
     window.chrome?.webview?.postMessage({ type: "close-with-game", enabled: closeWithGame });
@@ -17810,6 +18123,7 @@ document.getElementById("wealth-card-import-file").addEventListener("change", ev
 });
 
 document.addEventListener("keydown", (event) => {
+  if (standaloneBeta) return;
   if (ui.hotkeyCapture) {
     event.preventDefault();
     if (event.key === "Escape") {
@@ -18177,52 +18491,58 @@ function seedReliquaryLore() {
   }
 }
 
-seedReliquaryLore();
-try {
-  document.body.classList.add("fx-quality-" + fxQuality());
-} catch (_) {}
-restoreEconPlace();
-ui.view = lastCompanionView();
-syncCardClock();
-setInterval(() => syncCardClock(), 1000);
-window.addEventListener("pagehide", () => syncCardClock(true));
-document.addEventListener("visibilitychange", () => syncCardClock(document.hidden));
-render();
-syncHotkeys();
-syncAppScale();
-syncWealthAuto();
-publishWealthLive();
-signalUiPainted();
-requestAnimationFrame(() => {
-  startPriceClock();
-});
-const afterPaint = typeof requestIdleCallback === "function"
-  ? (fn) => requestIdleCallback(fn, { timeout: 1800 })
-  : (fn) => setTimeout(fn, 50);
-afterPaint(() => {
-  startRateBar();
-  hydratePriceCache();
-  const diskPrices = hydratePriceDisk();
-  loadPoe1Leagues();
-  loadLeagues().then(() => diskPrices).then(() => {
-    if (!prices.byName.size) hydratePriceCache();
-    linkCatalogPrices();
-    paintPriceClock();
-    paintLivePrices();
-    render();
-    if (prices.byName.size) persistCatalogCache();
+window.addEventListener("pagehide", () => { if (cardsEnabled()) syncCardClock(true); });
+document.addEventListener("visibilitychange", () => { if (cardsEnabled()) syncCardClock(document.hidden); });
+if (standaloneBeta) {
+  document.body.classList.add("cards-only", "fx-quality-" + fxQuality());
+  document.querySelectorAll('.menu-nav [data-view]:not([data-view="settings"],[data-view="cards"])').forEach(tab => tab.remove());
+  ui.view = cardsEnabled() ? "cards" : "settings";
+  renderBeta();
+  signalUiPainted();
+} else {
+  seedReliquaryLore();
+  try {
+    document.body.classList.add("fx-quality-" + fxQuality());
+  } catch (_) {}
+  restoreEconPlace();
+  ui.view = lastCompanionView();
+  render();
+  syncHotkeys();
+  syncAppScale();
+  syncWealthAuto();
+  publishWealthLive();
+  signalUiPainted();
+  requestAnimationFrame(() => {
+    startPriceClock();
   });
-});
-setTimeout(() => kickFirstPriceCheck(), 2500);
-setTimeout(() => {
-  if (activeGame() === "poe1") {
-    wealthDraft();
-    askPoe1Session();
-  }
-  else readWealthTab({ auto: true });
-}, 5000);
-setTimeout(() => ensureIcons(), 1600);
-setTimeout(() => checkAppUpdate(), 2800);
+  const afterPaint = typeof requestIdleCallback === "function"
+    ? (fn) => requestIdleCallback(fn, { timeout: 1800 })
+    : (fn) => setTimeout(fn, 50);
+  afterPaint(() => {
+    startRateBar();
+    hydratePriceCache();
+    const diskPrices = hydratePriceDisk();
+    loadPoe1Leagues();
+    loadLeagues().then(() => diskPrices).then(() => {
+      if (!prices.byName.size) hydratePriceCache();
+      linkCatalogPrices();
+      paintPriceClock();
+      paintLivePrices();
+      render();
+      if (prices.byName.size) persistCatalogCache();
+    });
+  });
+  setTimeout(() => kickFirstPriceCheck(), 2500);
+  setTimeout(() => {
+    if (activeGame() === "poe1") {
+      wealthDraft();
+      askPoe1Session();
+    }
+    else readWealthTab({ auto: true });
+  }, 5000);
+  setTimeout(() => ensureIcons(), 1600);
+  setTimeout(() => checkAppUpdate(), 2800);
+}
 
 function ninjaCurrencyPrice(name) {
   if (activeGame() === "poe1") {

@@ -9,7 +9,7 @@ static class FoundingTesterDialog
     {
         using var dialog = new Form
         {
-            Text = "Redeem tester code",
+            Text = "Redeem code",
             Font = SystemFonts.MessageBoxFont,
             ClientSize = new Size(475, 122),
             AutoScaleMode = AutoScaleMode.Dpi,
@@ -31,7 +31,7 @@ static class FoundingTesterDialog
         var id = new TextBox { Text = access.GetInstallationId(), ReadOnly = true, Dock = DockStyle.Fill, TabStop = false };
         var code = new TextBox { Dock = DockStyle.Fill, MaxLength = 100, AccessibleName = "Tester code" };
         var copy = new Button { Text = "Copy ID", AutoSize = true };
-        var redeem = new Button { Text = "Unlock", AutoSize = true };
+        var redeem = new Button { Text = "Redeem", AutoSize = true };
         var status = new Label { AutoSize = true, Dock = DockStyle.Fill, ForeColor = Color.FromArgb(255, 190, 137) };
         layout.Controls.Add(new Label { Text = "Installation ID", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
         layout.Controls.Add(id, 1, 0);

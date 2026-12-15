@@ -13,7 +13,7 @@ vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),ctx);
 vm.runInContext(app.slice(app.indexOf("function ninjaUniqueType("),app.indexOf("function poe1UniqueTablesFor(")),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
   "loadCatalog(); dialog = {isConnected:true}; "+
-  "window.test = { inventory, reward, pool, finishes, tradeCopies, priceTable, card, holoPalette, artFor, artCentre, packCards, collectPack };"), ctx);
+  "window.test = { inventory, reward, pool, finishes, tradeCopies, priceTable, card, holoPalette, lootColour, artFor, artCentre, packCards, collectPack };"), ctx);
 const { inventory, reward, pool, packCards, collectPack, artFor } = ctx.window.test;
 // Transparent margins and faint shadows should not pull the print off centre.
 {
@@ -67,9 +67,8 @@ assert.equal([...pool.values()].filter(x=>x.name==="Voices").length,1);
 assert.equal([...pool.values()].filter(x=>x.name==="Grand Spectrum").length,3);
 assert.ok(pool.get("Apron_of_Emiran").mods.includes("Bleeding you inflict is Aggravated"));
 
-// Finishes subdivide the same 10% seeded range. Opening old saves can't
-// retroactively promote their foils or turn ordinary cards into rare copies.
-const bins = [["holo",990],["gold",10],["standard",9000]];
+// Only reserved tickets in the original Special interval can award gold.
+const bins = [["holo",990],["holo",10],["standard",9000]];
 let bucket = 0;
 for (const [name,weight] of bins) {
   const firstSeed = Math.ceil(bucket*2**32/10000);
@@ -164,8 +163,55 @@ for(const renderer of [ordinarySource,pressSource])assert.match(renderer,/\bproj
 assert.match(pressSource,/itemScale\(row\.bitmap,slot\.clientWidth,slot\.clientHeight,density\)/);
 assert.match(css,/\.uv-card\.uv-printed \.uv-subject\s*\{[^}]*visibility:hidden/);
 assert.doesNotMatch(css,/\.uv-film\s*\{[^}]*transform:/);
+// The tilting rule replaces the resting shadow. Preserve the loot rim on
+// the front while the reverse and ordinary cards use the dark fallback.
+assert.match(css,/\[data-valuable\]\s+\.uv-turn\s*>\s*\.uv-card\s*\{[^}]*--uv-loot-rim:[^}]*box-shadow:\s*var\(--uv-loot-rim\)/);
+assert.match(css,/\.uv-holder\[data-tilting\]\s+\.uv-turn\s*>\s*span\s*\{[^}]*box-shadow:\s*var\(--uv-loot-rim,[^)]+\)[^}]*var\(--sx\)\s+var\(--sy\)/);
+// A short drag used to tear down the raised art. Exercise the same grip
+// across an aborted drag, the back face, and a turn back to the front.
+{
+  const handlers={},attrs=new Set();
+  let nextFrame,back=false,lean,foil;
+  const host={
+    isConnected:true,style:{setProperty(){},removeProperty(){}},
+    setAttribute:k=>attrs.add(k),hasAttribute:k=>attrs.has(k),removeAttribute:k=>attrs.delete(k),
+    addEventListener:(kind,fn)=>handlers[kind]=fn,
+    setPointerCapture(){},hasPointerCapture:()=>false,closest:()=>null,querySelector:()=>null,
+    getBoundingClientRect:()=>({width:300}),getClientRects:()=>[{}]
+  };
+  const controls={
+    host,back:()=>back,flip:()=>{back=!back;},window:{addEventListener(){},removeEventListener(){}},
+    reduced:()=>false,clamp01:x=>Math.min(1,Math.max(0,x)),hideHint(){},dimSleeve(){},
+    performance:{now:()=>0},requestAnimationFrame:fn=>{nextFrame=fn;},cancelAnimationFrame(){},
+    surface:{turn(button,x){assert.equal(button,host);lean=x;},clear(){assert.fail("Lost the live item during a turn");}},
+    press:{release(){},turn(panel,pose){assert.equal(panel,host);foil=pose;}}
+  };
+  vm.runInNewContext(vault.slice(vault.indexOf("  function bindTurn("),vault.indexOf("  function endPack("))+
+    vault.slice(vault.indexOf("  function turnCard("),vault.indexOf("  function filmLight("))+
+    "bindTurn(host,{back,flip,rotate:angle=>turnCard(host,angle)});",controls);
+  const send=(type,x=0)=>handlers[type]({target:host,type,isPrimary:true,pointerId:1,button:0,clientX:x,stopImmediatePropagation(){}});
+  send("pointerdown");send("pointermove",42);
+  assert(lean>.69 && lean<.72 && !foil.rear);
+  send("pointerup",42);nextFrame(250);
+  assert(!back && !attrs.has("data-turning") && lean===0 && foil===null);
+  send("pointerdown");send("pointermove",126);
+  assert(foil.rear && !back);
+  send("pointerup",126);nextFrame(250);
+  assert(back);
+  send("pointerdown");send("pointermove",-126);
+  assert(!foil.rear && lean>.69 && back);
+  send("pointerup",-126);nextFrame(250);
+  assert(!back && foil===null);
+}
 // Card data retains the item palette, including on older saves.
-const {card,holoPalette} = ctx.window.test;
+const {card,holoPalette,lootColour} = ctx.window.test;
+assert.equal(lootColour({bonus:true,art:"divine"},0),"#ffffff");
+for(const art of ["mirror","hinekoras-lock"]){
+  const currency={bonus:true,art};
+  // Stored as ordinary currency, rendered using the Mirror finish.
+  assert.equal(lootColour(currency,0),lootColour(currency,2));
+  assert.notEqual(lootColour(currency,0),"#ffffff");
+}
 ctx.esc=String;
 ctx.document={createElement:()=>({getContext:()=>({measureText:text=>({width:text.length*63})})})};
 assert.match(ctx.window.test.finishes[1].note,/Cosmos/);
@@ -179,6 +225,8 @@ for(const [name,id,base] of [
   const ink=holoPalette(item);
   assert.equal(ink.id,id);assert.equal(ink.base,base);
   assert.equal(ink.dyes.length,3);
+  assert.equal(lootColour(item,1),id==="neutral"?ink.low:ink.base);
+  assert.notEqual(lootColour(item,2),lootColour(item,1));
   for(const [rank,finish] of ctx.window.test.finishes.entries()){
     const face=card(item,rank);
     assert.ok(face.includes('data-print="'+finish.id+'"'));
@@ -190,7 +238,7 @@ for(const [name,id,base] of [
   }
 }
 for(const item of pool.values()) {
-  const face=card(item,2);
+  const face=card(item,0);
   assert.ok(face.includes('data-collector="'+prints[item.id].mark+'"'),item.id);
   assert.ok(!face.includes("NaNcqw") && !face.includes("undefined"),item.id);
 }
@@ -240,7 +288,8 @@ for(let n=0;n<10000;n++){
   assert.equal(last.finish,reward(seed).finish);
   packRolls[last.finish]=(packRolls[last.finish]||0)+1;
 }
-assert.deepEqual(packRolls,{standard:9000,holo:990,gold:10});
+// The evenly spaced sample hits a single reserved ticket (not a rate estimate).
+assert.deepEqual(packRolls,{standard:9000,holo:999,gold:1});
 assert.equal(JSON.stringify(logs),before);
 assert.equal(inventory(logs).next,first.uniqueBox);
 assert.equal(inventory([{uniqueBox:{seed:-1}}, {uniqueBox:{seed:2**32}}, {}, {uniqueBox:{}}]).sealed,0);
@@ -259,7 +308,16 @@ const batch=collectPack(originalPack);
 assert.equal(batch.length,11);
 assert.equal(batch[0],first.uniqueBox.bonus);
 assert.match(batch[0].item,/^currency-/);
-assert.deepEqual(batch.slice(1),packCards(originalPack.seed));
+assert.equal(batch.at(-1),first.uniqueBox);
+{
+  const expected=packCards(originalPack.seed);
+  assert.deepEqual(batch.slice(1,-1),expected.slice(0,-1));
+  const {openedAt,extraCards,bonus,...finalCard}=batch.at(-1);
+  assert.equal(openedAt>0,true);
+  assert.equal(bonus,batch[0]);
+  assert.deepEqual(extraCards,expected.slice(0,-1));
+  assert.deepEqual(finalCard,{...expected.at(-1)});
+}
 assert.equal(first.uniqueBox.extraCards.length,9);
 assert.equal(collectPack(originalPack),undefined);
 assert.equal(collectPack(first.uniqueBox),undefined);
@@ -289,23 +347,28 @@ assert.equal(pool.get("Abyssus").tier,null);
 assert.ok([...pool.values()].every(x=>x.tier===null || Number.isInteger(x.tier) && x.tier>=0 && x.tier<=5));
 const allWeights=[1,3,7,14,24,40];
 const mass=[0,0,0,0,0,0,0], draws=mass.slice();
-for(const x of pool.values())if(x.name!=="Voices")mass[x.tier??6]+=allWeights[x.tier]??12;
+const exclusive=[
+    "Voices","Headhunter","Mageblood","Temporalis","The_Last_Flame",
+    "Kalandras_Touch","Runeseekers_Call","Rite_of_Passage",
+    "Grand_Spectrum_Emerald","Grand_Spectrum_Ruby","Grand_Spectrum_Sapphire","The_Adorned"
+  ];
+for(const x of pool.values())if(!exclusive.includes(x.id))mass[x.tier??6]+=allWeights[x.tier]??12;
 const total=mass.reduce((a,b)=>a+b);
 const seen=new Set();
-let voicesDraws=0;
+let exclusiveDraws=0;
 let repeated=false;
 for(let i=0;i<50000;i++){
   const {item}=reward((i*2654435761)>>>0);
   assert.ok(pool.has(item));
-  if(item==="Voices"){assert.equal(reward((i*2654435761)>>>0).finish,"gold");voicesDraws++;continue;}
+  if(exclusive.includes(item)){assert.equal(reward((i*2654435761)>>>0).finish,"gold");exclusiveDraws++;continue;}
   if(seen.size<pool.size && seen.has(item))repeated=true;
   seen.add(item);
   draws[pool.get(item).tier??6]++;
 }
 assert.ok(repeated);
-assert.equal(seen.size,pool.size-1);
-assert(voicesDraws<2);
-mass.forEach((m,i)=>assert.ok(Math.abs(draws[i]-(50000-voicesDraws)*m/total)<6*Math.sqrt(50000*m/total)+1));
+assert.equal(seen.size,pool.size-exclusive.length);
+assert(exclusiveDraws<2);
+mass.forEach((m,i)=>assert.ok(Math.abs(draws[i]-(50000-exclusiveDraws)*m/total)<6*Math.sqrt(50000*m/total)+1));
 // A guaranteed Voices ticket only wins within a Special finish range,
 // including a duplicate trade. No socket-specific text or ordinary draws.
 for(const [seed,chance] of [[425205000,.1],[212605000,.05]]){
@@ -313,7 +376,7 @@ for(const [seed,chance] of [[425205000,.1],[212605000,.05]]){
   assert.equal(pull.item,"Voices");
   assert.equal(pull.finish,"gold");
   assert.equal(pull.foil,true);
-  assert.equal(pull.draw.weight/pull.draw.total,1/5000);
+  assert.equal(pull.draw.weight/pull.draw.total,1/exclusive.length);
   assert.notEqual(reward(seed,0).item,"Voices");
   assert.notEqual(reward(seed+1,chance).item,"Voices");
   assert.notEqual(reward(seed,chance===.1?.05:.1).item,"Voices");
@@ -335,7 +398,8 @@ for(let i=0;i<20000;i++){
   const f=reward(Math.floor((i+.5)*2**32/20000),.05).finish;
   tradeRuns[f]=(tradeRuns[f]||0)+1;
 }
-assert.deepEqual(tradeRuns,{standard:19000,holo:990,gold:10});
+assert.deepEqual(tradeRuns,{standard:19000,holo:1000});
+assert.equal(reward(212605012,.05).finish,"holo");
 
 // Exact market thresholds, base/variant mismatches, weak data, expiry and
 // league isolation. A seeded draw captures the price at the time of opening.
@@ -345,7 +409,21 @@ const feed=(...rows)=>({league,fetchedAt:Date.now(),tables:{UniqueArmours:rows}}
 const apron=pool.get(id), row=(...rows)=>priceTable(feed(...rows)).items.get(id);
 const voicePrice=pool.get("Voices");
 const voiceTable=priceTable(feed(listed(voicePrice,1),listed(voicePrice,200,{variant:"4 sockets"}),listed(apron,500)));
-assert(!voiceTable.items.has("Voices"));
+for(const id of exclusive){
+  const sticker="S"+String(exclusive.indexOf(id)+1).padStart(2,"0");
+  assert(card(pool.get(id),2).includes("<b>"+sticker+"</b><i>/</i>12</span>"),id);
+  assert(!voiceTable.items.has(id));
+  assert(voiceTable.specials.has(id));
+  for(const [base,chance] of [[425205000,.1],[212605000,.05]]){
+    const ticket=base+exclusive.indexOf(id);
+    const rare=reward(ticket,chance);
+    assert.equal(rare.item,id);
+    assert.equal(rare.finish,"gold");
+    assert(!exclusive.includes(reward(ticket,0).item));
+    assert(!exclusive.includes(reward(ticket,chance===.1?.05:.1).item));
+    assert.equal(rare.draw.weight/rare.draw.total,1/exclusive.length);
+  }
+}
 assert.equal([...voiceTable.items.values()].reduce((a,x)=>a+x.weight,0),voiceTable.total);
 for(const [price,tier] of [[40,0],[20,0],[19.99,1],[5,1],[4.99,2],[1,2],[.999,3],[.1,3],[.099,4],[.03,4],[.029,5]]) {
   assert.equal(row(listed(apron,price)).tier,tier);
@@ -359,23 +437,30 @@ const lookup=priceTable(feed(listed(ruby,.01),listed(emerald,30)));
 const fresh=listed(emerald,40,{marketAt:Date.now()});
 for(const mixed of [listed(ruby,40),listed(ruby,40,{marketAt:Date.now()-7200001})]){
   const merged=priceTable(feed(fresh,mixed));
-  assert.equal(merged.items.get(ruby.id).divine,undefined);
-  assert.equal(merged.items.get(emerald.id).divine,40);
+  assert.equal(merged.specials.get(ruby.id).divine,undefined);
+  assert.equal(merged.specials.get(emerald.id).divine,40);
 }
-assert.equal(lookup.items.get(ruby.id).tier,5);
-assert.equal(lookup.items.get(emerald.id).tier,0);
+assert.equal(lookup.specials.get(ruby.id).tier,5);
+assert.equal(lookup.specials.get(emerald.id).tier,0);
 // Prefer an exact jewel quote whether it raises or lowers the price tier.
 // A sibling base and non-jewel items must keep their normal valuations.
 ctx.cardTradeQuote=item=>item===ruby?{amount:23,unit:"divine",at:Date.now()}:undefined;
 const jewelFeed=feed(listed(ruby,.01),listed(emerald,30),listed(apron,70));
 const cached=priceTable(jewelFeed);
-assert.equal(cached.items.get(ruby.id).tier,0);
-assert.equal(cached.items.get(ruby.id).divine,23);
-assert.equal(cached.items.get(emerald.id).divine,30);
+assert.equal(cached.specials.get(ruby.id).tier,0);
+assert.equal(cached.specials.get(ruby.id).divine,23);
+assert.equal(cached.specials.get(emerald.id).divine,30);
 assert.equal(cached.items.get(apron.id).divine,70);
-assert.equal(cached.traded,1);
+// Only regular cards contribute to the market weight and bracket counts.
+assert.equal(cached.traded,0);
+const regularJewel=[...pool.values()].find(c=>c.type==="Jewels" && !exclusive.includes(c.id));
+ctx.cardTradeQuote=item=>item===regularJewel?{amount:27,unit:"divine",at:Date.now()}:undefined;
+const corrected=priceTable(jewelFeed);
+assert.equal(corrected.traded,1);
+assert.equal(corrected.items.get(regularJewel.id).divine,27);
+assert.equal(corrected.items.get(regularJewel.id).weight,14);
 ctx.cardTradeQuote=item=>item===emerald?{amount:.01,unit:"divine",at:Date.now()}:undefined;
-assert.equal(priceTable(jewelFeed).items.get(emerald.id).tier,5);
+assert.equal(priceTable(jewelFeed).specials.get(emerald.id).tier,5);
 delete ctx.cardTradeQuote;
 const sample=pool.get(reward(0).item);
 ctx.leagueId=()=>league;

@@ -4,12 +4,12 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const app = fs.readFileSync("app.js","utf8");
 const start=app.indexOf("const bossJewelBases =");
-const code=app.slice(start,app.indexOf("function renderDash()",start));
+const code=app.slice(app.indexOf("function cardsEnabled("),app.indexOf("function cardRuntime("))+app.slice(start,app.indexOf("function renderDash()",start));
 const calls=[];
 let game="poe2", league="Conquerors of Wraeclast", paused=false;
 let reply, release;
 const ctx=vm.createContext({
-  companionVisible:false, clearTimeout:()=>{},
+  state:{poe2CardsEnabled:true},companionVisible:false, clearTimeout:()=>{},
   itemHoverAttr:()=>"",itemIconHtml:()=>"",tradeCurrency:()=>({name:"Exalted Orb"}),
   ui:{view:"dash"}, activeGame:()=>game, leagueId:()=>league, farmBossId:()=>"arbiter-of-ash",
   document:{querySelectorAll:()=>[]}, esc:s=>s, tradeUnit:u=>u,
@@ -77,10 +77,10 @@ async function autoChecks() {
   function launch(){
     let timer=null;
     const view=vm.createContext({
-      game:"poe2", selectedBoss:"arbiter-of-ash", league, companionVisible:true, ui:{view:"dash"},
+      state:{poe2CardsEnabled:true},game:"poe2", selectedBoss:"arbiter-of-ash", league, companionVisible:true, ui:{view:"dash"},
       window:{chrome:{webview:{}},navigator:{onLine:true}},
       document:{hidden:false,querySelectorAll:()=>[],getElementById:()=>null},
-      localStorage:{getItem:k=>store.get(k),setItem:(k,v)=>{assert.equal(k,cacheKey);store.set(k,v)}},
+      localStorage:{getItem:k=>store.get(k),setItem:(k,v)=>{assert([cacheKey,"sse-poe2-card-trade-pace-v1","sse-poe2-card-prices-ready-v1:"+league].includes(k));store.set(k,v)}},
       Date:class extends Date {static now(){return now}},
       setTimeout:(fn,ms)=>{assert.ok(!timer);timer={fn,at:now+ms};return timer},
       clearTimeout:id=>{if(timer===id)timer=null},
@@ -177,6 +177,8 @@ async function autoChecks() {
   v.league="Standard";
   assert.equal(v.cardTradeQuote(voice),undefined);
   reply=good(311,"Standard");await v.checkUniqueTrade(voice,false,true);
+  assert.equal(v.cardTradeQuote(voice),undefined,"Switching leagues or restarting must not bypass pacing");
+  await v.tick(10000);await v.checkUniqueTrade(voice,false,true);
   assert.equal(v.cardTradeQuote(voice).amount,311);
   v.league=league;
   await v.tick(3600000);reply=good(57);await v.checkUniqueTrade(voice,false,true);
@@ -193,8 +195,8 @@ async function autoChecks() {
   reply=good(2);await v.checkBossJewel(prism);assert.match(v.row(),/2 divine/);
   console.log("Unid scheduling, restart cache, expiry, rate limits, hidden views, two-jewel pacing and manual refresh passed.");
 
-  // No background sweeps. Price one viewed jewel at a time, even after
-  // hours have passed. A valid empty search is cached for the same hour.
+  // Outside the pack gate, viewed jewels still check on demand only.
+  // A valid empty search is cached for the same hour.
   const data={window:{}};
   vm.runInNewContext(fs.readFileSync("unique-vault-data.js","utf8"),data);
   const jewels=Array.from(data.window.SSEUniqueCatalog).filter(item=>item.type==="Jewels");
@@ -215,7 +217,7 @@ async function autoChecks() {
   for(const item of jewels){
     await inspect(item);
     assert.equal(v.cardTradeDue(item),false);
-    await inspect(item);await v.tick(8000);
+    await inspect(item);await v.tick(calls.length%3?10000:300000);
   }
   assert.deepEqual(calls.map(key).sort(),expected);
   assert(calls.every(c=>c.unidentified && c.exactBase && !c.bust && c.category==="jewel"));
@@ -223,7 +225,7 @@ async function autoChecks() {
   assert.equal(new Set(spectrum.map(item=>v.cardTradeQuote(item).amount)).size,3);
   const old=v.cardTradeQuote(voice).amount;
   v=launch();v.ui.view="cards";
-  await v.tick(hour-8001);
+  await v.tick(hour-(now-calls.at(-1).at)-1);
   await inspect(voice);
   assert.equal(calls.length,jewels.length);
   await v.tick(1);
@@ -265,7 +267,7 @@ async function autoChecks() {
   reply=good(7);
   pull(palm);pull(palm);pull(sash);
   await new Promise(resolve=>setImmediate(resolve));
-  await v.tick(5999);
+  await v.tick(9999);
   assert.equal(calls.length,1);
   assert.equal(calls[0].category,"weapon.sceptre");
   assert.equal(calls[0].unidentified,undefined);
@@ -290,6 +292,195 @@ async function autoChecks() {
   v.league="Standard";
   assert.equal(v.cardTradeQuote(palm),undefined);
   console.log("Revealed card queue, trade categories, throttling, cache isolation and last price passed.");
+  // Use the real Cards gate against a synthetic full catalogue, with six
+  // omitted prices, one empty response and a later poe.ninja recovery.
+  store.clear();calls.length=0;
+  const missing=["Belmunds_Bane",palm.id,"Split_Personality",sash.id,"Thunderstep","Voices"];
+  const packView=()=>{
+    const tab=setupCards();
+    tab.window.SSECardEdition=data.window.SSECardEdition;
+    vm.runInContext(app.slice(app.indexOf("function ninjaUniqueType("),app.indexOf("function poe1UniqueTablesFor(")),tab);
+    const tables={};
+    for(const item of catalog){
+      if(missing.includes(item.id))continue;
+      const category=tab.ninjaUniqueType(item.type)||"UniqueWeapons";
+      (tables[category]??=[]).push({name:item.name,baseType:item.base,divine:1,listings:15});
+    }
+    tab.prices={tables,league,fetchedAt:now,exaltedPerDivine:150};
+    vm.runInContext(fs.readFileSync("unique-vault.js","utf8").replace("window.SSEVault = { open, refresh, updateTime };",
+      'const nodes={};dialog={isConnected:true,querySelector:key=>nodes[key]??={removeAttribute(){}}};snapshot={sealed:2,queue:new Map([["standard",{}]]),next:{seed:1}};'+
+      'loadCatalog();packRun={phase:"sealed"};window.gate={ready:updatePackLock,find,view:checkCardPrice,background(){dialog=null;refresh()},get market(){return market}};'),tab);
+    return tab;
+  };
+  v=packView();
+  const complete=v.prices.tables;
+  v.prices.tables={UniqueWeapons:complete.UniqueWeapons};
+  assert.equal(v.window.gate.ready(),false);
+  assert.equal(calls.length,0,"A partial feed must not trigger a catalogue sweep");
+  v.prices.tables=complete;
+  const begin=now;
+  const flush=()=>new Promise(resolve=>setImmediate(resolve));
+  const ready=()=>v.window.gate.ready();
+  reply=()=>calls.at(-1).name==="Voices"?{league,listings:0,url:good(1).url}:good(70);
+  assert(!ready());assert(!ready());await flush();
+  assert.equal(v.window.gate.market.gaps.size,6);
+  assert.equal(v.window.gate.find("tear").disabled,true);
+  assert.equal(v.window.gate.find("open").textContent,"View pack");
+  assert.equal(calls[0].name,"Belmund's Bane");
+  await v.tick(9999);assert.equal(calls.length,1);
+  await v.tick(10001);assert.equal(calls.length,3);
+  v=packView();assert(!ready()); // Persist prices AND the pause on restart.
+  await v.tick(299999);
+  assert.equal(calls.length,3);
+  await v.tick(20001);
+  assert.deepEqual(calls.map(c=>c.at-begin),[0,10000,20000,320000,330000,340000]);
+  assert.equal(new Set(calls.map(key)).size,6);
+  assert(!ready());
+  assert.match(v.window.gate.find("packprices").title,/Voices · No listing/);
+  assert.doesNotMatch(v.window.gate.find("packprices").title,/\d+:\d+|Next check|Retry in/);
+  assert.match(fs.readFileSync("unique-vault.js","utf8"),/role="status">Loading pack drop rates<\/div>/);
+  assert.equal(v.window.gate.find("packpricesbar").value,5);
+  assert.equal(v.window.gate.find("packpricesbar").max,6);
+  assert.equal(v.window.gate.market.items.get("Belmunds_Bane").weight,7);
+  await v.tick(299999);assert(!ready());assert.equal(calls.length,6);
+  reply=good(12);await v.tick(1);assert(!ready());await flush();
+  assert(ready());assert(ready());assert.equal(calls.length,7);
+  assert.equal(v.window.gate.find("tear").disabled,false);
+  assert.equal(v.window.gate.find("open").textContent,"Open pack");
+  assert.equal(calls.at(-1).name,"Voices");assert(calls.at(-1).unidentified);
+  v=packView();assert(ready());assert.equal(calls.length,7);
+  await v.tick(begin+hour-now);
+  assert(ready());assert.equal(calls.length,7);
+  const dagger=catalog.find(item=>item.id==="Belmunds_Bane");
+  v.window.gate.view(dagger);v.window.gate.view(palm);
+  assert.equal(calls.length,7,"Pulling a gap never schedules an early refresh");
+  await v.tick(3*hour-1);
+  v.prices.fetchedAt=now;
+  assert(ready());assert.equal(calls.length,7);
+  await v.tick(1);v.tradeRate.readyAt=now+85000;
+  assert(ready(),"Only initial prices may block packs");
+  v.prices.tables={...v.prices.tables,UniqueWeapons:[...v.prices.tables.UniqueWeapons,
+    {name:dagger.name,baseType:dagger.base,listings:12,divine:4}]};
+  assert(ready());assert.equal(v.window.gate.market.items.get(dagger.id).divine,4);
+  await v.tick(85000);
+  assert.equal(calls.length,7,"A restored listing cancels the scheduled check");
+  v.ui.view="settings";v.companionVisible=false;v.document.hidden=true;
+  reply=good(9);v.window.gate.background();await flush();
+  assert.equal(calls.length,8);assert.equal(calls.at(-1).name,palm.name);
+  assert(calls.at(-1).at-begin>=4*hour);
+  assert.equal(v.cardTradeQuote(palm).amount,9);
+  v.state.poe2CardsEnabled=false;v.scheduleBossUnids();await v.tick(400000);
+  assert.equal(calls.length,8,"Opt-out cancels the remaining automatic prices");
+  v=packView();v.prices.tables={};
+  assert(ready(),"The completed pass survives a restart with the feed down");
+  v.league="Standard";
+  assert(!ready(),"A new league needs its own initial pass");
+  console.log("First pack pass, complete feed, pacing, empty retry, four-hour refresh, opt-out and tier change passed.");
+
+  // Reproduce the three unresolved rows on the mat. On an exact Unid
+  // search the desktop reports a hidden name as the base, e.g. "Ruby".
+  store.clear();calls.length=0;
+  const gapCard=id=>catalog.find(item=>item.id===id);
+  const split=gapCard("Split_Personality"), boots=gapCard("Thunderstep");
+  const seedRows=[dagger,palm,sash].map(({name,base})=>({name,base,league,unique:true,unit:"divine",amount:13,at:now}));
+  const due=now-4*hour-1000;
+  seedRows.push({name:voice.name,base:voice.base,league,unit:"divine",amount:518,at:due});
+  store.set(cacheKey,JSON.stringify(seedRows));
+  v=packView();
+  const retryStart=now;
+  reply=()=>{
+    const c=calls.at(-1);
+    if(c.name===split.name)return {...good(59),name:"Ruby",listings:4};
+    if(c.name===boots.name)return {league,name:boots.name,listings:0,url:good(1).url};
+    return {...good(521),name:"Sapphire"};
+  };
+  assert(!ready());assert.equal(v.window.gate.find("packpricesbar").value,3);
+  await flush();await v.tick(20000);
+  assert.deepEqual(calls.map(c=>c.name),[split.name,boots.name,voice.name]);
+  assert(calls.every(c=>c.bust && c.exactBase));
+  assert(calls[0].unidentified && calls[2].unidentified);
+  assert.equal(calls[0].corrupted,undefined);
+  assert.equal(v.cardTradeQuote(split).amount,59);
+  assert.equal(v.cardTradeQuote(voice).amount,521);
+  assert(!ready());assert.equal(v.window.gate.find("packpricesbar").value,5);
+  assert.match(v.window.gate.find("packprices").title,/Thunderstep · No listing/);
+  v=packView();assert(!ready());await v.tick(299999);
+  assert.equal(calls.length,3);
+  reply={...good(5),name:boots.name,currency:"chance",offers:[{amount:5,currency:"chance"},{amount:3,currency:"divine"}]};
+  await v.tick(1);assert(!ready());await flush();assert(ready());
+  assert.deepEqual(calls.map(c=>c.at-retryStart),[0,10000,20000,320000]);
+  const retry=calls.at(-1);
+  assert.equal(retry.name,boots.name);
+  assert.equal(retry.category,"armour.boots");
+  assert.equal(retry.exactBase,false);
+  assert(retry.bust,"A scheduled retry must bypass the longer desktop cache");
+  assert.equal(v.cardTradeQuote(boots).amount,3);
+  assert.equal(v.window.gate.market.items.get(boots.id).divine,3);
+  // Neither the wrong hidden base, a link to another league, nor an
+  // unsuccessful search can satisfy the initial check or change its key.
+  store.clear();calls.length=0;v=setupCards();
+  for(const invalid of [
+    {...good(98),name:"Sapphire"},
+    {...good(98),name:"Ruby",url:good(98,"Standard").url},
+    {...good(98),name:"Grand Spectrum"},
+    {league,listings:0,url:""}
+  ]){
+    reply=invalid;
+    await v.checkUniqueTrade(split,true,true,true);
+    assert(!v.cardTradeQuote(split));assert(!v.packTradeState(split).priced);
+    assert.notEqual(v.packTradeState(split).status,"No listing");
+    await v.tick(300000);
+  }
+  reply={...good(61),name:"Ruby"};
+  await v.checkUniqueTrade(split,true,true,true);
+  assert.equal(calls.length,5);
+  assert(calls.every(c=>c.name===split.name && c.exactBase && c.typeLine==="Ruby" && c.unidentified));
+  assert.equal(v.cardTradeQuote(split).amount,61);
+  assert(!v.cardTradeQuote(spectrum.find(item=>item.base==="Ruby")));
+  console.log("Base-only jewel listings, exact identity, empty gear retry and real cooldowns passed.");
+
+  // Simulate the last stalled price. Empty online results alone are not
+  // evidence of an unlisted item, nor is an incomplete all-seller reply.
+  store.clear();calls.length=0;
+  const quoted=[dagger,palm,sash,voice,split].map(({name,base})=>
+    ({name,base,league,unique:true,unit:"divine",amount:12,at:now}));
+  store.set(cacheKey,JSON.stringify(quoted));
+  const empty={league,name:boots.name,listings:0,url:good(1).url};
+  reply=empty;v=packView();
+  assert(!ready());await flush();
+  assert(!ready());assert(!calls.at(-1).includeOffline);
+  await v.tick(300000);assert(!ready());await flush();
+  assert(calls.at(-1).includeOffline);assert(!ready());
+  reply={...empty,confirmedEmpty:true};
+  await v.tick(300000);assert(!ready());await flush();
+  assert(ready(),"Confirmed empty across all sellers completes the first pass");
+  assert(v.cardUnlisted(boots));
+  assert(!v.window.gate.market.items.has(boots.id));
+  assert(calls.at(-1).includeOffline && !calls.at(-1).exactBase);
+  v=packView();assert(ready());assert(v.cardUnlisted(boots));
+  assert(!v.cardTradeDue(boots,true));await v.tick(4*hour-1);
+  assert(!v.cardTradeDue(boots,true));await v.tick(1);
+  assert(v.cardTradeDue(boots,true));
+  v.prices.fetchedAt=now;
+  reply=()=>({...good(calls.at(-1).name===boots.name?70:12),name:calls.at(-1).name});
+  const lastAttempt=calls.length;
+  assert(ready(),"The scheduled check must not relock the pack");
+  await flush();await v.tick(340000);
+  assert(calls.slice(lastAttempt).some(c=>c.name===boots.name && c.includeOffline),"Retry the expired exclusion automatically");
+  assert(ready());assert(!v.cardUnlisted(boots));
+  assert.equal(v.window.gate.market.items.get(boots.id).divine,70);
+  console.log("Confirmed empty, exclusion, restart, four-hour retry and relisting passed.");
+
+  // A 429 must pause every card, including manual retries and restarts.
+  store.clear();calls.length=0;
+  v=packView();
+  reply=()=>{v.tradeRate.readyAt=now+420000;throw Error("429");};
+  assert(!ready());await flush();assert.equal(calls.length,1);
+  v=packView();reply=good(5);assert(!ready());
+  await v.tick(419999);assert.equal(calls.length,1);
+  await v.tick(1);assert.equal(calls.length,2);
+  assert.equal(calls[1].at-calls[0].at,420000);
+  console.log("Longer trade cooldown survives restarting Cards.");
 }
 
 verify().then(autoChecks).catch(error=>{console.error(error);process.exitCode=1;});

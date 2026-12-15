@@ -23,7 +23,7 @@ static class Program
     {
         SingleInstance = new Mutex(true, @"Local\StillSaneExile.SingleInstance", out var created);
         if (!created) { SingleInstance.Dispose(); return; }
-        bool resetRequested;
+        bool resetRequested, modeChanged;
         try
         {
             ApplicationConfiguration.Initialize();
@@ -39,20 +39,21 @@ static class Program
             using var window = new TrackerWindow();
             Application.Run(window);
             resetRequested = window.ResetLocalDataRequested;
+            modeChanged = window.ModeChanged;
         }
         finally
         {
             SingleInstance.ReleaseMutex();
             SingleInstance.Dispose();
         }
-        if (!resetRequested) return;
+        if (!resetRequested && !modeChanged) return;
         try
         {
-            using var restarted = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, ResetLocalDataOption));
+            using var restarted = Process.Start(new ProcessStartInfo(Environment.ProcessPath!, resetRequested ? ResetLocalDataOption : string.Empty));
         }
         catch (Exception)
         {
-            MessageBox.Show("SSE could not restart to clear local data. Open SSE and try again.",
+            MessageBox.Show(resetRequested ? "SSE could not restart to clear local data. Open SSE and try again." : "Reopen SSE to finish switching modes.",
                 "Still Sane, Exile?", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
@@ -61,6 +62,7 @@ static class Program
 sealed class TrackerWindow : Form
 {
     internal bool ResetLocalDataRequested { get; private set; }
+    internal bool ModeChanged { get; private set; }
     static readonly HttpClient Http = CreateHttp();
     static readonly SemaphoreSlim Gate = new(3, 3);
     static readonly ConcurrentDictionary<string, (DateTime at, int status, string body)> Cache = new();
@@ -166,6 +168,11 @@ sealed class TrackerWindow : Form
     int _previewGeneration;
     bool _previewEnabled;
     NotifyIcon? _tray;
+    readonly ToolStripMenuItem _trayOpen = new("Open PoE 2 to use the SSE menu") { Enabled = false };
+    readonly ToolStripMenuItem _trayRedeem = new("Redeem code…") { Enabled = false };
+    readonly ToolStripMenuItem _trayNormal = new("Return to normal use…") { Available = false };
+    Screen? _desktopHost;
+    bool BetaAccess => _testerAccess?.Standalone == true;
     FoundingTesterAccess? _testerAccess;
     bool _testerDialogOpen;
 
@@ -194,7 +201,12 @@ sealed class TrackerWindow : Form
         BackColor = Color.FromArgb(12, 10, 8);
         Controls.Add(_web);
         var trayMenu = new ContextMenuStrip();
-        trayMenu.Items.Add(new ToolStripMenuItem("Open PoE 2 to use the SSE menu") { Enabled = false });
+        _trayOpen.Click += (_, _) => OpenBetaWindow();
+        _trayRedeem.Click += (_, _) => RedeemTesterCode();
+        trayMenu.Items.Add(_trayOpen);
+        trayMenu.Items.Add(_trayRedeem);
+        _trayNormal.Click += (_, _) => ReturnToNormal();
+        trayMenu.Items.Add(_trayNormal);
         trayMenu.Items.Add("Exit", null, (_, _) => Close());
         _tray = new NotifyIcon
         {
@@ -203,6 +215,7 @@ sealed class TrackerWindow : Form
             ContextMenuStrip = trayMenu,
             Visible = true,
         };
+        _tray.DoubleClick += (_, _) => OpenBetaWindow();
         Resize += (_, _) =>
         {
             if (WindowState == FormWindowState.Minimized && !_openingCompanion && !_wealthSnapshot)
@@ -250,7 +263,7 @@ sealed class TrackerWindow : Form
         if (!Visible) Show();
         if (IsIconic(Handle)) ShowWindow(Handle, 9);
         PlaceCompanionWindow(recenter);
-        TopMost = true;
+        TopMost = _desktopHost is null;
         Opacity = 1;
         PushJson(new { type = "companion-visibility", visible = true });
         if (_tray != null) _tray.Visible = true;
@@ -267,7 +280,7 @@ sealed class TrackerWindow : Form
         var opening = _companionAboveGame;
         // Stay above the game until the page has painted once. Under the game,
         // the browser treats the window as covered and never finishes the frame.
-        TopMost = opening || !_pagePainted;
+        TopMost = _desktopHost is null && (opening || !_pagePainted);
         if (!IsHandleCreated) return;
         if (!Visible) Show();
         ShowWindow(Handle, 4);
@@ -276,7 +289,7 @@ sealed class TrackerWindow : Form
         SetCompanionPassthrough(!opening);
         // Fully clear only after the first paint. Alpha 0 stops the browser from drawing.
         Opacity = !opening && !_pagePainted ? 0.01 : 0;
-        if (Opacity < 0.5) ReturnFocusToGame();
+        if (!BetaAccess && Opacity < 0.5) ReturnFocusToGame();
     }
 
     void ReturnFocusToGame()
@@ -297,12 +310,18 @@ sealed class TrackerWindow : Form
     void FocusCompanionWindow()
     {
         if (!_companionAboveGame || !Visible) return;
+        if (BetaAccess)
+        {
+            Activate();
+            _web.Focus();
+            return;
+        }
         var foreground = GetForegroundWindow();
         var foregroundThread = GetWindowThreadProcessId(foreground, out _);
         var ours = GetCurrentThreadId();
         var attached = foregroundThread != 0 && foregroundThread != ours && AttachThreadInput(ours, foregroundThread, true);
         ShowWindow(Handle, 5);
-        SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0043); // Show above PoE without changing bounds.
+        SetWindowPos(Handle, _desktopHost is null ? new IntPtr(-1) : IntPtr.Zero, 0, 0, 0, 0, 0x0043);
         try
         {
             Activate();
@@ -381,7 +400,7 @@ sealed class TrackerWindow : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        if (OpenChord(keyData) && SettingsShortcutAvailable() &&
+        if (!BetaAccess && OpenChord(keyData) && SettingsShortcutAvailable() &&
             SettingsShortcutContext(GameHasFocus()))
         {
             OpenCompanionView("last");
@@ -418,6 +437,7 @@ sealed class TrackerWindow : Form
 
     Rectangle CompanionArea()
     {
+        if (_desktopHost is not null) return _desktopHost.WorkingArea;
         _launcher?.NoteGameWindow();
         if (_launcher?.GameRunning != true) return Rectangle.Empty;
         var game = _launcher.GameClientBounds;
@@ -494,8 +514,9 @@ sealed class TrackerWindow : Form
         if (_poe1Hotkeys && _hotkeysPaused) PushJson(new { type = "companion-hidden" });
         _companionOpenGeneration++;
         _companionAboveGame = false;
+        _desktopHost = null;
         HideTradePreview();
-        if (_webWarm && IsHandleCreated && !_wealthSnapshot)
+        if (!BetaAccess && _webWarm && IsHandleCreated && !_wealthSnapshot)
         {
             ParkCompanion();
             return;
@@ -505,12 +526,21 @@ sealed class TrackerWindow : Form
         Opacity = 0;
     }
 
+    void OpenBetaWindow()
+    {
+        if (!BetaAccess || IsDisposed || Disposing) return;
+        OpenCompanionView("last");
+    }
+
     void OpenCompanionView(string view)
     {
         // A game may minimize during the popup-to-app focus handoff. That must
         // not cancel a menu action the user already invoked over the game.
-        if (_launcher?.GameRunning != true) return;
-        NoteFocusedGame();
+        var desktop = _launcher?.GameRunning != true;
+        if (desktop && !BetaAccess) return;
+        _desktopHost = desktop ? Screen.FromPoint(Cursor.Position) : null;
+        if (desktop) PlaceCompanionWindow(recenter: true);
+        else NoteFocusedGame();
         var generation = ++_companionOpenGeneration;
         _companionViewAction = view switch
         {
@@ -525,12 +555,12 @@ sealed class TrackerWindow : Form
         {
             _overlay?.HideOverlay();
             _companionAboveGame = true;
-            TopMost = true;
+            TopMost = !desktop;
             if (!_appReady) _ = EnsureWebAsync();
             else PushHotkey(_companionViewAction);
             if (_appReady) RestoreFromTray();
             else ParkCompanion();
-            UpdateLauncherShortcut(GameHasFocus());
+            if (!desktop) UpdateLauncherShortcut(GameHasFocus());
             // The popup/WebView can finish their own focus cleanup after Show().
             // Finish this user-requested handoff once, without reviving a closed view.
             BeginInvoke(() =>
@@ -544,6 +574,7 @@ sealed class TrackerWindow : Form
 
     void UpdateLauncherShortcut(bool gameFocused)
     {
+        if (BetaAccess) return;
         WatchGameExit();
         if (_wealthSnapshot) return;
         NoteFocusedGame();
@@ -621,7 +652,7 @@ sealed class TrackerWindow : Form
 
     void OnCompanionDeactivated(object? sender, EventArgs e)
     {
-        if (!CompanionWindowVisible || _openingCompanion || _wealthSnapshot) return;
+        if (BetaAccess || !CompanionWindowVisible || _openingCompanion || _wealthSnapshot) return;
         var generation = _companionOpenGeneration;
         // Let Windows finish transferring focus before checking the new foreground window.
         BeginInvoke(() =>
@@ -633,6 +664,8 @@ sealed class TrackerWindow : Form
 
     void HideCompanionIfUnfocused(bool gameFocused)
     {
+        // Standalone testers can switch to another application without dismissing SSE.
+        if (_desktopHost is not null) return;
         if (!_companionAboveGame || _openingCompanion || _wealthSnapshot || IsDisposed || Disposing) return;
         // During startup the invisible companion can leave PoE in the foreground.
         // Once shown, switching back to PoE should dismiss the companion and its preview.
@@ -794,7 +827,7 @@ sealed class TrackerWindow : Form
         const int htBottom = 15;
         const int htBottomLeft = 16;
         const int htBottomRight = 17;
-        if (m.Msg == WmHotkey)
+        if (!BetaAccess && m.Msg == WmHotkey)
         {
             var id = m.WParam.ToInt32();
             if (id == HotSettingsId)
@@ -1719,7 +1752,7 @@ sealed class TrackerWindow : Form
         return null;
     }
 
-    async Task FetchTradePrice(string id, string league, string name, bool bust = false, bool thorough = false, string typeLine = "", IReadOnlyList<string>? rolls = null, IReadOnlyList<RollFilter>? preMapped = null, bool? corrupted = null, string rarity = "", int? runeSockets = null, string category = "", bool ravenTouched = false, bool exchange = false, string havePref = "", bool? unidentified = null, int? unidentifiedTier = null, bool exactBase = true, int? ilvlMin = null, int? qualityMin = null, string rarityFilter = "", string game = "", int? links = null)
+    async Task FetchTradePrice(string id, string league, string name, bool bust = false, bool thorough = false, string typeLine = "", IReadOnlyList<string>? rolls = null, IReadOnlyList<RollFilter>? preMapped = null, bool? corrupted = null, string rarity = "", int? runeSockets = null, string category = "", bool ravenTouched = false, bool exchange = false, string havePref = "", bool? unidentified = null, int? unidentifiedTier = null, bool exactBase = true, int? ilvlMin = null, int? qualityMin = null, string rarityFilter = "", string game = "", int? links = null, bool includeOffline = false)
     {
         name = (name ?? "").Trim();
         league = (league ?? "").Trim();
@@ -1755,7 +1788,7 @@ sealed class TrackerWindow : Form
         extra += ravenTouched ? ":rt" : "";
         extra += runeSockets is int rs ? ":r" + rs : "";
         extra += links is int ln ? ":l" + ln : "";
-        extra += ":st:" + (useExchange ? TradeExchangeLive : TradeLive);
+        extra += ":st:" + (useExchange ? TradeExchangeLive : includeOffline ? "any" : TradeLive);
         extra += ":" + rarity.ToLowerInvariant();
         extra += ":rf:" + rarityFilter.ToLowerInvariant();
         extra += typeLine.Length > 0 ? ":t:" + typeLine.ToLowerInvariant() : "";
@@ -1779,7 +1812,7 @@ sealed class TrackerWindow : Form
                 if (useExchange)
                     payload = await LookupExchangeListing(league, name, typeLine, havePref);
                 if (payload is null || (payload.Json is null && !payload.RateLimited && !payload.Forbidden))
-                    payload = await LookupRolledListing(league, name, typeLine, mapped, corrupted, rarity, runeSockets, category, ravenTouched, unidentified, unidentifiedTier, exactBase, ilvlMin, qualityMin, rarityFilter);
+                    payload = await LookupRolledListing(league, name, typeLine, mapped, corrupted, rarity, runeSockets, category, ravenTouched, unidentified, unidentifiedTier, exactBase, ilvlMin, qualityMin, rarityFilter, includeOffline);
             }
             if (payload is { RateLimited: true })
             {
@@ -2153,7 +2186,7 @@ sealed class TrackerWindow : Form
         return n;
     }
 
-    static IEnumerable<string> RolledQueries(string name, string typeLine, IReadOnlyList<RollFilter> filters, bool relax = false, bool? corrupted = null, string rarity = "", int? runeSockets = null, string category = "", bool ravenTouched = false, bool? unidentified = null, int? unidentifiedTier = null, bool exactBase = true, int? ilvlMin = null, int? qualityMin = null, string rarityFilter = "")
+    static IEnumerable<string> RolledQueries(string name, string typeLine, IReadOnlyList<RollFilter> filters, bool relax = false, bool? corrupted = null, string rarity = "", int? runeSockets = null, string category = "", bool ravenTouched = false, bool? unidentified = null, int? unidentifiedTier = null, bool exactBase = true, int? ilvlMin = null, int? qualityMin = null, string rarityFilter = "", bool includeOffline = false)
     {
         JsonArray FilterArray()
         {
@@ -2276,7 +2309,7 @@ sealed class TrackerWindow : Form
             }
             var query = new JsonObject
             {
-                ["status"] = new JsonObject { ["option"] = TradeLive },
+                ["status"] = new JsonObject { ["option"] = includeOffline ? "any" : TradeLive },
                 ["stats"] = stats,
                 ["filters"] = filtersBag,
             };
@@ -2603,7 +2636,7 @@ sealed class TrackerWindow : Form
         return null;
     }
 
-    async Task<TradeLookup> LookupRolledListing(string league, string name, string typeLine, IReadOnlyList<RollFilter> filters, bool? corrupted = null, string rarity = "", int? runeSockets = null, string category = "", bool ravenTouched = false, bool? unidentified = null, int? unidentifiedTier = null, bool exactBase = true, int? ilvlMin = null, int? qualityMin = null, string rarityFilter = "")
+    async Task<TradeLookup> LookupRolledListing(string league, string name, string typeLine, IReadOnlyList<RollFilter> filters, bool? corrupted = null, string rarity = "", int? runeSockets = null, string category = "", bool ravenTouched = false, bool? unidentified = null, int? unidentifiedTier = null, bool exactBase = true, int? ilvlMin = null, int? qualityMin = null, string rarityFilter = "", bool includeOffline = false)
     {
         var searchUri = "https://www.pathofexile.com/api/trade2/search/poe2/" + Uri.EscapeDataString(league);
         string? lastId = null;
@@ -2631,6 +2664,15 @@ sealed class TrackerWindow : Form
                 lastTotal = root.TryGetProperty("total", out var totalEl) && JsonInt(totalEl, out var listed) ? listed : 0;
                 if (!root.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Array)
                     return null;
+                // A query ID alone cannot distinguish an empty market from a failed
+                // fetch. Only the all-sellers search may exclude a card from draws.
+                if (includeOffline && searchStatus == 200 && !string.IsNullOrWhiteSpace(lastId) &&
+                    totalEl.ValueKind == JsonValueKind.Number && totalEl.TryGetInt32(out var count) && count == 0 &&
+                    result.GetArrayLength() == 0 && !root.TryGetProperty("error", out _))
+                    return new TradeLookup(JsonSerializer.Serialize(new
+                    {
+                        name, league, listings = 0, confirmedEmpty = true, url = TradeSearchUrl(league, lastId)
+                    }, JsonOut));
                 var hashes = result.EnumerateArray()
                     .Select(el => JsonString(el))
                     .Where(h => !string.IsNullOrWhiteSpace(h))
@@ -2645,7 +2687,7 @@ sealed class TrackerWindow : Form
             }
         }
 
-        foreach (var body in RolledQueries(name, typeLine, filters, false, corrupted, rarity, runeSockets, category, ravenTouched, unidentified, unidentifiedTier, exactBase, ilvlMin, qualityMin, rarityFilter).Take(1))
+        foreach (var body in RolledQueries(name, typeLine, filters, false, corrupted, rarity, runeSockets, category, ravenTouched, unidentified, unidentifiedTier, exactBase, ilvlMin, qualityMin, rarityFilter, includeOffline).Take(1))
         {
             var got = await Run(body);
             if (got is { RateLimited: true } or { Forbidden: true }) return got;
@@ -3674,8 +3716,12 @@ sealed class TrackerWindow : Form
         string index;
         try
         {
-            Poe1BrowserLogin.ProfileDir();
-            DropUnusedJsonFolder();
+            _testerAccess = new FoundingTesterAccess(AppDataDir());
+            if (!BetaAccess)
+            {
+                Poe1BrowserLogin.ProfileDir();
+                DropUnusedJsonFolder();
+            }
             index = ExtractWebFiles();
         }
         catch (Exception ex)
@@ -3688,30 +3734,41 @@ sealed class TrackerWindow : Form
             Close();
             return;
         }
+        _indexPage = index;
+        // Standalone Cards never creates the game launcher, watches the config or
+        // process, installs a keyboard hook or registers a global shortcut.
+        if (BetaAccess)
+        {
+            ApplyTesterAppearance();
+            BeginInvoke(OpenBetaWindow);
+            return;
+        }
         // The menu must be usable even when a hidden WebView is still starting.
         var appData = AppDataDir();
         _launcher = new GameLauncherForm(GameHasFocus, () => _gameMenus.Hidden, UpdateLauncherShortcut,
             Path.Combine(appData, "launcher-position.json"),
             Path.Combine(appData, "www", "still-sane-sigil.png"),
             () => OpenCompanionView("dash"), RedeemTesterCode);
-        _testerAccess = new FoundingTesterAccess(appData);
         ApplyTesterAppearance();
         _gameMenuConfigPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
             "My Games", "Path of Exile 2", "poe2_production_Config.ini");
         RefreshGameMenuBindings();
         EnsureGameKeyboardHook();
-        _indexPage = index;
         ApplyHotkeys(_hotLog, _hotNext, _hotPrice);
         BeginInvoke(() => { if (!IsDisposed) _ = EnsureWebAsync(); });
     }
 
     void RedeemTesterCode()
     {
-        if (_testerAccess is not { Unlocked: false } access || _testerDialogOpen) return;
+        if (_testerAccess is not { CanRedeem: true } access || _testerDialogOpen) return;
         _testerDialogOpen = true;
         try
         {
-            if (FoundingTesterDialog.Show(access)) ApplyTesterAppearance();
+            if (FoundingTesterDialog.Show(access))
+            {
+                if (access.Standalone) RestartForModeChange();
+                else ApplyTesterAppearance();
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
         {
@@ -3724,11 +3781,47 @@ sealed class TrackerWindow : Form
         }
     }
 
+    void RestartForModeChange()
+    {
+        if (ModeChanged) return;
+        ModeChanged = true;
+        BeginInvoke(Close);
+    }
+
+    void ReturnToNormal()
+    {
+        if (!BetaAccess || ModeChanged || _testerDialogOpen) return;
+        _testerDialogOpen = true;
+        try
+        {
+            if (MessageBox.Show(Visible ? this : null,
+                "SSE will restart in normal mode. Your cards and previous settings will stay saved. You can redeem the code again.",
+                "Return to normal use?", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            _testerAccess!.LeaveBeta();
+            RestartForModeChange();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show("Could not clear Cards-only mode. Try again.", "Still Sane, Exile?");
+        }
+        finally { _testerDialogOpen = false; }
+    }
+
     void ApplyTesterAppearance()
     {
+        _trayRedeem.Enabled = _testerAccess?.CanRedeem == true;
+        _trayRedeem.Available = _trayRedeem.Enabled;
         if (_testerAccess?.Unlocked != true) return;
+        if (BetaAccess)
+        {
+            _trayNormal.Available = true;
+            _trayOpen.Text = "Open SSE";
+            _trayOpen.Enabled = true;
+            if (_tray is not null) _tray.Text = "Still Sane, Exile? · Beta tester";
+        }
         _launcher?.EnableGoldTesterIcon();
-        PushJson(new { type = "founding-tester-unlocked" });
+        PushJson(new { type = "founding-tester-unlocked", standalone = BetaAccess });
     }
 
     async void RefreshWealthFromButton()
@@ -3752,6 +3845,7 @@ sealed class TrackerWindow : Form
         {
             version = AppUpdate.CurrentLabel(),
             testerUnlocked = _testerAccess?.Unlocked == true,
+            standalone = BetaAccess,
             hasPoe2Items = File.Exists(Poe2ItemsIndex()),
             closeWithGame = _launcher?.CloseWithGame == true,
         });
@@ -3793,10 +3887,12 @@ sealed class TrackerWindow : Form
                 web.CloseDefaultDownloadDialog();
         };
         await _web.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(CompanionStartupScript());
+        if (BetaAccess)
+            _web.CoreWebView2.NavigationStarting += (_, ev) => ev.Cancel = !IsCompanionPage(ev.Uri);
         _web.CoreWebView2.WebMessageReceived += OnWebMessage;
         _web.CoreWebView2.NavigationCompleted += (_, ev) =>
         {
-            if (ev.IsSuccess && _focusedGame.Length > 0)
+            if (!BetaAccess && ev.IsSuccess && _focusedGame.Length > 0)
                 PushJson(new { type = "active-game", game = _focusedGame });
             if (ev.IsSuccess) ApplyTesterAppearance();
             FinishCompanionNavigation(ev.IsSuccess);
@@ -3805,12 +3901,36 @@ sealed class TrackerWindow : Form
         _web.CoreWebView2.NewWindowRequested += (_, ev) =>
         {
             ev.Handled = true;
-            OpenTradeUrl(ev.Uri);
+            if (!BetaAccess) OpenTradeUrl(ev.Uri);
         };
         _web.CoreWebView2.Navigate(new Uri(_indexPage).AbsoluteUri);
-        _wealthRefresh.Tick += (_, _) => PushJson(new { type = "hotkey", action = "refresh-wealth", auto = true });
-        _wealthRefresh.Start();
+        if (!BetaAccess)
+        {
+            _wealthRefresh.Tick += (_, _) => PushJson(new { type = "hotkey", action = "refresh-wealth", auto = true });
+            _wealthRefresh.Start();
+        }
         await ready.Task;
+    }
+
+    bool IsCompanionPage(string uri) => Uri.TryCreate(uri, UriKind.Absolute, out var source)
+        && source.IsFile && SamePath(source.LocalPath, _indexPage);
+
+    // Restrict the host as well as the UI. New game features stay off by default.
+    static bool BetaMessageAllowed(string? type, JsonElement root)
+    {
+        string Value(string key) => root.TryGetProperty(key, out var val) && val.ValueKind == JsonValueKind.String
+            ? val.GetString() ?? "" : "";
+        return type switch
+        {
+            "window-drag" or "window-hide" or "ui-painted" or "beta-return" or "app-scale" => true,
+            "poe2-card-alert" or "poe2-pack-art" or "poe2-unique-art" or "poe2-items" or "rate-status" => true,
+            "icon" => Value("game") == "poe2",
+            "trade" => Value("game") == "poe2" && Value("rarity") == "Unique"
+                && (!root.TryGetProperty("exchange", out var exchange) || exchange.ValueKind == JsonValueKind.False),
+            "ninja" => Regex.IsMatch(Value("path"),
+                @"\A/poe2/api/economy/(?:leagues|exchange/current/overview\?league=[^&#?]+&type=Currency|stash/current/item/overview\?league=[^&#?]+&type=Unique[A-Za-z]+)\z"),
+            _ => false
+        };
     }
 
     async void OnWebMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
@@ -3822,6 +3942,19 @@ sealed class TrackerWindow : Form
             var root = doc.RootElement;
             var type = root.GetProperty("type").GetString();
             id = root.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+            if (BetaAccess)
+            {
+                if (!IsCompanionPage(e.Source) || !BetaMessageAllowed(type, root))
+                {
+                    if (id is not null) Reply(id, false, 403, "{\"error\":\"Unavailable in Cards-only mode\"}");
+                    return;
+                }
+                if (type == "beta-return")
+                {
+                    BeginInvoke(ReturnToNormal);
+                    return;
+                }
+            }
             if (type == "quit")
             {
                 BeginInvoke(Close);
@@ -3844,6 +3977,7 @@ sealed class TrackerWindow : Form
             }
             if (type == "close-with-game")
             {
+                if (BetaAccess) return;
                 if (_launcher is null || !root.TryGetProperty("enabled", out var setting) ||
                     setting.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return;
                 _launcher.SetCloseWithGame(setting.GetBoolean());
@@ -4047,6 +4181,24 @@ sealed class TrackerWindow : Form
                 BeginInvoke(() => _ = ShowPriceOverlayAsync("", vars, text, false, clickAway));
                 return;
             }
+            if (type == "poe2-card-alert")
+            {
+                // Optional personal sounds stay in the local profile, outside the installer.
+                // Accept a number only, never a filename or a path supplied by a filter.
+                if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var dashboard)
+                    || !dashboard.IsFile || !SamePath(dashboard.LocalPath, _indexPage)) return;
+                if (!root.TryGetProperty("number", out var number) || number.ValueKind != JsonValueKind.Number
+                    || !number.TryGetInt32(out var alert) || alert is < 1 or > 16)
+                { Reply(id ?? "", false, 400, "{}"); return; }
+                var folder = new DirectoryInfo(Path.Combine(AppDataDir(), "card-sounds"));
+                var sound = new FileInfo(Path.Combine(folder.FullName, $"AlertSound{alert}.wav"));
+                if (!folder.Exists || folder.LinkTarget != null || !sound.Exists || sound.LinkTarget != null
+                    || sound.Length is < 44 or > 2_097_152)
+                { Reply(id ?? "", true, 200, "{}"); return; }
+                var bytes = await File.ReadAllBytesAsync(sound.FullName);
+                Reply(id ?? "", true, 200, JsonSerializer.Serialize(new { audio = Convert.ToBase64String(bytes) }));
+                return;
+            }
             if (type == "poe2-pack-art")
             {
                 // WebView2 cannot always pass file:// images to a WebGL texture.
@@ -4176,7 +4328,9 @@ sealed class TrackerWindow : Form
                 int? links = null;
                 if (root.TryGetProperty("links", out var linksEl) && JsonInt(linksEl, out var linkN) && linkN is >= 0 and <= 6)
                     links = linkN;
-                await FetchTradePrice(id ?? "", league, itemName, skipCache, thorough, typeLine, rolls, mapped, corrupted, rarity, runeSockets, category, ravenTouched, exchange, havePref, unidentified, unidentifiedTier, exactBase, ilvlMin, qualityMin, rarityFilter, tradeGame, links);
+                var includeOffline = tradeGame == "poe2" && rarity == "Unique" && !exchange && skipCache &&
+                    root.TryGetProperty("includeOffline", out var allSellers) && allSellers.ValueKind == JsonValueKind.True;
+                await FetchTradePrice(id ?? "", league, itemName, skipCache, thorough, typeLine, rolls, mapped, corrupted, rarity, runeSockets, category, ravenTouched, exchange, havePref, unidentified, unidentifiedTier, exactBase, ilvlMin, qualityMin, rarityFilter, tradeGame, links, includeOffline);
                 return;
             }
             if (type == "poe1-session" && id is not null)
@@ -4841,7 +4995,8 @@ sealed class TrackerWindow : Form
         string[] requiredArt = ["sse-tester-banner.webp", "sse-tester-banner-static.webp",
             "item-header-unique-left.png", "item-header-unique-middle.png", "item-header-unique-right.png",
             "unique-reveal.png", "unique-pack-front.webp", "unique-pack-back.jpg",
-            "unique-vault-standard.webp", "unique-vault-holo.webp", "unique-vault-gold.webp", "unique-vault-ember.webp"];
+            "unique-vault-standard.webp", "unique-vault-holo.webp", "unique-vault-gold.webp", "unique-vault-ember.webp",
+            "unique-vault-canvas.webp"];
         var artDir = Path.Combine(dir, "art");
         var asm = Assembly.GetExecutingAssembly();
         const string coinPrefix = "www.rank-coins.";
