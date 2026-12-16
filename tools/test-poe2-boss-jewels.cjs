@@ -226,7 +226,8 @@ async function autoChecks() {
   assert.equal(new Set(spectrum.map(item=>v.cardTradeQuote(item).amount)).size,3);
   const old=v.cardTradeQuote(voice).amount;
   v=launch();v.ui.view="cards";
-  await v.tick(hour-(now-calls.at(-1).at)-1);
+  const voiceCheckedAt=calls.find(call=>call.name===voice.name).at;
+  await v.tick(hour-(now-voiceCheckedAt)-1);
   await inspect(voice);
   assert.equal(calls.length,jewels.length);
   await v.tick(1);

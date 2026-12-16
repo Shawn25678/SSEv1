@@ -21,7 +21,7 @@ vm.runInContext(app.slice(app.indexOf("function recordBossKill("),app.indexOf("a
 const active=app.indexOf("function activeGame()");
 vm.runInContext(app.slice(active,app.indexOf("\n}",active)+2),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
-  "loadCatalog(); window.test={specialOnly, inventory, recentStash, readBinder, binderSpreads, stashBinder, binderCollection, stashRows, fileStash, changeBinder, collectPack, tradeCopies, sleeveFor, sleeveFitFor, setSleeve, loaderFor, planSleeve, claimSleeve, CARD_SLEEVES, redeemReward};"),ctx);
+  "loadCatalog(); window.test={specialOnly, inventory, recentStash, readBinder, binderSpreads, stashBinder, binderCollection, stashRows, filteredSlots, matchesLabel, fileStash, changeBinder, collectPack, tradeCopies, sleeveFor, sleeveFitFor, setSleeve, loaderFor, planSleeve, claimSleeve, CARD_SLEEVES, redeemReward};"),ctx);
 const test=ctx.window.test;
 const inventory=()=>test.inventory(ctx.collectionReceipts());
 const book=()=>test.readBinder(inventory().counts);
@@ -106,6 +106,20 @@ assert(stacks("missing").every(row=>!row.qty && !row.key));
 {
   const missing=group=>test.stashRows(book(),new Map(),"missing",group,"","");
   const ids=group=>Array.from(missing(group),r=>r.item.id);
+  for(const query of ["makoto","cursed blade"]){
+    const matches=test.stashRows(book(),new Map(),"missing","","Two Hand Swords",query);
+    assert.deepEqual(Array.from(matches,r=>r.item.id),["Makoto"]);
+  }
+  for(const [id,alias] of [["Windripper","greatbow"],["Killjoy","buckled wraps"],["Irongrasp","knight armour"],
+    ["Midnight_Braid","linen belt"],["Pragmatism","maji platemail"],["Umbilicus_Immortalis","rawhide belt"],["Makoto","cursed blade"]]){
+    const item=ctx.window.SSEUniqueCatalog.find(row=>row.id===id);
+    const filed={slots:new Map([[4,id]]),prints:new Map([[id,{item,rank:0}]])};
+    for(const query of [alias,item.base.toLowerCase(),item.name.toLowerCase()]){
+      assert(test.stashRows(book(),new Map(),"missing","","",query).some(row=>row.item.id===id),query);
+      assert.deepEqual(Array.from(test.filteredSlots(filed,"","",query),row=>row.slot),[4],query);
+      assert(test.matchesLabel(item,query),query);
+    }
+  }
   assert.deepEqual(ids("gold"),Array.from(test.specialOnly));
   assert(missing("gold").every(r=>r.rank===2));
   assert.deepEqual(ids("mirror"),["currency-mirror","currency-hinekoras-lock"]);

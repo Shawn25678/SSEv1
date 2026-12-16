@@ -58,7 +58,7 @@ static class ReleaseArt
                     window.sseStartup={testerUnlocked:true,standalone:true,hasPoe2Items:false};
                     localStorage.setItem("poe2-exile-ledger-v1",JSON.stringify({
                       activeGame:"poe2",logs:[],poe2CardsEnabled:true,
-                      poe2Cards:{elapsed:6000,packs:[{at:1,uniqueBox:{seed:1001}}]}
+                      poe2Cards:{elapsed:6000,packs:[{at:1,uniqueBox:{seed:233856}}]}
                     }));
                     """);
                 string? manifest = null;
@@ -106,14 +106,14 @@ static class ReleaseArt
                 if (manifest == null) throw new InvalidDataException("No catalogue.");
                 var map = JsonSerializer.Deserialize<Dictionary<string,string>>(manifest)!;
                 var hashes = map.Values.Distinct().ToArray();
-                if (map.Count != 525 || map.Keys.Count(id=>id.StartsWith("currency-")) != 34 || hashes.Length != 513)
+                if (map.Count != 549 || map.Keys.Count(id=>id.StartsWith("currency-")) != 34 || hashes.Length != 537)
                     throw new InvalidDataException("Check the expected card and icon counts against the release catalogue.");
                 var paths = Directory.GetFiles(www, "*", SearchOption.AllDirectories)
                     .Where(p => Path.GetExtension(p) is ".png" or ".jpg" or ".webp" or ".gif")
                     .Select(p => Path.GetRelativePath(www,p).Replace('\\','/')).ToArray();
                 if (paths.Count(p=>p.StartsWith("rank-coins/shop-")) != 10) throw new InvalidDataException("Missing shop artwork.");
                 await Eval("window.releaseAssets=" + JsonSerializer.Serialize(paths) + ";window.cardIndex=" + manifest);
-                if (await Eval("SSEUniqueCatalog.length===491 && SSEUniqueCatalog.every(item=>Object.hasOwn(cardIndex,item.id))") != "true")
+                if (await Eval("SSEUniqueCatalog.length===515 && SSEUniqueCatalog.every(item=>Object.hasOwn(cardIndex,item.id))") != "true")
                     throw new InvalidDataException("Missing artwork IDs in the installed catalogue.");
                 var scream = Path.Combine(cache, map["Screamcatcher"] + ".webp");
                 if (args[2] == "fallback")
@@ -140,7 +140,7 @@ static class ReleaseArt
                 if (await Eval("brokenImages.length") != "0")
                     throw new InvalidDataException(await Eval("brokenImages.slice(0,5)"));
 
-                // Fixed mock economy makes seed 1001 pull Screamcatcher first.
+                // With this mock economy the first two items are Screamcatcher and Makoto.
                 // Do not change the release scripts or intercept image URLs.
                 await Eval("""
                     prices.league=leagueId();prices.fetchedAt=Date.now();prices.exaltedPerDivine=152;prices.chaosPerDivine=25;
@@ -165,6 +165,12 @@ static class ReleaseArt
                 var expected = args[2] == "fallback" ? "data:image/webp;base64," + Convert.ToBase64String(File.ReadAllBytes(Path.Combine(stage,"absent.webp")))
                     : "card-art/" + map["Screamcatcher"] + ".webp";
                 if (JsonSerializer.Deserialize<string>(shown) != expected) throw new InvalidDataException("Wrong Screamcatcher art.");
+                await Task.Delay(500);
+                await Eval("pick('[data-v-nextcard]').click()");
+                await Wait("readyArt('.uv-pull:not(.departing)[aria-label^=Makoto]')");
+                shown = await Eval("pick('.uv-pull:not(.departing) .uv-model img').getAttribute('src')");
+                if (JsonSerializer.Deserialize<string>(shown) != "card-art/" + map["Makoto"] + ".webp")
+                    throw new InvalidDataException("Wrong Makoto art.");
                 await Eval("pick('[data-v-skipcards]').click()");
                 await Wait("document.querySelectorAll('.uv-pack-pick .uv-model img').length===11 && [...document.querySelectorAll('.uv-pack-pick .uv-model img')].every(i=>i.naturalWidth>0)");
                 var orb = Path.Combine(cache, map["currency-divine"] + ".webp");
@@ -177,7 +183,7 @@ static class ReleaseArt
                     if (Convert.ToHexString(SHA256.HashData(bytes))[..24].ToLowerInvariant() != key)
                         throw new InvalidDataException("Failed cache verification: " + key);
                 }
-                Console.WriteLine($"PASS {asm.GetName().Version} {args[2]}, WebView2 {env.BrowserVersionString}, {map.Count} IDs, {paths.Length} images, Screamcatcher reveal, summary and cache repair.");
+                Console.WriteLine($"PASS {asm.GetName().Version} {args[2]}, WebView2 {env.BrowserVersionString}, {map.Count} IDs, {paths.Length} images, Screamcatcher and Makoto reveals, summary and cache repair.");
                 exit = 0;
             }
             catch (Exception error) { Console.Error.WriteLine(error); }

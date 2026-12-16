@@ -13,7 +13,7 @@ vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),ctx);
 vm.runInContext(app.slice(app.indexOf("function ninjaUniqueType("),app.indexOf("function poe1UniqueTablesFor(")),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
   "loadCatalog(); dialog = {isConnected:true}; "+
-  "window.test = { setIndex(data){cardArt=data}, catalogue, instantTurns, inventory, reward, pool, finishes, tradeCopies, priceTable, card, holoPalette, lootColour, artFor, artCentre, packCards, collectPack };"), ctx);
+  "window.test = { setIndex(data){cardArt=data}, catalogue, instantTurns, inventory, reward, pool, finishes, tradeCopies, priceTable, bestItemTable, mirrorTable, card, holoPalette, lootColour, artFor, artCentre, packCards, collectPack };"), ctx);
 const { inventory, reward, pool, packCards, collectPack, artFor } = ctx.window.test;
 // Transparent margins and faint shadows should not pull the print off centre.
 {
@@ -91,7 +91,7 @@ if(fs.existsSync(dir+"resources.props")){
   assert(fs.existsSync("rank-coins/mirror.js"));
 }
 assert.equal(ctx.window.SSEUniqueCatalog.length,pool.size);
-assert.ok(pool.size>=490);
+assert.equal(pool.size,515);
 // Match tools/import-poe2-data.cjs, which reads the final assignment as JSON.
 const exported = JSON.parse(data.split("window.SSEUniqueCatalog = ")[1].trim().replace(/;$/, ""));
 assert.deepEqual(exported.map(x=>x.id),[...pool.keys()]);
@@ -513,11 +513,37 @@ assert.equal(reward(212820000+exclusive.length,.05).finish,"holo");
 const {priceTable}=ctx.window.test, league="Conquerors of Wraeclast";
 const listed=(item,divine,extra={})=>({name:item.name,baseType:item.base,divine,listings:18,...extra});
 const feed=(...rows)=>({league,fetchedAt:Date.now(),tables:{UniqueArmours:rows}});
+// The catalogue extension follows the old serials, including the retired Voices numbers.
+{
+  const additions=exported.filter(item=>Number(prints[item.id].mark)>493);
+  assert.deepEqual(additions.map(item=>Number(prints[item.id].mark)),Array.from({length:24},(_,i)=>494+i));
+  assert.equal(prints.Makoto.mark,"501");
+  assert.equal(prints.Makoto.type,"Cursed Blade");
+  const tables={};
+  for(const item of additions){
+    const type=ctx.ninjaUniqueType(item.type);
+    assert.ok(type,item.id);
+    (tables[type]??=[]).push(listed(item,2));
+  }
+  const market=priceTable({league,fetchedAt:Date.now(),tables});
+  const boosted=[suite.bestItemTable(market,2),suite.bestItemTable(market,3)];
+  const mirror=suite.mirrorTable(market);
+  const atFloor=suite.mirrorTable(priceTable(feed(...additions.map(item=>listed(item,5)))));
+  for(const item of additions){
+    assert.equal(market.items.get(item.id)?.divine,2,item.name);
+    for(const table of [market,...boosted])assert.ok(table.items.get(item.id)?.weight>0,item.name);
+    assert.equal(market.brackets.ranges.filter(row=>row.ids?.includes(item.id)).length,1,item.name);
+    assert(!mirror.items.has(item.id));
+    assert.ok(atFloor.items.get(item.id)?.weight>0,item.name);
+    assert(!market.tradeIds.has(item.id));
+    for(const rank of [0,1])assert(card(pool.get(item.id),rank).includes("<b>"+prints[item.id].mark+"</b><i>/</i>517</span>"));
+  }
+}
 const apron=pool.get(id), row=(...rows)=>priceTable(feed(...rows)).items.get(id);
 const voicePrice=pool.get("Voices");
 const voiceTable=priceTable(feed(listed(voicePrice,1),listed(voicePrice,200,{variant:"4 sockets"}),listed(apron,500)));
 for(const rank of [0,1]){
-  assert(card(pool.get("The_Gnashing_Sash"),rank).includes("<b>402</b><i>/</i>493</span>"));
+  assert(card(pool.get("The_Gnashing_Sash"),rank).includes("<b>402</b><i>/</i>517</span>"));
 }
 for(const id of exclusive){
   const sticker="S"+String(exclusive.indexOf(id)+1).padStart(2,"0");

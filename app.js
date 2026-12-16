@@ -12559,6 +12559,8 @@ const bossJewelBases = new Map([
 const BOSS_UNID_CACHE = "poe2-exile-ledger-boss-unid-v1";
 const BOSS_UNID_TTL = 10 * 60 * 1000;
 const BOSS_UNID_KEEP = 60 * 60 * 1000;
+// The Cards catalogue now exceeds 512 uniques. Allow a full pass to survive a restart.
+const CARD_QUOTE_LIMIT = 1024;
 let uniqueQuotesLoaded = false, bossUnidTimer, bossSearchAfter = 0, bossUnidBlocked = false;
 const uniqueQuotes = new Map();
 // Name and base distinguish the three Grand Spectrums. Older dashboard
@@ -12593,7 +12595,7 @@ const cardTradeChecks = new Map();
 function knownJewel(name,base) {
   return !!base && (bossJewelBases.get(name) === base ||
     (name === "Grand Spectrum" && ["Ruby","Emerald","Sapphire"].includes(base)) ||
-    (name === "Heart of the Well" && base === "Diamond"));
+    (base === "Diamond" && (name === "Heart of the Well" || name === "Pale Sovereign's Demand")));
 }
 
 // Count all Cards requests, including retries, across tabs, leagues and restarts.
@@ -12667,7 +12669,7 @@ function loadUniqueQuotes() {
     const rows = JSON.parse(localStorage.getItem(BOSS_UNID_CACHE) || "[]");
     if (!Array.isArray(rows)) return;
     const now = Date.now();
-    for (const row of rows.slice(0,512)) {
+    for (const row of rows.slice(0,CARD_QUOTE_LIMIT)) {
       if (!row || typeof row.league !== "string" || !row.league.trim()) continue;
       const { league, name, amount, unit, listings, at, checkedAt=at } = row;
       // Older entries were unique by name, before Grand Spectrum was tracked.
@@ -12706,7 +12708,7 @@ function saveUniqueQuotes() {
         rows.push({league,name,base,unique:knownJewel(name,base)?undefined:true,...quote});
     }
     rows.sort((a,b)=>b.checkedAt-a.checkedAt);
-    localStorage.setItem(BOSS_UNID_CACHE, JSON.stringify(rows.slice(0,512)));
+    localStorage.setItem(BOSS_UNID_CACHE, JSON.stringify(rows.slice(0,CARD_QUOTE_LIMIT)));
   } catch { /* Keep the in-memory prices if the browser store is full. */ }
 }
 

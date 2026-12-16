@@ -402,7 +402,7 @@
     ["Windripper",["Windripper","Greatbow"]]
   ]);
   // Still allow these known gaps during startup. An unavailable feed is
-  // not evidence that 491 individual trade searches are needed.
+  // not evidence that every card needs an individual trade search.
   const knownGaps=new Set(["Belmunds_Bane","Palm_of_the_Dreamer","The_Gnashing_Sash","Thunderstep"]);
   const listingKey=(name,base,variant="")=>[name,base,variant].map(marketKey).join("|");
   function tradeValue(item){
@@ -4464,6 +4464,10 @@ void main(){
   function label(item) {
     return item.name + " · " + item.base;
   }
+  // Keep the original print searchable alongside the current league listing.
+  const listingAliasText=item=>listingAliases.get(item.id)?.join(" ") || "";
+  const matchesLabel=(item,query)=>label(item).toLowerCase().includes(query) ||
+    listingAliasText(item).toLowerCase().includes(query);
   function hint(item) {
     const lore = typeof poe2Items !== "undefined" && poe2Items?.lore?.[item.id];
     const lines = item.mods.map(m=>`<p>${esc(m)}</p>`);
@@ -7110,7 +7114,7 @@ void main(){
     shop.visible=[];
     for(const node of list.querySelectorAll("[data-sale]")){
       const row=shop.rows[node.dataset.sale];
-      const match=!query || label(row.item).toLowerCase().includes(query);
+      const match=!query || matchesLabel(row.item,query);
       if(node.hidden===match)node.hidden=!match;
       if(!match)continue;
       matched=true;
@@ -7419,7 +7423,7 @@ void main(){
     let matches=0;
     for(const btn of find("spares").children){
       const row=rows[btn.dataset.uvAdd];
-      const visible=!query || label(row.item).toLowerCase().includes(query);
+      const visible=!query || matchesLabel(row.item,query);
       if(btn.hidden===visible)btn.hidden=!visible;
       if(visible)matches++;
     }
@@ -7968,7 +7972,7 @@ void main(){
     for(const [slot,key] of book.slots){
       const {item,rank}=book.prints.get(key);
       if(!matchesFinish(item,rank,finish))continue;
-      if(needle && !searchKey([item.name,item.base,item.variant,item.type].join(" ")).includes(needle))continue;
+      if(needle && !searchKey([item.name,item.base,item.variant,item.type,listingAliasText(item)].join(" ")).includes(needle))continue;
       if(price && !values.has(key))values.set(key,printValue(item,rank,rates));
       slots.push({slot,value:values.get(key)});
     }
@@ -8170,7 +8174,7 @@ void main(){
       if(filtered && count && !count.byFinish.some((copies,i)=>
           copies?.length && canPull(item,i) && matchesFinish(item,i,group)))count=null;
       if(scope==="missing" ? count : scope!=="all" && !count)continue;
-      if(query && ![item.name,item.base,item.type,item.variant,...item.mods].join(" ").toLowerCase().includes(query))continue;
+      if(query && ![item.name,item.base,item.type,item.variant,...item.mods,listingAliasText(item)].join(" ").toLowerCase().includes(query))continue;
       if(!count){
         // Pick a real finish before adding a missing card to the catalogue.
         const rank=finishes.findIndex((_,i)=>canPull(item,i) && matchesFinish(item,i,group));
