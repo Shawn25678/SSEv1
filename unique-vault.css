@@ -866,6 +866,7 @@
    corners continue into fine metal rails along the black mirror. */
 #unique-vault .uv-verso{
   isolation:isolate;overflow:hidden;container-type:inline-size;border-radius:1.15% / .77%;
+  --back-light:calc(66% - var(--px) * .88 + var(--py) * .56) calc(15% + var(--py) * .56);
   box-shadow:0 12px 29px #000b,0 0 0 1px #100c09;
   --trim:#9a5130;--glow:#e79e6b;--tint:#170b09;
   --rail:linear-gradient(128deg,#28110b,#b2623c 5%,#f6bd8e 9%,#904324 13%,#240f09 22%,#08080b 30%,#77341e 38%,#dc8250 48%,#3d1e15 55%,#0d090b 67%,#9b4625 79%,#e69460 88%,#ffc097 92%,#3f1b10 99%);
@@ -873,7 +874,7 @@
 }
 #unique-vault .uv-verso .uv-ground{
   position:absolute;inset:1.05cqw;overflow:hidden;isolation:isolate;border-radius:.6cqw;
-  background:linear-gradient(122deg,#070709 9%,#17171c 22%,#060607 36%,#101014 58%,#020203 68%,#0b0b0e);
+  background:radial-gradient(ellipse at center,#0f1015,#040407 86%);
   box-shadow:0 0 0 .3cqw #090609;
 }
 #unique-vault .uv-verso .uv-seal,
@@ -894,15 +895,13 @@
   mask-image:linear-gradient(transparent 23%,black 29% 71%,transparent 77%);
 }
 #unique-vault .uv-verso .uv-logo-ink::after{
-  content:"";background:linear-gradient(118deg,transparent 24%,#bcc5d411 34%,transparent 39%,#e1edff0b 46%,#fff6e33d 48%,#e4eaff25 50%,transparent 61%,#ffffff0d 68%,transparent 75%)
-   var(--px,43%) calc(100% - var(--py,48%)) / 230% 149%;
+  content:"";background:radial-gradient(ellipse 77% 67% at var(--back-light),#eff5ff2c,#c7d8ed17 36%,transparent 86%);
   mix-blend-mode:screen;
 }
 #unique-vault .uv-verso.uv-struck .uv-logo-ink{display:none}
 #unique-vault .uv-ok-hand {
   display:block;position:absolute;inset:0;
-  background:linear-gradient(117deg,transparent 38%,#78f5ec20 47%,#ffe7a22e 49%,transparent 59%)
-    calc(100% - var(--px,46%)) var(--py,48%) / 250% 160%,
+  background:radial-gradient(ellipse 77% 67% at var(--back-light),#ffe7a226,#78f5ec10 40%,transparent 86%),
     var(--jester-hand,none) center/99% auto no-repeat,linear-gradient(#071617,#010506 30% 70%,#071617);
   box-shadow:inset 0 0 8cqw #000;
 }
@@ -918,7 +917,7 @@
 }
 #unique-vault .uv-verso::before{
   content:"";position:absolute;inset:0;z-index:1;border-radius:inherit;pointer-events:none;
-  background:linear-gradient(116deg,transparent 22%,#e3854a33 36%,transparent 40%,#ffca9177 48%,#fff2cdac 49%,#ee986245 51%,transparent 58%,#ffba8566 72%,transparent 85%) calc(100% - var(--px,46%)) var(--py,48%) / 242% 175% no-repeat;
+  background:radial-gradient(ellipse 92% 85% at var(--back-light),#fff2cdb0,#ffca9170 40%,#e3854a26 68%,transparent);
   mask-image:linear-gradient(#000 2.9%,transparent 4.9% 95.1%,#000 97.1%),linear-gradient(90deg,#000 3%,transparent 4.5% 95.5%,#000 97%);
   mix-blend-mode:color-dodge;opacity:.36;
 }
@@ -1131,10 +1130,6 @@
   filter:grayscale(1) brightness(.84);opacity:.45;
 }
 #unique-vault .uv-binder .uv-slot:not(.is-owned,.is-foil,:hover,:focus-visible) .uv-rim {opacity:.23;}
-#unique-vault .uv-binder .uv-slot:not(.is-owned,.is-foil,:hover,:focus-visible) .uv-crown span {display:none;}
-#unique-vault .uv-binder .uv-slot:not(.is-owned,.is-foil,:hover,:focus-visible) .uv-crown::after {
-  content:"???";position:relative;color:#c87528;font:500 8cqw/1 Georgia,serif;
-}
 /* The same print palette drives the small swatches and the full card. */
 #unique-vault [data-print="standard"] {--trim:#c36422;--glow:#ffbe51;--tint:#5c290f;--sample:linear-gradient(130deg,#fff3c2,#8f6640 40%,#4d3326 46%,#c39b6a 78%,#322014);}
 #unique-vault [data-print="holo"] {
@@ -1156,8 +1151,7 @@
 }
 #unique-vault .uv-card .uv-prism {
   --gleam:var(--rainbow);
-  background:radial-gradient(ellipse 52% 45% at var(--px) var(--py),#fffbedbd,transparent 74%),
-    linear-gradient(114deg,transparent 26%,#fff4 43%,#ffffe7cf 46%,#fff3 47%,transparent 52%,#fff6 55%,transparent 68%) calc(100% - var(--px)) calc(100% - var(--py))/245% 180%,
+  background:radial-gradient(ellipse 77% 67% at calc(100% - var(--px)) var(--py),#fffbed94,transparent 84%),
     var(--gleam) calc(100% - var(--px)) calc(100% - var(--py))/280% 160%;
   mix-blend-mode:screen;opacity:.32;
 }
@@ -1360,6 +1354,15 @@
 #unique-vault .uv-compare[data-tilting] .uv-holder {
   --rx:inherit;--ry:inherit;--px:inherit;--py:inherit;
 }
+/* Let foil trim and software highlights settle with the print. While
+   pointing, keep coordinates direct so the light tracks the cursor. */
+@property --px {syntax:"<percentage>";inherits:true;initial-value:36%}
+@property --py {syntax:"<percentage>";inherits:true;initial-value:40%}
+@media (prefers-reduced-motion:no-preference) {
+  #unique-vault :where(.uv-holder,.uv-card:not(.uv-turn > .uv-card)):where([data-print=holo],[data-print=gold],[data-back] .uv-holder):not([style*="--px:"]) {
+    transition:transform .19s ease-out,--px .28s ease-out,--py .28s ease-out;
+  }
+}
 #unique-vault .uv-compare[data-tilting] .uv-holder,
 #unique-vault .uv-stage .uv-holder[data-tilting] {
   transform:perspective(970px) rotateY(var(--ry)) rotateX(var(--rx));
@@ -1385,7 +1388,7 @@
 
 /* The registered foil sheet is also the fallback. Keep it and the ink
    legible when a browser does not provide an accelerated canvas. */
-#unique-vault .uv-card[data-pattern="cosmos"]:not(.uv-printed) .uv-prism {opacity:.16;}
+#unique-vault .uv-card[data-pattern="cosmos"]:not(.uv-printed) .uv-prism {opacity:.18;}
 #unique-vault .uv-card[data-pattern="cosmos"]:not(.uv-printed) .uv-paper {
   background:radial-gradient(ellipse at 47% 57%,color-mix(in srgb,var(--ink) 17%,#0e0e1e),color-mix(in srgb,var(--ink) 5%,#060610));
 }
@@ -1393,7 +1396,7 @@
 #unique-vault .uv-card[data-print="gold"]:not(.uv-printed) .uv-paper {background:radial-gradient(ellipse at center,#0c0b12,#04050a);}
 #unique-vault .uv-card[data-print="gold"]:not(.uv-printed) .uv-film::after {opacity:.42;}
 #unique-vault .uv-card[data-pattern="cosmos"]:not(.uv-printed) .uv-engrave::after {
-  opacity:.26;background-image:linear-gradient(119deg,transparent 39%,var(--glow) 50%,transparent 53%);
+  opacity:.2;background-image:radial-gradient(ellipse at center,var(--glow),transparent 60%);
 }
 /* The physical print includes the icon and its own masked reflections.
    Leave the simple ink layers intact until the first complete frame. */
@@ -1406,7 +1409,7 @@
 #unique-vault .uv-card.uv-printed .uv-subject {visibility:hidden;animation:none;}
 #unique-vault .uv-card .uv-engrave::after {
   content:"";position:absolute;inset:0;mix-blend-mode:color-dodge;opacity:.65;
-  background:linear-gradient(118deg,transparent 31%,#ffe8ba70 42%,#fff 47%,#98deffd0 50%,transparent 64%) calc(100% - var(--px)) calc(100% - var(--py))/290% 230%;
+  background:radial-gradient(ellipse at center,#fff7,#98deff33 31%,transparent 60%) var(--px) calc(100% - var(--py))/180% 155%;
 }
 @media (prefers-reduced-motion:no-preference) {
   #unique-vault .uv-forward .uv-engrave::after {animation:uv-lustre 1.4s 1.65s ease-out both;}
@@ -2159,9 +2162,7 @@
     linear-gradient(#0009,#0003 8%,#0003 14%,#000 23%,#0009 41%,#000d 60%,#0003 69% 91%,#0008);
   mask-composite:intersect;mix-blend-mode:screen;
   opacity:calc(.41 + var(--film-strength,0) * .48);
-  transition:opacity .35s ease-out;
 }
-#unique-vault [data-glint] .uv-resin-film {transition-duration:.045s}
 #unique-vault .uv-jacket .uv-resin-pair img {
   position:absolute;display:block;top:.45cqw;width:10.5%;height:auto;
   filter:drop-shadow(0 .6cqw .5cqw #0a0101) drop-shadow(0 0 .75cqw #ffac4c99);
@@ -2170,7 +2171,7 @@
 #unique-vault .uv-resin-right {right:.45cqw;transform:scaleX(-1) rotate(-9deg)}
 #unique-vault .uv-jacket .uv-resin-pair img.uv-resin-lower {top:auto;bottom:.45cqw;scale:1 -1}
 #unique-vault .uv-card:has(>.uv-jacket[data-sleeve=resin]):not(:has(>.uv-jacket[data-fit=loader])) .uv-credit {padding-inline:9cqw}
-#unique-vault .uv-jacket + .uv-jacket[data-fit=loader] b {opacity:.38}
+#unique-vault .uv-jacket + .uv-jacket[data-fit=loader] b {opacity:calc(.38 * var(--film-strength,0))}
 /* The trimmed edge extends beyond the rounded card, even on the inner sleeve. */
 #unique-vault .uv-jacket[data-fit=perfect] {inset:-1.03% -1.03% -.62%;--seal:max(1px,.31cqw)}
 #unique-vault .uv-jacket::before,#unique-vault .uv-jacket::after {
@@ -3558,14 +3559,24 @@
 }
 #unique-vault [data-sleeving=ready] .uv-sleeve-ghost .uv-jacket {background-color:transparent}
 #unique-vault .uv-jacket b {
-  opacity:var(--film-strength,0);transition:opacity .32s ease-out;
+  opacity:var(--film-strength,0);
   background:
-    linear-gradient(var(--film-angle,119deg),transparent 34%,#c1dbf011 42%,#e8f6ff47 47%,#ffffff7a 48.2%,#d4edff26 49.8%,transparent 52% 53%,#e3f2ff3d 54%,transparent 60%)
-      var(--film-x,50%) var(--film-y,42%)/230% 165%,
-    radial-gradient(ellipse 48% 27% at var(--film-x,50%) var(--film-y,42%),#fff2de42,transparent 96%);
+    radial-gradient(ellipse 77% 67% at var(--film-x,50%) var(--film-y,43%),#f1f7ff36,#e7f1fc22 26%,#cfe4fa0f 56%,transparent 85%),
+    radial-gradient(ellipse 88% 77% at 29% 7%,#dbebfa12,transparent 82%);
   mix-blend-mode:screen;
 }
-#unique-vault [data-glint] .uv-jacket b {transition-duration:.045s}
+/* Follow motion directly, then ease the light back to rest as it fades. */
+@property --film-x {syntax:"<percentage>";inherits:true;initial-value:46%}
+@property --film-y {syntax:"<percentage>";inherits:true;initial-value:44%}
+@property --film-angle {syntax:"<angle>";inherits:true;initial-value:118deg}
+@media(prefers-reduced-motion:no-preference){
+  #unique-vault .uv-jacket b,#unique-vault .uv-resin-film {
+    transition:opacity .24s ease-out,--film-x .28s ease-out,--film-y .28s ease-out,--film-angle .28s ease-out;
+  }
+  #unique-vault [data-glint] .uv-jacket b,#unique-vault [data-glint] .uv-resin-film {
+    transition:opacity .045s ease-out;
+  }
+}
 @media(prefers-reduced-motion:reduce){#unique-vault .uv-jacket b {display:none}}
 
 @container (min-width:611px){
@@ -3636,8 +3647,7 @@
 /* Keep keyboard focus attached to the moving card, even during a flip. */
 #unique-vault .uv-stage:focus-visible:has(.uv-card[data-look="mirror"]) {outline:none}
 #unique-vault .uv-stage:focus-visible .uv-turn:has(.uv-card[data-look="mirror"]) {outline:2px solid #b9e5ff;outline-offset:4px}
-/* Leave the name concealed on the checklist, with just the series
-   number stamped below the artwork until the card is inspected. */
+/* Keep the series number below the dimmed artwork on the checklist. */
 #unique-vault .uv-checklist .uv-slot:not(.is-owned,.is-foil,:hover,:focus-visible)
     .uv-imprint:is([data-collector^="S"],[data-collector^="M"])::after {
   content:attr(data-collector);visibility:visible;position:absolute;
@@ -4647,7 +4657,13 @@
   inset:calc(50% * (1 - var(--pocket-density)));
   scale:calc(var(--fit-scale,1) / var(--pocket-density));
 }
-/* A solid impression keeps the etched titles legible at binder scale. */
+/* Smooth the plastic seams before the pocket downsamples and tilts the
+   sleeve. Keep the print, lettering and full-size sleeves sharp. */
+#unique-vault .uv-book .uv-pocket>.uv-card>.uv-jacket {
+  filter:blur(calc(.42px * var(--pocket-density)));
+}
+/* Keep names readable on small cards, including missing collection entries. */
+#unique-vault .uv-checklist .uv-slot .uv-card[data-print] .uv-crown>span,
 #unique-vault .uv-pocket .uv-card[data-print][data-look] .uv-crown>span,
 #unique-vault .uv-pocket .uv-card[data-print] .uv-crown>span {
   filter:none;background:none;-webkit-text-fill-color:currentColor;color:var(--etch-ink,var(--cap-high));

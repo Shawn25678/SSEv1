@@ -300,7 +300,9 @@ assert.ok(css.includes("art/unique-reveal.png") && desktop.includes('"unique-rev
 const reveal = vault.slice(vault.indexOf("  function playOpening("),vault.indexOf("  function inspect("));
 assert.ok(reveal.includes("find(\"skip\")") && reveal.includes("reduced()"));
 assert.doesNotMatch(reveal,/\b(?:save|reward|unseal|testReward)\s*\(|\bstate\.logs\b/);
-assert.ok(css.includes('content:"???"') && css.includes(".uv-binder"));
+// Missing collection cards keep their real title before hover or focus.
+assert.match(css,/\.uv-checklist \.uv-slot [^{]*\.uv-crown>span[^{]*\{[^}]*-webkit-text-fill-color:currentColor/);
+assert.doesNotMatch(css,/content:"\?\?\?"|\.uv-slot:not\([^)]*\) \.uv-crown\s*>?\s*span\s*\{[^}]*(?:display:none|visibility:hidden)/);
 
 const {logs} = ctx.state;
 // Recording a kill must never roll for a pack, even on PoE 2.

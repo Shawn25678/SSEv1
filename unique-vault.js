@@ -3181,15 +3181,16 @@
     button.onpointermove=e=>{
       if(instantTurns() || e.pointerType==="touch")return;
       tilt(button,e);
-      if(!rank && !button.hasAttribute("data-back"))surface?.aim(button,e);
-      if(rank && !button.hasAttribute('data-back')){
+      const back=button.hasAttribute("data-back");
+      if(!rank && !back)surface?.aim(button,e);
+      else {
         const r=button.getBoundingClientRect();
-        press?.draw(scene,2*(e.clientX-r.left)/r.width-1,2*(e.clientY-r.top)/r.height-1);
+        press?.lightPull(scene,2*(e.clientX-r.left)/r.width-1,2*(e.clientY-r.top)/r.height-1,back);
       }
     };
     button.onpointerleave=()=>{
-      button.querySelector(".uv-holder")?.removeAttribute("style");
-      if(mirrorFoil(item) && !button.hasAttribute("data-back"))press?.draw(scene,0,0);
+      resetTilt(button.querySelector(".uv-holder"));
+      if((rank || button.hasAttribute("data-back")) && run===packRun && run.index===index)press?.release();
       surface?.center();
     };
     if(!find("soundpanel").open)run.alerts.cue(cue?.key);
@@ -4312,8 +4313,12 @@ void main(){
       '<span class="uv-turn">'+card(item,index,true)+cardBack(false,item===doubleResin)+'<i class="uv-cut-ends"></i></span></span>';
   }
 
-  // Reflect one broad overhead strip in the plastic. The angle determines
+  // Reflect a soft overhead light in the plastic. The angle determines
   // where the light falls. Motion controls its strength, never a free-running sweep.
+  const reflectionIdle=85;
+  // Slow mouse movements often arrive farther apart than the sleeve fade.
+  // Leave enough time between samples before returning the card to rest.
+  const tiltIdle=300;
   const reflections=new WeakMap();
   function dimSleeve(host){
     if(!host)return;
@@ -4322,7 +4327,8 @@ void main(){
     clearTimeout(last.timer);
     reflections.delete(host);
     host.removeAttribute("data-glint");
-    host.style.removeProperty("--film-strength");
+    for(const key of ["--film-strength","--film-x","--film-y","--film-angle"])
+      host.style.removeProperty(key);
   }
   function reflectSleeve(host,event,rect=host.getBoundingClientRect()){
     if(instantTurns() || !rect.width || !rect.height)return;
@@ -4354,15 +4360,26 @@ void main(){
     const grazing=Math.hypot(rx,ry);
     const falloff=Math.exp(-3.6*(rx+.55*ry+.08)**2);
     const power=(.20+.8*falloff)*(.52+grazing*.86)*Math.min(1,.24+speed);
-    host.style.setProperty("--film-x",(49-100*rx+34*ry).toFixed(2)+"%");
-    host.style.setProperty("--film-y",(44-115*ry).toFixed(2)+"%");
+    host.style.setProperty("--film-x",(50-100*rx+80*ry).toFixed(2)+"%");
+    host.style.setProperty("--film-y",(43+80*ry).toFixed(2)+"%");
     host.style.setProperty("--film-angle",(119+9*rx-15*ry).toFixed(1)+"deg");
     host.style.setProperty("--film-strength",power.toFixed(3));
     host.setAttribute("data-glint","");
     clearTimeout(prev?.timer);
-    reflections.set(host,{yaw,pitch,at:now,timer:setTimeout(()=>dimSleeve(host),85)});
+    reflections.set(host,{yaw,pitch,at:now,timer:setTimeout(()=>dimSleeve(host),reflectionIdle)});
   }
 
+  // CSS tilt also drives the foil trim and the software print. Keep the
+  // binder's inline faction colours when returning the print to rest.
+  const tiltTimers=new WeakMap();
+  function resetTilt(print){
+    // The live print still owns its position during the return stroke.
+    if(!print || print.hasAttribute("data-tilting"))return;
+    clearTimeout(tiltTimers.get(print));
+    tiltTimers.delete(print);
+    for(const key of ["--px","--py","--rx","--ry"])print.style.removeProperty(key);
+    if(!print.style.length)print.removeAttribute("style");
+  }
   function tilt(button,event,face=button) {
     const print=face.querySelector(".uv-holder,.uv-card");
     if (!print || instantTurns()) return;
@@ -4373,6 +4390,10 @@ void main(){
     print.style.setProperty("--py",y*100+"%");
     print.style.setProperty("--rx",(0.5-y)*13+"deg");
     print.style.setProperty("--ry",(x-0.5)*16+"deg");
+    if(print.dataset.print!=="standard" || view?.back || button.hasAttribute("data-back")){
+      clearTimeout(tiltTimers.get(print));
+      tiltTimers.set(print,setTimeout(()=>resetTilt(print),tiltIdle));
+    }
   }
   // Load only the requested local currency artwork, sharing the rank cache.
   // Set the source on the image directly to avoid large data URLs in HTML.
@@ -4467,6 +4488,7 @@ void main(){
     if(printPreview){
       const host=printPreview;
       printPreview=null;
+      dimSleeve(host);
       press?.clear(host);
       host.hidden=true;
       host.replaceChildren();
@@ -4788,10 +4810,6 @@ vec3 rainbow(float x){
   vec3 pair=mix(lowTint,highTint,bend*.5+.5);
   return mix(sourceTint,pair,.86*abs(bend))*(.74+.24*cos(phase+.35));
 }
-vec3 ribbon(float x,float w){
-  float d=fract(x+.5)-.5;
-  return rainbow(.53+d*.49/w)*gleam(d,w)+ivory*.23*gleam(d,w*.19);
-}
 // All prints use the same physical dimensions, so the engraving remains
 // on the card as the lighting and the shallow relief of the item move.
 float paperNoise(vec2 p){
@@ -4875,41 +4893,34 @@ void main(){
   float radius=length(p);
   float grain=hash(floor(uv*vec2(545.,818.)));
   if(verso){
-    // A dark, polished surface reflecting two strip lights and a soft window.
-    // Neither the finish nor the faction feeds this side of the print.
-    vec2 tiltLight=vec2(.53*lean.x-.36*lean.y,.21*lean.x+.45*lean.y);
-    vec2 q=p+tiltLight;
-    float beam=dot(p,vec2(.888,.462))+.068*p.y*p.y+tiltLight.x-.078;
-    float pane=gleam(beam+.328,.151)*(.7+.3*gleam(q.y+.14,.37));
-    float silk=gleam(beam-.052,.112)+.37*gleam(beam+.080,.045);
-    float strip=gleam(beam+.019,.024);
-    float razor=gleam(beam+.025,.005);
-    float rim=gleam(beam-.412,.105)*(.61+.39*sin(3.*q.y));
-    float soft=smoothstep(-.065,.02,beam)*gleam(beam-.02,.19);
-    float dusk=gleam(q.y+.5*q.x+.12,.78);
+    // The back and the sleeve reflect the same broad overhead light.
+    // p is in card widths, so the vertical offset includes the 3:2 aspect.
+    vec2 q=p+vec2(.44*lean.x-.28*lean.y,.105-.42*lean.y);
+    vec2 distanceToLight=q/vec2(.51,.67);
+    float pane=exp(-dot(distanceToLight,distanceToLight));
+    float centre=pane*pane;
     vec3 silver=vec3(.87,.923,1.),warm=vec3(1.,.866,.707);
-    vec3 black=vec3(.009,.010,.014)+vec3(.010,.011,.017)*dusk;
+    vec3 black=vec3(.012,.013,.019);
     float zone=1.-smoothstep(.31,.86,radius)*.29;
     float thin=gleam(length(p*vec2(1.,1.13))-.332,.092);
-    black+=silver*(pane*.071+silk*.047+soft*.128+strip*.029+rim*.076);
-    black+=warm*(.026*thin+.024*gleam(beam-.402,.026));
+    black+=silver*(.086*pane+.065*centre)+warm*.024*thin;
     black+=.009*(grain-.5);
     black*=zone;
     // Keep the supplied logo's red enamel and chisel marks. Raised edges
     // pick up a sharper reflection than the flat mirror beneath them.
     float facet=dot(normalize(vec3(relief*2.4+edge,.74)),normalize(vec3(lamp.x-.22,lamp.y-.10,.57)));
-    float spec=pow(sat(facet),18.);
+    float spec=pow(sat(facet),12.);
     float bevel=sat(length(relief)*2.15+.41*contour);
     float red=sat((ink.r-max(ink.g,ink.b))*3.3);
     float raised=smoothstep(.15,.77,tone);
     float grainLight=.15+.58*bevel+.55*raised;
-    vec3 metal=ink.rgb*(1.005+.075*silk)+ink.rgb*vec3(.17,.03,.008)*red;
-    metal+=warm*(.127*spec+.216*strip+.19*razor+.094*pane)*grainLight;
-    metal+=silver*(.166*soft+.087*rim+.033*silk)*(.23+.85*bevel+.5*raised);
-    metal+=vec3(.204,.037,.021)*red*(.22+strip+.41*soft);
+    vec3 metal=ink.rgb*(1.005+.075*pane)+ink.rgb*vec3(.17,.03,.008)*red;
+    metal+=warm*(.127*spec+.163*centre)*grainLight;
+    metal+=silver*.128*pane*(.23+.85*bevel+.5*raised);
+    metal+=vec3(.204,.037,.021)*red*(.22+.58*centre);
     vec3 peaks=max(metal-.82,.0);
     metal=min(metal,vec3(.82))+.18*(1.-exp(-5.55*peaks));
-    pixel=vec4(mix(black,metal,ink.a)+warm*contour*.035*silk,1.);
+    pixel=vec4(mix(black,metal,ink.a)+warm*contour*.035*pane,1.);
     return;
   }
   vec4 cut=texture(die,uv);
@@ -4928,10 +4939,11 @@ void main(){
   ground+=sourceTint*(.031+.026*sat(1.-radius));
   float travel=.33*lean.x-.61*lean.y;
   float split=dot(p,vec2(.92,-.46))+.78*travel-.04;
-  vec3 film=.093*ribbon(split,.19)+.13*ribbon(split+.28,.122)+.034*rainbow(v+angle);
+  // One wide reflection, with finer highlights confined to the raised art.
+  vec3 film=(.115*rainbow(.53+split*.84)+.033*ivory)*gleam(split,.39)+.027*rainbow(v+angle);
   float sweep=.9*local.x-.44*local.y+.85*travel+.063*reliefLight;
-  float band=gleam(sweep,.174),line=gleam(sweep+.03,.026);
-  float streak=gleam(sweep+.255,.086);
+  float band=gleam(sweep,.325),line=.47*gleam(sweep+.03,.134);
+  float streak=.38*gleam(sweep+.255,.216);
   vec3 glaze=mix(rainbow(.69+sweep*2.),ivory,.18);
   float glint=sat(.13+.61*bevel+.72*tone);
   float polish=.065+.37*band+.395*streak+.25*gleam(sweep-.31,.082);
@@ -4945,8 +4957,8 @@ void main(){
     vec2 q=p;
     float edgeFade=.26+.74*smoothstep(.054,.32,radius);
     float reflection=dot(q,vec2(.885,-.462))+.57*lean.x-.36*lean.y;
-    float bandLight=gleam(reflection,.192);
-    float flare=gleam(reflection+.265,.079);
+    float bandLight=gleam(reflection,.38);
+    float flare=.55*gleam(reflection+.265,.192);
     float shine=.28+.66*bandLight+.31*flare;
     vec3 gold=vec3(1.,.662,.294),silver=vec3(.767,.873,1.);
     vec3 base=vec3(.038,.032,.043),pigment=gold;
@@ -4984,7 +4996,7 @@ void main(){
     pigment=mix(pigment,sourceTint,tintMix);
     vec3 dyed=mix(field,sourceTint*luma(field)*1.16,tintMix);
     face=base+dyed*(.67+.33*edgeFade)+.015*(grain-.28)+sourceTint*.011;
-    float shineItem=gleam(sweep+.016,.068)+.54*gleam(sweep-.245,.101);
+    float shineItem=.92*gleam(sweep,.23);
     vec3 stamped=mix(ink.rgb,metal,.43+.13*gesture.z);
     metal=stamped+etch*(.085+.82*glint)+pigment*glint*(.079+.23*shineItem+.205*bevel+.206*spec);
     metal+=ivory*glint*(.204*line+.159*streak*bevel);
@@ -5003,9 +5015,9 @@ void main(){
     vec3 sight=reflect(normalize(vec3(q*.57,-1.)),sheetNormal);
     float horizon=dot(sight.xy,vec2(-.198,.980))+.076;
     float along=dot(sight.xy,vec2(.980,.198));
-    float sky=1.-smoothstep(-.035,.035,horizon);
-    float pane=gleam(horizon+.045,.156)*(.50+.50*gleam(along+.13,.29));
-    float highlight=gleam(horizon+.029,.054)*gleam(along+.13,.24);
+    float sky=1.-smoothstep(-.286,.286,horizon);
+    float pane=gleam(horizon+.045,.297)*(.50+.50*gleam(along+.13,.43));
+    float highlight=gleam(horizon+.029,.145)*gleam(along+.13,.35);
     float light=.027+(.072+.148*sky)*pane+.061*highlight;
     vec3 night=mix(vec3(.009,.016,.054),lowTint*.14+.012,smoothstep(-.43,.43,q.x-.45*q.y));
     face=night+sourceTint*(.044+.035*sky)+mix(vec3(.59,.71,.9),silver,sky)*light;
@@ -5062,8 +5074,9 @@ void main(){
     }
     vec3 foil=glimmer*(.46+.76*flash+.23*sheen+.26*rim+.37*spiral)
              +ivory*(.13*sheen+.23*flash+.10*rim+.16*spiral);
+    if(kind==1)foil+=pearl*(.13*flash+.05*sheen);
     float amount=cut.a*scatter;
-    face=mix(face,face*.14+foil,amount)+.068*backing*ribbon(split+.37,.14);
+    face=mix(face,face*.14+foil,amount)+.018*backing*rainbow(.45+split*.67)*gleam(split+.37,.27);
     metal+=foil*amount*(.09+.33*glint)+.038*pearl*glint*band;
   }
   // A short travelling thread of light on the inside edge of the silver.
@@ -5102,11 +5115,11 @@ void main(){
   // Mirror foil already has a reflection. Do not lay the diagonal foil gloss over it.
   if(kind==3){pixel=vec4(clamp(colour*shade,0.,1.),1.);return;}
   // The art window clips this reflection in both rendering paths.
-  float broad=gleam(split,.125);
-  float spark=gleam(split+.012,.025);
-  float finish=kind==1?.68+.1*gesture.z:.47;
-  vec3 lightTint=mix(rainbow(.57+split*2.55+.16*lean.y),ivory,.33);
-  vec3 glossBand=finish*(lightTint*(.12*broad+.065*gleam(split-.19,.042))+.15*ivory*spark);
+  float broad=gleam(split,.363);
+  float spark=gleam(split+.01,.19);
+  float finish=kind==1?.75+.12*gesture.z:.47;
+  vec3 lightTint=mix(rainbow(.57+split*.91+.12*lean.y),ivory,.29);
+  vec3 glossBand=finish*(lightTint*.152*broad+.063*ivory*spark);
   vec3 printInk=clamp(colour*shade,0.,1.);
   printInk+=(1.-printInk)*glossBand*(.68+.32*ink.a);
   pixel=vec4(printInk,1.);
@@ -5124,29 +5137,49 @@ void main(){
     gl.bindTexture(gl.TEXTURE_2D,plateTexture);
     const motion=matchMedia("(prefers-reduced-motion: reduce)");
     const events=new AbortController(),signal=events.signal;
-    let frame=0,previous=0,x=.27,y=-.08,vx=0,vy=0,aim=null,pivot=null,stopped=false;
-    let focus=null,contact=0,turning=null;
+    let frame=0,previous=0,x=0,y=0,vx=0,vy=0,aim=null,pivot=null,stopped=false;
+    let focus=null,turning=null,idleTimer,pull=null,hover=0;
     // One critically damped spring drives the reflection, pitch and cast shadow.
     // Updating from elapsed time keeps the feel consistent across refresh rates.
     function pose(target,ax,ay){
       const grid=target===find("compare");
       pivot=grid ? target : target.querySelector(".uv-holder");
       if(!pivot)return;
+      // The shader may finish loading mid-hover, after a software tilt.
+      if(tiltTimers.has(pivot))resetTilt(pivot);
       const style=pivot.style;
-      style.setProperty("--px",(50+ax*50).toFixed(1)+"%");
-      style.setProperty("--py",(50+ay*50).toFixed(1)+"%");
+      // Ease the rim light back to its resting position (36%, 40%)
+      // during the tilt return so it doesn't move a second time afterward.
+      style.setProperty("--px",(36+14*hover+ax*50).toFixed(1)+"%");
+      style.setProperty("--py",(40+10*hover+ay*50).toFixed(1)+"%");
       style.setProperty("--rx",(-ay*(grid?4:10)).toFixed(2)+"deg");
       style.setProperty("--ry",(ax*(grid?5:13)).toFixed(2)+"deg");
       style.setProperty("--sx",(-ax*(grid?5:16)).toFixed(1)+"px");
       style.setProperty("--sy",(10-ay*(grid?5:14)).toFixed(1)+"px");
       pivot.toggleAttribute("data-tilting",true);
     }
-    function rest(){
+    function rest(ease=false){
+      clearTimeout(idleTimer);
+      if(pull && pull.start==null)pull.start=performance.now();
       aim=focus=null;
       if(!pivot)return;
+      // Keep the same spring and velocity through a pause or a quick
+      // re-entry. Handing the tilt to CSS here would restart it at zero.
+      if(ease && view && !turning){
+        if(!frame)previous=performance.now();
+        return;
+      }
+      x=y=vx=vy=hover=0;
       pivot.removeAttribute("data-tilting");
-      for(const k of ["--rx","--ry","--px","--py","--sx","--sy"])pivot.style.removeProperty(k);
+      pivot.style.removeProperty("--sx");
+      pivot.style.removeProperty("--sy");
+      resetTilt(pivot);
       pivot=null;
+    }
+    function release(){rest(true);wake();}
+    function followPointer(){
+      clearTimeout(idleTimer);
+      idleTimer=setTimeout(release,tiltIdle);
     }
     function texture(bitmap,unit){
       gl.activeTexture(gl.TEXTURE0+unit);
@@ -5199,7 +5232,7 @@ void main(){
         gl.uniform3f(un.gesture,0,0,0);
         return 3;
       }
-      const rate=1-Math.exp(-.011*dt);
+      const rate=1-Math.exp(-(on ? .011 : .021)*dt);
       row.last=now;
       row.depth+=((on?1:0)-row.depth)*rate;
       row.x+=((on?focus.x:0)-row.x)*rate;
@@ -5308,15 +5341,16 @@ void main(){
       if(turning)return turning.panel;
       if(opening || shop)return null;
       if(!view){
+        if(pull?.start!=null)return pull.panel;
         if(focus)return focus.host;
-        if(printPreview && panels.get(printPreview)?.some(row=>row.index===2))return printPreview;
+        if(printPreview && panels.get(printPreview)?.some(row=>row.index===2 || row.depth))return printPreview;
         return [find("list"),find("owned")].find(host=>panels.get(host)?.some(row=>row.depth));
       }
       return find(view.comparing?"compare":"stage");
     }
     function wake(){
       if(frame||stopped||cardHidden()||!dialog.isConnected||gl.isContextLost())return;
-      const rear=turning?.rear??!!view?.back;
+      const rear=turning?.rear??view?.back??pull?.back??false;
       if(panels.get(active())?.some(row=>row.verso===rear&&row.bitmap))frame=requestAnimationFrame(move);
     }
     function move(now){
@@ -5324,9 +5358,9 @@ void main(){
       const target=active();
       if(!target||!panels.has(target)||stopped||!dialog.isConnected||cardHidden())return;
       const elapsed=now-previous;
-      if(elapsed<(turning||aim||!view?15:view.comparing?47:32)&&!instantTurns())return wake();
+      if(elapsed<(turning||aim||pivot||!view?15:view.comparing?47:32)&&!instantTurns())return wake();
       previous=now;
-      if(instantTurns()){rest();draw(target,.25,-.14);return;}
+      if(instantTurns()){pull=null;rest();draw(target,.25,-.14);return;}
       if(turning){
         draw(target,turning.lean,0,turning.rear);
         // Keep the foil alive while a card is held mid-turn.
@@ -5334,6 +5368,14 @@ void main(){
         return;
       }
       if(!view){
+        // Return the live pack print to the same light as a fresh reveal.
+        // SP particles continue on their own clock throughout the fade.
+        if(pull && target===pull.panel){
+          const t=smooth(0,280,now-pull.start);
+          draw(target,pull.x+(.25-pull.x)*t,pull.y+(-.14-pull.y)*t,pull.back);
+          if(t<1)wake();else pull=null;
+          return;
+        }
         for(const row of panels.get(target)){
           if(focus?.row===row || row.depth || target===printPreview)impression(row,.25,-.14);
         }
@@ -5341,20 +5383,25 @@ void main(){
         return;
       }
       const [tx,ty]=aim||[0,0];
-      const dt=Math.min(.085,elapsed*.001), rate=aim?21:13, decay=Math.exp(-rate*dt);
+      const dt=Math.min(.085,elapsed*.001), rate=aim?21:24, decay=Math.exp(-rate*dt);
       const dx=x-tx,dy=y-ty,cx=vx+rate*dx,cy=vy+rate*dy;
       x=tx+(dx+cx*dt)*decay;y=ty+(dy+cy*dt)*decay;
       vx=(vx-rate*cx*dt)*decay;vy=(vy-rate*cy*dt)*decay;
-      const settling=Math.abs(dx)+Math.abs(dy)+(Math.abs(vx)+Math.abs(vy))*.02>.0008;
+      const lightDelta=(aim?1:0)-hover;
+      hover+=lightDelta*(1-decay);
+      const settling=Math.abs(lightDelta)+Math.abs(dx)+Math.abs(dy)+(Math.abs(vx)+Math.abs(vy))*.02>.0008;
+      if(!aim && !settling)x=y=vx=vy=0;
       draw(target,x,y);
-      const tilt=smooth(0,155,now-contact);
-      if(aim && (settling||tilt<1))pose(target,x*tilt,y*tilt);
+      if(settling || (aim && !pivot))pose(target,x,y);
+      else if(!aim && pivot)rest();
       const live=panels.get(target).some(r=>!r.verso && ((r.index===2 && !motion.matches) || (focus?.row===r ? r.depth<.999 : r.depth>.001)));
-      if(settling || (aim && tilt<1) || (!view.back && live))wake();
+      if(settling || (!view.back && live))wake();
     }
     function turn(panel,pose){
       if(pose){
         if(!panels.has(panel))return;
+        if(pivot)rest();
+        if(pull?.panel===panel)pull=null;
         turning={...pose,panel};
       }else{
         if(turning?.panel!==panel)return;
@@ -5370,6 +5417,7 @@ void main(){
     }
     function clear(container){
       if(turning?.panel===container)turning=null;
+      if(pull?.panel===container)pull=null;
       panels.delete(container);rest();
       if(!panels.get(active())){cancelAnimationFrame(frame);frame=0;}
     }
@@ -5424,6 +5472,12 @@ void main(){
         wake();
         return true;
       },
+      lightPull(panel,ax,ay,back){
+        if(turning || !panels.has(panel))return;
+        pull={panel,x:ax,y:ay,back};
+        draw(panel,ax,ay,back);
+        followPointer();
+      },
       aim(target,event){
         if(instantTurns()||stopped||opening||gl.isContextLost())return false;
         const button=view?.comparing ? event.target.closest("[data-uv-compare]") : target;
@@ -5441,14 +5495,14 @@ void main(){
         }
         if(view){
           if(!rows?.some(row=>row.verso===!!view.back&&row.bitmap))return false;
+          if(view.back || rows.some(row=>!row.verso && row.index>0))followPointer();
           if(!frame)previous=performance.now()-16;
-          if(!aim){contact=performance.now();pose(target,0,0);}
           aim=[tx,ty];wake();return true;
         }
-        if(row)wake();
+        if(row){followPointer();wake();}
         return false;
       },
-      release(){rest();wake();}
+      release
     };
   }
 
@@ -6083,6 +6137,7 @@ void main(){
     }
     // Changing plastic leaves the same card, canvas and visible side in place.
     if(newCard || stage.dataset.sleeve!==sleeve || stage.dataset.fit!==fit || stage.dataset.loader!==loader){
+      dimSleeve(stage);
       stage.dataset.sleeve=sleeve;
       stage.dataset.fit=fit;
       stage.dataset.loader=loader;
@@ -9826,11 +9881,7 @@ void main(){
         if(!view?.comparing)press?.release(button);
         surface?.center();
         if (view?.comparing) surface?.clear();
-        const print=button.querySelector(".uv-holder,.uv-card");
-        if(print?.dataset.faction){
-          // The binder stores its static palette alongside the tilt.
-          for(const k of ["--px","--py","--rx","--ry"])print.style.removeProperty(k);
-        }else print?.removeAttribute("style");
+        resetTilt(button.querySelector(".uv-holder,.uv-card"));
         if (!view && tooltipTarget===button) hideHint();
       }
     });
