@@ -925,9 +925,9 @@
         showToast("Price or ownership changed. Check the updated offer.");
         return;
       }
-    }catch{
+    }catch(error){
       paintPullPrices();
-      showToast("Couldn’t save the sale. Your card and balance are unchanged.");
+      showToast(saveWarning(error)+" Your card and balance are unchanged.");
       return;
     }
     refresh(true);
@@ -4422,7 +4422,7 @@ void main(){
     const art=icon?' class="uv-money" data-orb="'+unit+'"':"";
     return '<span'+art+'>'+esc(label)+'</span>';
   }
-  const payout=(funds,n=1,style)=>walletOrder.filter(u=>funds[u]).map(u=>money(u,funds[u]*n/SCALE,style)).join(" + ");
+  const payout=(funds,n=1,style="balance")=>walletOrder.filter(u=>funds[u]).map(u=>money(u,funds[u]*n/SCALE,style)).join(" + ");
   function currencyArt(item) {
     if(pendingArt.has(item.id))return;
     pendingArt.add(item.id);
@@ -6462,6 +6462,9 @@ void main(){
     const target=quote?.bounty?find("bountymode"):id ? find("stock").querySelector('[data-buy="'+id+'"]') : find("checksale");
     target?.focus({preventScroll:true});
   }
+  function saveWarning(error) {
+    return error?.name==="QuotaExceededError" ? "SSE’s local storage is full." : "Couldn’t save.";
+  }
   function shopNote(text="") {
     const debt=shortfall(snapshot.funds);
     find(shop?.swapping?"walletnote":"shopnote").textContent=debt ?
@@ -6596,7 +6599,7 @@ void main(){
         if(!pending){pending=rows;draw("[data-edit]");return;}
         let ok;
         try{ok=commitExchange(pending);}
-        catch{shopNote("Couldn’t save. Your wallet is unchanged.");return;}
+        catch(error){shopNote(saveWarning(error)+" Your wallet is unchanged.");return;}
         pending=null;
         if(ok){picked.clear();model.count=0;}
         refresh(true);
@@ -7199,7 +7202,7 @@ void main(){
         ${quantityControl(product,quantity)}
         <div data-v-funding role="status"></div></div>
       </div>` :
-      `<h4>${wanted?"Turn in "+esc(quote.lines[0].item.name):"Sell "+quote.quantity+(quote.quantity===1?" card":" cards")}${mixedSale?"":" for "+payout(quote.credits,1,style)}?</h4>
+      `<h4>${wanted?"Turn in "+esc(quote.lines[0].item.name):"Sell "+quote.quantity+(quote.quantity===1?" card":" cards")}${mixedSale?"":" for "+payout(quote.credits,1,style)}</h4>
         ${warning?`<p class="uv-lastwarn">${wanted?"This will remove your last Standard copy and its sleeve.":"Selling the last copy removes that finish from your collection, including any binder placement and sleeve."} Unlocked sleeve designs stay yours.</p>`:""}
         ${quote.lines.some(line=>line.unfile.length)?'<p class="uv-lastwarn">This sale removes '+quote.lines.reduce((n,line)=>n+line.unfile.length,0)+' from the binder. Review the marked slots.</p>':""}
         <div class="uv-sale-list">${quote.lines.map(line=>`<div class="uv-review-row ${line.final?"uv-final":""}">
@@ -7240,8 +7243,8 @@ void main(){
     const {id,quote,payment}=shop.confirm;
     let ok;
     try { ok=id ? buyPack(id,payment) : sellCards(quote); }
-    catch {
-      find("shopnote").textContent="Couldn’t save. Your cards and balance are unchanged.";
+    catch (error) {
+      find("shopnote").textContent=saveWarning(error)+" Your cards and balance are unchanged.";
       return;
     }
     if(!ok) {

@@ -20,7 +20,7 @@ const start=app.indexOf("function activeGame()");
 vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),ctx);
 vm.runInContext(app.slice(app.indexOf("function ninjaUniqueType("),app.indexOf("function poe1UniqueTablesFor(")),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
- "loadCatalog();window.shop={chanceText,ratePercent,bestCurrencyOdds,pct,wheelPrizes,wheelSlices,spinIndex,claimSpin,dailyPrize,dailyBounties,bountyDay,quoteBounty,occupiedRanges,packRateRow,rateSummary,itemTableFor,rangeChance,refundOffers,acceptRefund,redeemReward,finishPercent,tablePrint,observeRows,holdPack,serial,jesterPack,claimJesterPack,shopProducts,doubleResin,dropInfo,canPull,nextPack,highDrop,burstStrength,burstColours,cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,stashTiles,stashEntries,stashStacks,pileWrappers,get market(){return market}};"),ctx);
+ "loadCatalog();window.shop={payout,chanceText,ratePercent,bestCurrencyOdds,pct,wheelPrizes,wheelSlices,spinIndex,claimSpin,dailyPrize,dailyBounties,bountyDay,quoteBounty,occupiedRanges,packRateRow,rateSummary,itemTableFor,rangeChance,refundOffers,acceptRefund,redeemReward,finishPercent,tablePrint,observeRows,holdPack,serial,jesterPack,claimJesterPack,shopProducts,doubleResin,dropInfo,canPull,nextPack,highDrop,burstStrength,burstColours,cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,stashTiles,stashEntries,stashStacks,pileWrappers,get market(){return market}};"),ctx);
 const t=ctx.window.shop;
 // Drawing the shelf must work with just Image, without creating a canvas or WebGL context.
 {
@@ -337,6 +337,9 @@ assert.equal(currencyRates().divine,undefined);
 // Formatting never changes the wallet, even when Max spends the final tick.
 assert.equal(t.numberText(28.17166528,"balance"),"28.17");
 assert.equal(t.numberText(.89999999,"balance"),"0.89");
+ctx.loadPoe2Script=()=>new Promise(()=>{});
+assert.match(t.payout({exalted:83365900000}),/>833\.65 Ex</);
+delete ctx.loadPoe2Script;
 assert.equal(t.amountText("exalted",5.71496212),"5.71 Ex");
 assert.equal(t.amountText("exalted",51550.97),"51,550.97 Ex");
 assert.equal(t.amountText("divine",.51611434,"needed"),"0.52 Div");
@@ -591,6 +594,72 @@ const price=(divine,rate=100,extra={},card=item)=>{
   tables:{UniqueArmour:[{name:card.name,baseType:card.base,variant:"",listings:9,marketAt:now,divine,...extra}]}};
  t.syncMarket();
 };
+// Real save path under WebView storage pressure. A single bulk sale can add
+// thousands of characters, even when the previous clock save still fit.
+{
+  const original=ctx.state, mockSave=ctx.save, priorPrices=ctx.prices;
+  const keys=app.slice(0,app.indexOf("const APP_VERSION"));
+  const saving=app.slice(app.indexOf("function save()"),app.indexOf("function restorePoe1WealthState("));
+  const [profile,backup,primary,icons]=vm.runInContext(
+    "(()=>{"+keys+"return [STORAGE_KEY,BOSS_PRICE_CACHE_KEY,PRICE_CACHE_KEY,ICON_CACHE_KEY]})()",ctx);
+  const feed="sse-poe2-card-feed-v1";
+  delete ctx.prices;t.syncMarket();
+  const others=[...t.pool.values()].filter(x=>x!==item && t.offerFor(x,0).ticks).slice(0,9);
+  const packs=Array.from({length:94},(_,i)=>box("standard",i+1));
+  for(let i=0;i<12;i++){
+    packs[i].uniqueBox.extraCards=Array.from({length:9},(_,j)=>box("standard",1000+i*10+j).uniqueBox);
+    packs[i].uniqueBox.bonus={seed:i+1,item:i<9?"currency-chaos":"currency-divine",finish:"standard",foil:false};
+  }
+  const cart=new Map([["Temporalis/standard",201],["currency-chaos/standard",8],["currency-divine/standard",2]]);
+  for(const other of others){
+    for(const finish of ["standard","holo"]){
+      const pack=box(finish,packs.length+1);
+      pack.uniqueBox.item=other.id;packs.push(pack);
+    }
+    cart.set(other.id+"/standard",1);
+  }
+  const initial=JSON.stringify({activeGame:"poe2",logs:[],notes:{keep:1},poe2Cards:{packs,slots:{0:"Temporalis/standard"}}});
+  const files=new Map([[profile,initial],[primary,"prices"],[icons,"icons"],[feed,"feed"]]);
+  let limit=0,writes=0;
+  ctx.localStorage={
+    getItem:key=>files.get(key)??null,removeItem:key=>files.delete(key),
+    setItem(key,value){
+      assert.equal(key,profile);
+      if(value.length+(files.get(backup)?.length||0)>limit)throw Object.assign(Error("full"),{name:"QuotaExceededError"});
+      writes++;files.set(key,value);
+    }
+  };
+  const useSave=beta=>vm.runInContext("(()=>{"+keys+"const standaloneBeta="+beta+";"+saving+"return save;})()",ctx);
+  const readBack=()=>{ctx.state=JSON.parse(files.get(profile));return stock();};
+  ctx.save=useSave(true);
+  readBack();delete ctx.state.notes;
+  const sale=t.quoteSale(cart,stock(),"stash");
+  assert.equal(sale.quantity,220);assert.equal(sale.last,9);
+  files.set(backup,"x".repeat(30000));limit=initial.length+30000;
+  assert(t.sellCards(sale));
+  const sold=readBack();
+  assert.equal(writes,1);assert(!files.has(backup));assert.equal(ctx.state.notes.keep,1);
+  assert.deepEqual({...sold.funds},{...sale.credits});
+  assert.equal(sold.counts.get(item.id).copies,1);
+  for(const x of others)assert.equal(sold.counts.get(x.id).byFinish[1].length,1);
+  assert(!t.sellCards(sale));
+  ctx.prices=market();ctx.save=useSave(false);
+  const sweep=["divine","chaos"].map(u=>t.quoteAll(u,"exalted",sold));
+  files.set(backup,"x".repeat(30000));limit=files.get(profile).length+30000;
+  assert(commitExchange(sweep));
+  const exchanged=readBack();
+  assert.equal(exchanged.funds.exalted,sold.funds.exalted+sweep[0].credit+sweep[1].credit);
+  assert.equal(exchanged.funds.divine,0);assert.equal(exchanged.funds.chaos,0);
+  assert(!commitExchange(sweep));assert.equal(writes,2);
+  assert(!files.has(backup));assert.equal(files.get(primary),"prices");assert.equal(files.get(icons),"icons");
+  const reverse=t.quoteAll("exalted","divine",exchanged);
+  limit=0;
+  assert.throws(()=>commitExchange(reverse),{name:"QuotaExceededError"});
+  assert.deepEqual({...stock().funds},{...exchanged.funds});
+  assert.equal(files.get(feed),"feed");assert.equal(writes,2);
+  assert.deepEqual({...readBack().funds},{...exchanged.funds});
+  ctx.state=original;ctx.save=mockSave;ctx.prices=priorPrices;delete ctx.localStorage;t.syncMarket();
+}
 // Blackbraid in the league snapshot is 0.1492 Div at 152.4 Ex per Div.
 // Pay the same 22.74 Ex per copy in inspect, bulk sales and saved receipts.
 {

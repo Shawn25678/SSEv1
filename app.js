@@ -1,4 +1,7 @@
 const STORAGE_KEY = "poe2-exile-ledger-v1";
+const PRICE_CACHE_KEY = "poe2-exile-ledger-prices-v1";
+const BOSS_PRICE_CACHE_KEY = "poe2-exile-ledger-boss-prices-v1";
+const ICON_CACHE_KEY = "poe2-exile-ledger-icons-v1";
 const APP_VERSION = window.sseStartup?.version || "";
 let closeWithGame = window.sseStartup?.closeWithGame === true;
 const standaloneBeta = window.sseStartup?.standalone === true;
@@ -599,6 +602,7 @@ if (standaloneBeta) state.poe2CardsEnabled = state.poe2CardsBetaEnabled !== fals
 applyTheme();
 
 function save() {
+  let data = state;
   if (standaloneBeta) {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
     saved.poe2Cards = state.poe2Cards;
@@ -610,10 +614,28 @@ function save() {
       if (row.uniqueBox && original?.uniqueBox && original.id === row.id &&
           original.uniqueBox.seed === row.uniqueBox.seed) original.uniqueBox = row.uniqueBox;
     }
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
-    return;
+    data = saved;
   }
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  const json = JSON.stringify(data);
+  try {
+    localStorage.setItem(STORAGE_KEY, json);
+  } catch (error) {
+    if (error?.name !== "QuotaExceededError" || (!standaloneBeta && activeGame() !== "poe2")) throw error;
+    // The dashboard caches share space with Cards, even in standalone mode.
+    // Reclaim the redundant price copy first. Retry the same snapshot, never
+    // the transaction, and let the caller roll back if it still won't fit.
+    for (const key of [BOSS_PRICE_CACHE_KEY, PRICE_CACHE_KEY, ICON_CACHE_KEY]) {
+      if (localStorage.getItem(key) === null) continue;
+      localStorage.removeItem(key);
+      try {
+        localStorage.setItem(STORAGE_KEY, json);
+        return;
+      } catch (retry) {
+        if (retry?.name !== "QuotaExceededError") throw retry;
+      }
+    }
+    throw error;
+  }
 }
 
 function restorePoe1WealthState(saved) {
@@ -4528,7 +4550,7 @@ function foldKey(name) {
 
 const iconCache = new Map();
 try {
-  const saved = JSON.parse(localStorage.getItem("poe2-exile-ledger-icons-v1") || "{}");
+  const saved = JSON.parse(localStorage.getItem(ICON_CACHE_KEY) || "{}");
   Object.entries(saved).forEach(([key, url]) => {
     if (key && url) iconCache.set(key, url);
   });
@@ -4547,7 +4569,7 @@ function rememberIcon(name, icon) {
     iconCache.forEach((url, key) => {
       dump[key] = url;
     });
-    localStorage.setItem("poe2-exile-ledger-icons-v1", JSON.stringify(dump));
+    localStorage.setItem(ICON_CACHE_KEY, JSON.stringify(dump));
   } catch {
     /* quota */
   }
@@ -5742,8 +5764,6 @@ function linkCatalogPrices() {
 
 const PRICE_REFRESH_MS = 60 * 60 * 1000;
 const PRICE_RETRY_MS = 3 * 60 * 1000;
-const PRICE_CACHE_KEY = "poe2-exile-ledger-prices-v1";
-const BOSS_PRICE_CACHE_KEY = "poe2-exile-ledger-boss-prices-v1";
 let catalogDiskStore = { version: 3, leagues: {} };
 
 function uniquePricedHits(map = prices.byName) {
@@ -6057,15 +6077,18 @@ function priceDiskJson(store) {
 
 function writePriceDisk(store) {
   catalogDiskStore = store;
+  // Keep the browser's backup within the same limit as the native copy.
+  let json;
   try {
-    localStorage.setItem(BOSS_PRICE_CACHE_KEY, JSON.stringify(store));
+    json = priceDiskJson(store);
+    if (!json) return;
+    localStorage.setItem(BOSS_PRICE_CACHE_KEY, json);
   } catch {
     /* quota — disk still gets a copy */
   }
-  if (window.chrome?.webview) {
+  if (json && window.chrome?.webview) {
     try {
-      const json = priceDiskJson(store);
-      if (json) chrome.webview.postMessage({ type: "price-cache-set", id: uid(), json });
+      chrome.webview.postMessage({ type: "price-cache-set", id: uid(), json });
     } catch {
       /* native host not ready */
     }
