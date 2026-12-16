@@ -5973,6 +5973,7 @@ void main(){
     view.back=false;
     area.hidden=false;
     find("back").textContent=packRun ? "Pack results" : tray==="index"?"Collection":tray==="cards"?"Card stash":"My binder";
+    find("tradeagain").hidden=mode!=="trade";
     area.scrollTop=0;
     view.context=mode==="earned" ? "Pack opened  ·  Added to collection" :
       mode==="trade" ? "Trade reward  ·  Added to collection" : "Item details";
@@ -7358,13 +7359,14 @@ void main(){
     const credit=row.credit ?? tradeCredit(row.item,row.rank);
     return spareEntry(row,deferArt)+'<span class="uv-trade-value">'+(credit?cardAmount(credit):"Unpriced")+'</span>';
   }
-  function openExchange() {
+  function openExchange({search="",sort="high",scrollTop=0}={}) {
     if (opening || view || exchange || shop || activeGame()!=="poe2") return;
     hideHint();surface?.clear();press?.release();
-    find("lookup").value="";
-    find("sort").value="high";
+    find("lookup").value=search;
+    find("sort").value=sort;
     listSpares();
     find("trade").showModal();
+    find("spares").scrollTop=scrollTop;
     find("lookup").focus({preventScroll:true});
   }
   function leaveExchange() {
@@ -7494,9 +7496,11 @@ void main(){
       find("warning").textContent="Prices or cards changed. Review the updated odds.";
       return;
     }
+    const tradeList={search:find("lookup").value,sort:find("sort").value,scrollTop:find("spares").scrollTop};
     leaveExchange();
     refresh(true);
     inspect(pool.get(result.item),result.foil,"trade",result.finish,undefined,inputs);
+    view.tradeList=tradeList;
   }
 
   // Only the location and sleeve of a print are saved here. The receipt
@@ -9559,6 +9563,7 @@ void main(){
                 ${finishes.map((f,i)=>`<button type="button" data-preview-rank="${i}">${f.name}</button>`).join("")}
               </div>
               <button type="button" class="uv-button" data-v-stats>Show stats</button>
+              <button type="button" class="uv-button uv-open" data-v-tradeagain hidden>Trade again</button>
               <button type="button" class="uv-button" data-v-checkunid hidden>Check trade</button>
             </div>
           </div>
@@ -9772,6 +9777,12 @@ void main(){
       }
     };
     find("back").onclick = leaveItem;
+    find("tradeagain").onclick=()=>{
+      if(view?.mode!=="trade" || opening || shop)return;
+      const list=view.tradeList;
+      leaveItem();
+      openExchange(list);
+    };
     find("all").onclick = ()=>compare(true);
     find("previews").onclick=event=>{
       const button=event.target.closest("[data-preview-rank]");

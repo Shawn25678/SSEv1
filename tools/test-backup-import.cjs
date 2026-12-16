@@ -11,7 +11,8 @@ const context = vm.createContext({
   migrateTheme: t => t || {}, applyTheme() {}, render() {}, syncAppScale() { sizeSyncs++; },
   localStorage: { setItem(key, value) { if (failSave) throw Error('quota'); stored = value; } }
 });
-vm.runInContext(source.slice(source.indexOf('const CARD_PACK_ODDS'),source.indexOf('const CARD_SLEEVES')),context);
+vm.runInContext(source.slice(source.indexOf('const CARD_PACK_ODDS'),source.indexOf('const cardRestoreNotice')),context);
+vm.runInContext(source.slice(source.indexOf('function validRewardClaim('),source.indexOf('const CARD_SLEEVES')),context);
 vm.runInContext(fn, context);
 vm.runInContext(source.slice(source.indexOf('function restorePoe1WealthState('), source.indexOf('function uid(')), context);
 for (const invalid of [null, [], {}, { logs: {} }, { logs: [null] }, { logs: [{ drops: {} }] }, { logs: [{ drops: [null] }] }, { logs: [], hunted: {} }, { logs: [], customBosses: [null] }, { logs: [], theme: [] }]) {
@@ -76,6 +77,23 @@ for (const packMisses of [-1, 6, 1.5, "4"]) {
   assert.throws(()=>context.readCardBackup({sseCardBackup:1,poe2Cards:{packs:[],packMisses}}), /Invalid card progress/);
 }
 const file={json:JSON.stringify(snapshot),path:'cards.json'};
+// Run startup in script order. A test that calls restoreResetCards only after
+// all declarations are initialized cannot catch an early read of the odds.
+const boot=source.slice(0,source.indexOf('\napplyTheme();'))+
+  source.slice(source.indexOf('function restorePoe1WealthState('),source.indexOf('function uid('))+
+  source.slice(source.indexOf('function recordBossKill('),source.indexOf('const CARD_SLEEVES'))+fn+
+  '\n;({notice:cardRestoreNotice,loaded:state.poe2Cards})';
+for(const standalone of [true,false])for(const packMisses of [0,5]){
+  const cards={...queued,packMisses};
+  const window={sseStartup:{standalone},sseCardRestore:{path:file.path,json:JSON.stringify({sseCardBackup:1,poe2Cards:cards})}};
+  let saved=null;
+  const localStorage={getItem:()=>saved,setItem:(key,value)=>{saved=value;}};
+  const result=vm.runInNewContext(boot,{window,localStorage});
+  assert.match(result.notice,/^Cards restored/);
+  assert.deepEqual(JSON.parse(saved),{poe2Cards:cards});
+  assert.deepEqual(JSON.parse(JSON.stringify(result.loaded)),cards);
+  assert(!('sseCardRestore' in window));
+}
 context.localStorage.getItem=()=>stored;
 stored=null;
 assert.match(context.restoreResetCards(file),/restored/);

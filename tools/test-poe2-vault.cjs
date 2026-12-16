@@ -7,6 +7,7 @@ const vault = fs.readFileSync("unique-vault.js", "utf8");
 const data = fs.readFileSync("unique-vault-data.js", "utf8");
 const ctx = vm.createContext({ window: {}, state: {logs:[], activeGame:"poe2"}, cardCacheReady:()=>true });
 vm.runInContext(data, ctx);
+vm.runInContext(app.slice(app.indexOf("const CARD_PACK_ODDS"),app.indexOf("const cardRestoreNotice")),ctx);
 vm.runInContext(app.slice(app.indexOf("function recordBossKill("), app.indexOf("async function openUniqueVault")), ctx);
 const start = app.indexOf("function activeGame()");
 vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),ctx);

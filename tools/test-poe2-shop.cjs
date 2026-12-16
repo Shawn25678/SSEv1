@@ -13,6 +13,7 @@ const ctx=vm.createContext({
   save(){if(fail)throw Error("full");saved=JSON.stringify(ctx.state);}
 });
 vm.runInContext(read("unique-vault-data.js"),ctx);
+vm.runInContext(app.slice(app.indexOf("const CARD_PACK_ODDS"),app.indexOf("const cardRestoreNotice")),ctx);
 vm.runInContext(app.slice(app.indexOf("function recordBossKill("),app.indexOf("async function openUniqueVault")),ctx);
 const escapeStart=app.indexOf("function esc(value)");
 vm.runInContext(app.slice(escapeStart,app.indexOf("\n}",escapeStart)+2),ctx);

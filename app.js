@@ -595,6 +595,9 @@ function applyTheme() {
   }
 }
 
+// Backup validation needs the roll count before loadState runs.
+// Each of the six ten-minute slots is equally likely to be the first win.
+const CARD_PACK_ODDS = [1/6, 1/5, 1/4, 1/3, 1/2, 1];
 const cardRestoreNotice = restoreResetCards(window.sseCardRestore);
 delete window.sseCardRestore;
 let state = loadState();
@@ -2227,8 +2230,6 @@ function recordBossKill(log) {
 // Track elapsed runtime, never a wall-clock timestamp from a previous session.
 // The desktop WebView starts with SSE and stays loaded when parked in the tray.
 const CARD_INTERVAL = 10 * 60 * 1000;
-// Each of the six ten-minute slots is equally likely to be the first win.
-const CARD_PACK_ODDS = [1/6, 1/5, 1/4, 1/3, 1/2, 1];
 function cardPackMisses() {
   const n = state.poe2Cards?.packMisses;
   return Number.isInteger(n) && n >= 0 && n < CARD_PACK_ODDS.length ? n : 0;

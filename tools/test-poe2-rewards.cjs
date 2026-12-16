@@ -17,6 +17,7 @@ const ctx=vm.createContext({
   },
   save(){if(full)throw Error("full");saved=JSON.stringify(ctx.state);}
 });
+vm.runInContext(app.slice(app.indexOf("const CARD_PACK_ODDS"),app.indexOf("const cardRestoreNotice")),ctx);
 vm.runInContext(app.slice(app.indexOf("function recordBossKill("),app.indexOf("async function openUniqueVault")),ctx);
 const a=app.indexOf("function activeGame()");
 vm.runInContext(app.slice(a,app.indexOf("\n}",a)+2),ctx);
