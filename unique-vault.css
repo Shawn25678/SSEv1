@@ -874,16 +874,20 @@
 }
 #unique-vault .uv-verso .uv-ground{
   position:absolute;inset:1.05cqw;overflow:hidden;isolation:isolate;border-radius:.6cqw;
-  background:radial-gradient(ellipse at center,#0f1015,#040407 86%);
+  background:radial-gradient(ellipse at center,#090a0b,#010103 86%);
   box-shadow:0 0 0 .3cqw #090609;
 }
 #unique-vault .uv-verso .uv-seal,
 #unique-vault .uv-verso .uv-logo-ink,
 #unique-vault .uv-verso .uv-cover,
 #unique-vault .uv-verso .uv-ground::after,
-#unique-vault .uv-verso .uv-logo-ink::after {position:absolute;display:block;inset:0;width:100%;height:100%;pointer-events:none}
+#unique-vault .uv-verso .uv-ground::before {position:absolute;display:block;inset:0;width:100%;height:100%;pointer-events:none}
 #unique-vault .uv-verso .uv-ground::after{
-  content:"";background:linear-gradient(0deg,#02020373,transparent 20% 80%,#02020373);
+  /* Broad, faint edge reflections keep the glass black between glints. */
+  content:"";background:
+    radial-gradient(ellipse 78% 45% at 22% -6%,#dceaff1c,#bad9ff08 55%,transparent 89%),
+    radial-gradient(ellipse 66% 38% at 86% 105%,#b8d5ff17,#a9cbff06 53%,transparent 88%),
+    linear-gradient(0deg,#02020373,transparent 20% 80%,#02020373);
   box-shadow:inset 0 0 5cqw 1.5cqw #010104b8;
 }
 #unique-vault .uv-verso .uv-logo-ink{
@@ -894,15 +898,11 @@
   background:var(--poe-brand) center / 145% auto no-repeat;
   mask-image:linear-gradient(transparent 23%,black 29% 71%,transparent 77%);
 }
-#unique-vault .uv-verso .uv-logo-ink::after{
-  content:"";background:radial-gradient(ellipse 77% 67% at var(--back-light),#eff5ff2c,#c7d8ed17 36%,transparent 86%);
-  mix-blend-mode:screen;
-}
+#unique-vault .uv-verso .uv-ground::before {content:"";z-index:1;opacity:calc(var(--film-strength,0) * 1.14)}
 #unique-vault .uv-verso.uv-struck .uv-logo-ink{display:none}
 #unique-vault .uv-ok-hand {
   display:block;position:absolute;inset:0;
-  background:radial-gradient(ellipse 77% 67% at var(--back-light),#ffe7a226,#78f5ec10 40%,transparent 86%),
-    var(--jester-hand,none) center/99% auto no-repeat,linear-gradient(#071617,#010506 30% 70%,#071617);
+  background:var(--jester-hand,none) center/99% auto no-repeat,linear-gradient(#071617,#010506 30% 70%,#071617);
   box-shadow:inset 0 0 8cqw #000;
 }
 #unique-vault .uv-ok-hand::after {
@@ -1149,16 +1149,6 @@
 #unique-vault .uv-card .uv-engrave {
   opacity:.96;mix-blend-mode:screen;
 }
-#unique-vault .uv-card .uv-prism {
-  --gleam:var(--rainbow);
-  background:radial-gradient(ellipse 77% 67% at calc(100% - var(--px)) var(--py),#fffbed94,transparent 84%),
-    var(--gleam) calc(100% - var(--px)) calc(100% - var(--py))/280% 160%;
-  mix-blend-mode:screen;opacity:.32;
-}
-#unique-vault .uv-card .uv-prism::after {
-  position:absolute;content:"";inset:0;mix-blend-mode:color-dodge;opacity:.56;
-  background:repeating-linear-gradient(117deg,#fff6 0 .25px,transparent .7px 2px);
-}
 #unique-vault .uv-card[data-print="standard"] :is(.uv-prism,.uv-engrave) {display:none;}
 /* The foil is clipped to the illustration. Only the stationary metal and
    lettering pick up the same palette outside the art window. */
@@ -1178,8 +1168,6 @@
 #unique-vault .uv-card[data-print="holo"] {--plaque:var(--ink-header,none);}
 #unique-vault .uv-card[data-print="gold"] {--plaque:hue-rotate(19deg) saturate(1.28) brightness(1.36);}
 @media (prefers-reduced-motion:no-preference) {
-  #unique-vault :is(.uv-stage,.uv-compare button):not(:hover) .uv-prism {animation:uv-lustre 4s ease-in-out alternate infinite;}
-  #unique-vault .uv-forward .uv-prism {animation:uv-lustre 1.4s 1.65s ease-out both;}
   @keyframes uv-lustre {from {background-position:0% 5%;} to {background-position:100% 96%;}}
 }
 @media (prefers-reduced-motion:reduce) {
@@ -1388,9 +1376,8 @@
 
 /* The registered foil sheet is also the fallback. Keep it and the ink
    legible when a browser does not provide an accelerated canvas. */
-#unique-vault .uv-card[data-pattern="cosmos"]:not(.uv-printed) .uv-prism {opacity:.18;}
-#unique-vault .uv-card[data-pattern="cosmos"]:not(.uv-printed) .uv-paper {
-  background:radial-gradient(ellipse at 47% 57%,color-mix(in srgb,var(--ink) 17%,#0e0e1e),color-mix(in srgb,var(--ink) 5%,#060610));
+#unique-vault .uv-card[data-print="holo"]:not(.uv-printed) .uv-paper {
+  background:radial-gradient(ellipse at 47% 57%,color-mix(in srgb,var(--ink) 19%,#101022),color-mix(in srgb,var(--ink) 5.6%,#070712));
 }
 #unique-vault .uv-card[data-pattern="cosmos"]:not(.uv-printed) .uv-engrave {opacity:.8;}
 #unique-vault .uv-card[data-print="gold"]:not(.uv-printed) .uv-paper {background:radial-gradient(ellipse at center,#0c0b12,#04050a);}
@@ -1403,8 +1390,7 @@
 #unique-vault .uv-card.uv-printed[data-print] .uv-engrave {
   opacity:1;mix-blend-mode:normal;
 }
-#unique-vault .uv-card.uv-printed[data-print] .uv-engrave::after,
-#unique-vault .uv-card.uv-printed .uv-prism {display:none;animation:none;}
+#unique-vault .uv-card.uv-printed[data-print] .uv-engrave::after {display:none;animation:none;}
 /* Preserve the image box for sizing without painting a second item. */
 #unique-vault .uv-card.uv-printed .uv-subject {visibility:hidden;animation:none;}
 #unique-vault .uv-card .uv-engrave::after {
@@ -1727,6 +1713,37 @@
 #unique-vault .uv-number b{font-weight:600;color:var(--glow)}
 #unique-vault .uv-number i{margin:0 .7cqw;font-style:normal;color:var(--trim);opacity:.77}
 #unique-vault .uv-number>span{font:600 2.77cqw/1 'Segoe UI',Arial,sans-serif;letter-spacing:.45cqw;color:var(--trim);margin-right:1.8cqw}
+/* Stamp both sides of the credit strip. Neutral prints take their metal
+   from the frame. The 67 promo, SP and Mirror keep their own finishes. */
+#unique-vault .uv-card:is([data-print="standard"],[data-print="holo"]):not(:has(>.uv-series-67)) .uv-credit {
+  --metal-ink:var(--ink);
+  --polish:color-mix(in srgb,var(--metal-ink) 37%,white);
+  --stamp:color-mix(in srgb,var(--metal-ink) 72%,white);
+  --cut:color-mix(in srgb,var(--metal-ink) 65%,#141622);
+  --reflection:calc(var(--px) * 1.1 + var(--py) * .28 - 18%);
+  background:
+    linear-gradient(transparent 94%,#05060abc 96%,var(--cut) 100%),
+    radial-gradient(ellipse 44% 175% at calc(100% - var(--reflection)) -32%,color-mix(in srgb,var(--polish) 19%,transparent),transparent 85%),
+    repeating-linear-gradient(176deg,#ffffff0a 0 .1cqw,transparent .16cqw .48cqw),
+    linear-gradient(105deg,color-mix(in srgb,var(--metal-ink) 23%,#070812),#09090e 48%,color-mix(in srgb,var(--metal-ink) 14%,#070810));
+  &::before {background:linear-gradient(90deg,var(--cut),var(--polish) calc(100% - var(--reflection)),var(--cut))}
+  & :is(.uv-affiliation>span:last-child,.uv-number,.uv-number>*,.uv-setline) {color:var(--stamp);text-shadow:none}
+  @media (forced-colors:none) {
+    & :is(.uv-affiliation>span:last-child,.uv-number,.uv-setline) {
+      background:
+        linear-gradient(112deg,transparent 34%,#fff5 41%,white 46%,#fff8 49%,transparent 55%) var(--reflection) 0 / 205% 100%,
+        linear-gradient(var(--cut) 3%,var(--stamp) 20%,var(--polish) 30%,white 37%,var(--metal-ink) 48%,var(--cut) 53%,var(--metal-ink) 59%,var(--polish) 76%,var(--stamp) 90%);
+      background-clip:text;-webkit-text-fill-color:transparent;
+    }
+    @container (min-width:206px) {
+      & :is(.uv-affiliation>span:last-child,.uv-printcode) {
+        filter:drop-shadow(0 -.23cqw .055cqw #000) drop-shadow(0 .18cqw .055cqw color-mix(in srgb,var(--metal-ink) 42%,transparent));
+      }
+    }
+  }
+}
+#unique-vault .uv-card[data-print="standard"][data-faction="neutral"] .uv-credit {--metal-ink:#ffaf49}
+#unique-vault .uv-card[data-print="holo"][data-faction="neutral"] .uv-credit {--metal-ink:#9ec9fa}
 #unique-vault .uv-card:has(.uv-model[data-base-art])::after{display:none}
 #unique-vault .uv-binder .uv-slot:not(.is-owned,.is-foil,:hover,:focus-visible) .uv-imprint{visibility:hidden}
 
@@ -1751,7 +1768,6 @@
 #unique-vault .uv-card[data-print="gold"]:not(.uv-printed) .uv-paper{
  background:radial-gradient(ellipse 84% 14% at 70% 41%,#7b298e96,transparent),linear-gradient(143deg,#080611 12%,#0f293c 25%,#0d1525 31%,#372658 38%,#07141e 52%,#15546a 60%,#110f24 70%);
 }
-#unique-vault .uv-card[data-print="gold"]:not(.uv-printed) .uv-prism{opacity:.36;--gleam:var(--film)}
 #unique-vault .uv-binder .uv-slot:not(.is-owned,.is-foil,:hover,:focus-visible) :is(.uv-engrave,.uv-prism,.uv-film::after){display:none}
 #unique-vault .uv-binder .uv-slot:not(.is-owned,.is-foil,:hover,:focus-visible) .uv-card.uv-printed .uv-subject{visibility:visible}
 #unique-vault .uv-binder .uv-slot:not(.is-owned,.is-foil,:hover,:focus-visible) .uv-film::after{display:none}
@@ -1932,7 +1948,6 @@
 #unique-vault .uv-card[data-print="gold"][data-look]:not(.uv-printed) .uv-engrave canvas{opacity:0}
 #unique-vault .uv-card[data-print="gold"][data-look]:not(.uv-printed) .uv-engrave::after{opacity:.13}
 #unique-vault .uv-card[data-print="gold"][data-look]:not(.uv-printed) .uv-subject{z-index:1;filter:drop-shadow(0 0 .65cqw color-mix(in srgb,var(--flash-tint) 50%,transparent)) brightness(1.09)}
-#unique-vault .uv-card[data-print="gold"][data-look]:not(.uv-printed) .uv-prism{opacity:.11}
 #unique-vault .uv-card[data-print="gold"][data-look]:not(.uv-printed) .uv-film::after{opacity:.56}
 /* Settings share the print plate's coordinates. The largest ruby is
    50 x 68 on a 1000 x 360 plate. Light stays inside its cut edges. */
@@ -3558,6 +3573,16 @@
   background-color:#b5daff13;box-shadow:0 9px 19px #02061170,inset 0 0 12px #bbdafa27;
 }
 #unique-vault [data-sleeving=ready] .uv-sleeve-ghost .uv-jacket {background-color:transparent}
+/* One soft light follows motion on the exposed surface. Keep the foil
+   pattern and black glass visible when the light has faded. */
+#unique-vault .uv-card:has(>.uv-jacket) .uv-prism,
+#unique-vault .uv-verso:has(>.uv-jacket) .uv-ground::before {display:none}
+#unique-vault .uv-prism,#unique-vault .uv-ground::before {
+  opacity:var(--film-strength,0);
+  background:radial-gradient(ellipse 72% 56% at var(--film-x,50%) var(--film-y,43%),
+    #f6faff66,color-mix(in srgb,var(--ink-high,#cfe3ff) 26%,transparent) 29%,#cfe4fa10 66%,transparent);
+  mix-blend-mode:screen;
+}
 #unique-vault .uv-jacket b {
   opacity:var(--film-strength,0);
   background:
@@ -3570,14 +3595,18 @@
 @property --film-y {syntax:"<percentage>";inherits:true;initial-value:44%}
 @property --film-angle {syntax:"<angle>";inherits:true;initial-value:118deg}
 @media(prefers-reduced-motion:no-preference){
-  #unique-vault .uv-jacket b,#unique-vault .uv-resin-film {
+  #unique-vault .uv-jacket b,#unique-vault .uv-resin-film,
+  #unique-vault .uv-prism,#unique-vault .uv-ground::before {
     transition:opacity .24s ease-out,--film-x .28s ease-out,--film-y .28s ease-out,--film-angle .28s ease-out;
   }
-  #unique-vault [data-glint] .uv-jacket b,#unique-vault [data-glint] .uv-resin-film {
+  #unique-vault [data-glint] .uv-jacket b,#unique-vault [data-glint] .uv-resin-film,
+  #unique-vault [data-glint] .uv-prism,#unique-vault [data-glint] .uv-ground::before {
     transition:opacity .045s ease-out;
   }
 }
-@media(prefers-reduced-motion:reduce){#unique-vault .uv-jacket b {display:none}}
+@media(prefers-reduced-motion:reduce){
+  #unique-vault .uv-jacket b,#unique-vault .uv-prism,#unique-vault .uv-ground::before {display:none}
+}
 
 @container (min-width:611px){
   #unique-vault [data-pack=mirror] .uv-pack-spread {
@@ -3611,8 +3640,8 @@
   --glow:#d8edff;--trim:#9cc0eb;--tint:#303b60;
   --body-ink:#1f2d51;--pinline:#bbd9ff;
   --metal:linear-gradient(126deg,#435580,#d7fffc 8%,#f8fcff 16%,#7f83bf 26%,#cff7ff 38%,#716da2 49%,#fff1c6 57%,#92d5fc 68%,#544b81 77%,#f3eaff 88%,#7085aa);
-  --flat-look:linear-gradient(161deg,#101632 5%,#293a5d 24%,#61779b 38%,
-    #465b7a 43%,#18253c 49%,color-mix(in srgb,var(--ink) 10%,#0c1129) 70%,#191637);
+  --flat-look:linear-gradient(191deg,#111833 18%,color-mix(in srgb,var(--ink-low) 34%,#1b2543) 27%,
+    color-mix(in srgb,var(--ink) 53%,#69759b) 36%,color-mix(in srgb,var(--ink) 25%,#0d112d) 44%,#090f25 54%);
   --flash-tint:#c0e1ff;--film:linear-gradient(115deg,#85cfff,#fff,#958cf4,#b9faef,#effaff);
 }
 #unique-vault .uv-card[data-look="mirror"][data-print][data-faction] .uv-crown::before {
@@ -3638,10 +3667,9 @@
   filter:drop-shadow(0 0 .7cqw #82edff) drop-shadow(-.6cqw 0 2cqw #427fff) drop-shadow(.8cqw 0 4cqw #8659ec);
 }
 #unique-vault .uv-card[data-print="gold"][data-look="mirror"]:not(.uv-printed) .uv-engrave {
-  background:var(--flat-look) var(--px) var(--py)/125% 124%;
+  background:var(--flat-look) var(--px) var(--py)/175% 210%;
 }
 #unique-vault .uv-card[data-print="gold"][data-look="mirror"]:not(.uv-printed) .uv-engrave canvas {opacity:.95;mix-blend-mode:screen}
-#unique-vault .uv-card[data-print="gold"][data-look="mirror"]:not(.uv-printed) .uv-prism,
 #unique-vault .uv-card[data-print="gold"][data-look="mirror"]:not(.uv-printed) .uv-engrave::after {display:none}
 #unique-vault .uv-card[data-print="gold"][data-look="mirror"]:not(.uv-printed) .uv-film::after {opacity:.15}
 /* Keep keyboard focus attached to the moving card, even during a flip. */
@@ -4820,9 +4848,10 @@
   #unique-vault .uv-desk:has(.uv-rack[hidden]) {padding-bottom:1%}
   #unique-vault .uv-desk:has(.uv-rack[hidden]) .uv-stage:not([data-fit$=loader]) {width:min(62cqh,44cqw,396px)}
 }
-/* At rest, avoid resampling the front through two opposite Z transforms.
-   Restore the cut edges and perspective as soon as the user moves the card. */
-#unique-vault :is(.uv-inspect:not([data-back]) .uv-stage,.uv-pull:not([data-back],.departing)):not([data-turning],:hover) > .uv-holder:not([data-tilting]) {
+/* Keep the large print on the same pixel grid before and during hover.
+   Tilt the holder as a unit. Only a flip needs the separate faces and edges. */
+#unique-vault :is(.uv-stage,.uv-pull) > .uv-holder {will-change:transform}
+#unique-vault :is(.uv-inspect:not([data-back]) .uv-stage,.uv-pull:not([data-back],.departing)):not([data-turning]) > .uv-holder {
   perspective:none;
   & > .uv-turn {transform:none;transform-style:flat}
   & > .uv-turn > .uv-card {transform:none}

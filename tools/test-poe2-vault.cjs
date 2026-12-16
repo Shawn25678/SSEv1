@@ -184,6 +184,11 @@ for(const id of ["standard","holo","gold","ember"]){
   assert.ok(css.includes(file)&&desktop.includes(file)&&fs.existsSync("art/"+file));
 }
 assert.match(css,/uv-stone-reflection/);
+// The factionless 386 foil also needs the moving metal on all three labels.
+assert.match(css,/\[data-print="holo"\]\[data-faction="neutral"\] \.uv-credit\s*\{--metal-ink:/);
+assert.match(css,/\[data-print="standard"\]\[data-faction="neutral"\] \.uv-credit\s*\{--metal-ink:/);
+assert.match(css,/--reflection:calc\(var\(--px\)[^;]*var\(--py\)/);
+assert.match(css,/\.uv-affiliation>span:last-child,\.uv-number,\.uv-setline\)\s*\{[^}]*var\(--reflection\)[^}]*background-clip:text/);
 assert.doesNotMatch(css,/data-print="shiny"/);
 // The WebGL layer and the fallback share the same opening. Keep their
 // native dimensions so clipping never stretches the inventory sprite.
@@ -213,6 +218,53 @@ assert.match(css,/\[data-valuable\]\s+\.uv-turn\s*>\s*\.uv-card\s*\{[^}]*animati
 assert.match(css,/\.uv-holder\[data-tilting\]\s+\.uv-turn\s*>\s*span\s*\{[^}]*box-shadow:[^}]*var\(--sx\)\s+var\(--sy\)/);
 assert.doesNotMatch(css,/--uv-loot-rim|uv-drop-(?:edge|ink|art|dial)[^;{}]*(?:forwards|infinite)/);
 assert.doesNotMatch(vault.slice(vault.indexOf("function paintInspectPrice("),vault.indexOf("async function checkPriceManually(")),/data-valuable|lightLoot/);
+// A stacked Top Loader must fade with the inner sleeve, including when
+// motion stops before the pointer leaves the card.
+{
+  const props=new Map(),attrs=new Set();
+  const host={
+    style:{get length(){return props.size;},setProperty:(k,v)=>props.set(k,v),removeProperty:k=>props.delete(k)},
+    setAttribute:k=>attrs.add(k),hasAttribute:k=>attrs.has(k),removeAttribute:k=>attrs.delete(k)
+  };
+  let idle;
+  const controls={instantTurns:()=>false,performance:{now:()=>1},setTimeout:fn=>idle=fn,clearTimeout:()=>{idle=null;}};
+  vm.runInNewContext(vault.slice(vault.indexOf("  const reflectionIdle="),vault.indexOf("  // Load only the requested local currency")),controls);
+  for(const leave of [true,false]){
+    controls.filmLight(host,leave?-.15:.2,.1);
+    assert(attrs.has("data-glint") && Number(props.get("--film-strength"))>0);
+    if(leave)controls.dimReflection(host);else idle();
+    assert.equal(idle,null);
+    assert.equal(attrs.size,0);
+    assert.equal(props.size,0,"No position, angle or brightness left behind");
+  }
+  // Still pointers hold the angle. Only the moving light fades. Leaving
+  // the card must restore its original print, including the faction ink.
+  const button={querySelector:()=>host,getBoundingClientRect:()=>({left:0,top:0,width:120,height:180})};
+  props.set("--ink","#ff4108");
+  for(const print of ["holo","gold","standard"]){
+    host.dataset={print};
+    controls.tilt(button,{clientX:100,clientY:60});
+    assert(props.has("--px") && props.has("--ry"));
+    assert.equal(idle,null,"Hover has no expiry timer");
+    const held=[...props];
+    controls.filmLight(host,.14,.07);
+    idle();
+    assert.deepEqual([...props],held);
+    assert(!attrs.has("data-glint"));
+    controls.resetTilt(host);
+    assert.deepEqual([...props],[["--ink","#ff4108"]]);
+  }
+  // The pointerout handler runs after the renderer has begun its return.
+  // It must not clear the angle for a frame at the edge of the card.
+  attrs.add("data-tilting");
+  props.set("--ry","11deg");
+  controls.resetTilt(host);
+  assert.equal(props.get("--ry"),"11deg");
+  attrs.delete("data-tilting");
+  controls.resetTilt(host);
+  assert(!props.has("--ry"));
+  assert.match(css,/\.uv-jacket\s*\+\s*\.uv-jacket\[data-fit=loader\] b\s*\{[^}]*opacity:[^;]*var\(--film-strength,0\)/);
+}
 // A short drag used to tear down the raised art. Exercise the same grip
 // across an aborted drag, the back face, and a turn back to the front.
 {
@@ -227,7 +279,7 @@ assert.doesNotMatch(vault.slice(vault.indexOf("function paintInspectPrice("),vau
   };
   const controls={
     host,back:()=>back,flip:()=>{back=!back;},window:{addEventListener(){},removeEventListener(){}},
-    instantTurns:()=>false,reduced:()=>false,clamp01:x=>Math.min(1,Math.max(0,x)),hideHint(){},dimSleeve(){},
+    instantTurns:()=>false,reduced:()=>false,clamp01:x=>Math.min(1,Math.max(0,x)),hideHint(){},dimReflection(){},filmLight(){},
     performance:{now:()=>0},requestAnimationFrame:fn=>{nextFrame=fn;},cancelAnimationFrame(){},
     surface:{turn(button,x){assert.equal(button,host);lean=x;},clear(){assert.fail("Lost the live item during a turn");}},
     press:{release(){},turn(panel,pose){assert.equal(panel,host);foil=pose;}}
