@@ -259,7 +259,9 @@ sealed class TrackerWindow : Form
         _tray.DoubleClick += (_, _) => OpenBetaWindow();
         Resize += (_, _) =>
         {
-            if (WindowState == FormWindowState.Minimized && !_openingCompanion && !_wealthSnapshot)
+            // Card-only minimizes to its taskbar button like any app; the companion hides to the tray.
+            if (WindowState == FormWindowState.Minimized && !_openingCompanion && !_wealthSnapshot &&
+                !(BetaAccess && _companionAboveGame))
             {
                 HideCompanionWindow();
             }
@@ -604,8 +606,9 @@ sealed class TrackerWindow : Form
         // not cancel a menu action the user already invoked over the game.
         var desktop = _launcher?.GameRunning != true;
         if (desktop && !BetaAccess) return;
-        _desktopHost = desktop ? Screen.FromPoint(Cursor.Position) : null;
-        if (desktop) PlaceCompanionWindow(recenter: true);
+        var keepPlace = BetaAccess && desktop && Visible && Opacity > 0.5 && !IsIconic(Handle);
+        _desktopHost = keepPlace ? Screen.FromHandle(Handle) : desktop ? Screen.FromPoint(Cursor.Position) : null;
+        if (desktop && !keepPlace) PlaceCompanionWindow(recenter: true);
         else NoteFocusedGame();
         var generation = ++_companionOpenGeneration;
         _companionViewAction = view switch
@@ -754,9 +757,25 @@ sealed class TrackerWindow : Form
             cp.Style &= ~0x00C00000; // WS_CAPTION (title bar)
             cp.Style &= ~0x000B0000; // WS_SYSMENU, WS_MINIMIZEBOX, WS_MAXIMIZEBOX
             cp.Style |= 0x00040000; // WS_THICKFRAME — keep resize when borderless
-            cp.ExStyle |= 0x00000080; // WS_EX_TOOLWINDOW — companion has no standalone taskbar/Alt-Tab entry.
+            if (BetaAccess)
+            {
+                // Card-only is its own app: taskbar button, Alt-Tab and minimize from the taskbar.
+                cp.Style |= 0x00080000 | 0x00020000; // WS_SYSMENU, WS_MINIMIZEBOX
+                cp.ExStyle |= 0x00040000; // WS_EX_APPWINDOW
+            }
+            else cp.ExStyle |= 0x00000080; // WS_EX_TOOLWINDOW — companion has no standalone taskbar/Alt-Tab entry.
             return cp;
         }
+    }
+
+    void UseAppWindowStyle()
+    {
+        if (!IsHandleCreated) return;
+        var ex = GetWindowLongPtr(Handle, -20).ToInt64(); // GWL_EXSTYLE
+        SetWindowLongPtr(Handle, -20, new IntPtr((ex & ~0x00000080L) | 0x00040000L));
+        var style = GetWindowLongPtr(Handle, -16).ToInt64(); // GWL_STYLE
+        SetWindowLongPtr(Handle, -16, new IntPtr(style | 0x00080000L | 0x00020000L));
+        SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0037); // FRAMECHANGED, no move/size/z-order/activate
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -806,7 +825,8 @@ sealed class TrackerWindow : Form
         if (_companionAboveGame && !_openingCompanion)
         {
             // Keep native drags, edge resizes and Windows placement shortcuts in PoE.
-            if (m.Msg == 0xA3 || (m.Msg == 0x112 && ((m.WParam.ToInt64() & 0xFFF0) is 0xF020 or 0xF030)))
+            var command = m.Msg == 0x112 ? m.WParam.ToInt64() & 0xFFF0 : 0;
+            if (m.Msg == 0xA3 || command == 0xF030 || (command == 0xF020 && !BetaAccess))
             {
                 m.Result = IntPtr.Zero;
                 return;
@@ -816,7 +836,14 @@ sealed class TrackerWindow : Form
                 _companionSizeAtDrag = Size;
                 if (!BetaAccess && Height > 0) _companionAspect = Width / (double)Height;
             }
+            if (m.Msg == 0x232 && BetaAccess) _desktopHost = Screen.FromHandle(Handle); // follow the window to its monitor
             if (m.Msg == 0x232 && Size != _companionSizeAtDrag) RememberCompanionScale();
+            // Card-only moves freely, across monitors and partly off screen, like any desktop window.
+            if (BetaAccess && m.Msg is 0x216 or 0x46) // minimizing goes through WM_WINDOWPOSCHANGING too
+            {
+                base.WndProc(ref m);
+                return;
+            }
             var area = m.Msg is 0x214 or 0x216 or 0x46 ? CompanionArea() : Rectangle.Empty;
             if (!area.IsEmpty && m.LParam != IntPtr.Zero)
             {
@@ -837,8 +864,9 @@ sealed class TrackerWindow : Form
                     var pos = Marshal.PtrToStructure<CompanionWindowPosition>(m.LParam);
                     var rect = new Rectangle((pos.Flags & 2) == 0 ? pos.X : Left, (pos.Flags & 2) == 0 ? pos.Y : Top,
                         (pos.Flags & 1) == 0 ? pos.Width : Width, (pos.Flags & 1) == 0 ? pos.Height : Height);
+                    if (BetaAccess) area = Screen.FromRectangle(rect).WorkingArea;
                     var fit = FitCompanionBounds(rect, area);
-                    if (rect.Location != fit.Location) { pos.X = fit.X; pos.Y = fit.Y; pos.Flags &= ~2u; }
+                    if (!BetaAccess && rect.Location != fit.Location) { pos.X = fit.X; pos.Y = fit.Y; pos.Flags &= ~2u; }
                     if (rect.Size != fit.Size) { pos.Width = fit.Width; pos.Height = fit.Height; pos.Flags &= ~1u; }
                     Marshal.StructureToPtr(pos, m.LParam, false);
                 }
@@ -3829,6 +3857,8 @@ sealed class TrackerWindow : Form
         {
             // Leave native hit-test edges around the child WebView for free resizing.
             Padding = new Padding(4);
+            // Access is only known after the handle exists, so swap the window styles now.
+            UseAppWindowStyle();
             ApplyTesterAppearance();
             BeginInvoke(OpenBetaWindow);
             return;
@@ -4049,7 +4079,7 @@ sealed class TrackerWindow : Form
             ? val.GetString() ?? "" : "";
         return type switch
         {
-            "window-drag" or "window-hide" or "ui-painted" or "beta-return" or "cards-window-size" => true,
+            "window-drag" or "window-minimize" or "window-hide" or "ui-painted" or "beta-return" or "cards-window-size" => true,
             "update-check" or "update-install" or "update-download" or "reset-local-data" => true,
             "poe2-card-index" or "poe2-card-alert" or "poe2-card-rewards" or "poe2-pack-art" or "poe2-unique-art" or "poe2-items" or "rate-status" => true,
             "icon" => Value("game") == "poe2",
@@ -4123,6 +4153,11 @@ sealed class TrackerWindow : Form
             if (type == "window-drag")
             {
                 BeginInvoke(DragWindow);
+                return;
+            }
+            if (type == "window-minimize")
+            {
+                BeginInvoke(() => { if (BetaAccess && Visible) ShowWindow(Handle, 6); }); // SW_MINIMIZE
                 return;
             }
             if (type == "window-hide")

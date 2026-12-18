@@ -17,7 +17,7 @@ function build(iconsDir, soundsDir, emblemFile) {
   vm.runInNewContext(read("unique-vault-data.js"), ctx);
   const catalog = ctx.window.SSEUniqueCatalog;
   const units = JSON.parse(read("unique-vault.js").match(/const currencies=new Map\((\[[\s\S]+?\])\.map\(\(\[art,name,short\]/)[1]);
-  if (catalog.length!==515 || units.length!==34) throw Error("Review the release art list after changing the catalog.");
+  if (catalog.length!==526 || units.length!==34) throw Error("Review the release art list after changing the catalog.");
   const map = Object.create(null), files = new Map();
   const aliases = new Map([["Caged_Mammoth","Titan Mitts"],["Vow_of_Noama","Vow of Naoma"]]);
   function add(id, key) {

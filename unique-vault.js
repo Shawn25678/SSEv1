@@ -27,7 +27,11 @@
     "The_Gnashing_Sash"
   ];
   // Keep historical copies and prices. Paused cards never enter a draw table.
-  const pausedDrops=new Set(["Thunderstep"]);
+  // The 518–528 additions are collectable and priced but stay out of packs for now.
+  const pausedDrops=new Set(["Thunderstep",
+    "Blessed_Bonds","Demigods_Virtue","Forbidden_Gaze","Forgotten_By_Time","Merit_of_Service",
+    "The_Dancing_Dervish","The_Deepest_Tower","The_Remembered_Tales","The_Road_Warrior",
+    "The_Wailing_Wall","Wylunds_Stake"]);
   const SPECIAL_INTERVAL=5000;
   // Promo cards live in the collection, outside the market, trades and random draw tables.
   const doubleResin={id:"The_Double_Resin",name:"The Double Resin",base:"Twin Amber Amulet",
@@ -1774,7 +1778,7 @@
     dialog.classList.remove("uv-showing");
     find("main").hidden=false;
     if(!dialog.isConnected)return;
-    (find("packpile").querySelector("[data-stack-open]") || find("album")).focus({preventScroll:true});
+    (find("packpile").querySelector("[data-stack-open]") || find("latch")).focus({preventScroll:true});
   }
 
   function boxAction(carton){
@@ -6154,7 +6158,7 @@ void main(){
     if (dialog.isConnected) {
       press?.draw(find("list"),.25,-.14);
       press?.wake();
-      const target = focusReturn?.isConnected && !focusReturn.disabled ? focusReturn : find(inDrawer()?"search":"album");
+      const target = focusReturn?.isConnected && !focusReturn.disabled ? focusReturn : find(inDrawer()?"search":"latch");
       target.focus({preventScroll:true});
     }
     focusReturn = null;
@@ -8647,7 +8651,6 @@ void main(){
     bindTable();
     bindSleeves();
     find("latch").onclick=toggleBook;
-    find("album").onclick=()=>{if(closedBook)toggleBook();else if(tray!=="box")closeStash();};
     find("list").addEventListener("click",e=>{
       if(e.target.closest("[data-v-index]"))tray==="index"?closeStash():openStash(true);
       else if(e.target.closest("[data-v-unfold]"))toggleBook();
@@ -8954,7 +8957,6 @@ void main(){
     find("stash").hidden=!stash;
     find("deck").setAttribute("aria-expanded",String(tray==="cards"));
     find("stashopen").setAttribute("aria-expanded",String(tray==="cards"));
-    find("album").setAttribute("aria-pressed",String(!rewards && !journal));
     find("journal").setAttribute("aria-expanded",String(journal));
     find("journal").setAttribute("aria-pressed",String(journal));
     find("journalpanel").hidden=!journal;
@@ -9393,7 +9395,6 @@ void main(){
           <button type="button" data-v-journal aria-controls="uv-journal" aria-expanded="false" aria-pressed="false"><svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h12a2 2 0 0 1 2 2v16H7a2 2 0 0 1-2-2zM5 19a2 2 0 0 1 2-2h12M9 7h6M9 11h4"/></svg>Journal</button>
           <button type="button" data-v-shopopen aria-haspopup="dialog"><svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v10h16V10M2 9l3-6h14l3 6c0 4-5 4-5 0 0 4-5 4-5 0 0 4-5 4-5 0 0 4-5 4-5 0ZM9 20v-6h6v6"/></svg>Shop</button>
           <button type="button" data-v-walletopen aria-haspopup="dialog"><svg width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7V5l-2-2-13 2c-2 .3-2 3 0 3h16v12H5q-2 0-2-2V7m18 5h-6q-2 2 0 4h6"/><circle cx="16.5" cy="14" r=".5"/></svg>Wallet <b data-v-wallet></b></button>
-          <button type="button" data-v-album aria-pressed="true">${bookIcon}Binder</button>
           <button type="button" class="uv-latch" data-v-latch aria-controls="uv-book" aria-expanded="true">Close binder</button>
         </div>
         <div class="uv-binder-actions">
@@ -9489,7 +9490,6 @@ void main(){
               </label>
             </div>
             <div class="uv-book-filters" role="group" aria-label="Search and stash">
-              <span class="uv-index-tab uv-index-worth" data-v-bookworth role="status"></span>
               <button class="uv-index-tab uv-index-reset" type="button" data-v-bookclear title="Clear filters and return to your page" hidden></button>
               <label class="uv-index-tab uv-index-search">
                 <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="m12.2 12.2 5 5"/></svg>
@@ -9502,6 +9502,7 @@ void main(){
             </div>
           </div>
           <div data-v-sheets></div>
+          <span class="uv-index-tab uv-index-worth" data-v-bookworth role="status"></span>
         </div>
         <div class="uv-stash-peek" data-v-peek aria-hidden="true" hidden></div>
         <aside class="uv-stash" id="uv-stash" aria-labelledby="uv-drawer-title" data-v-stash hidden>
@@ -10300,7 +10301,7 @@ void main(){
     syncCardVisibility();
     document.dispatchEvent(new Event("sse-vault-visibility"));
     refresh(true);
-    find(inDrawer()?"search":"album").focus({preventScroll:true});
+    find(inDrawer()?"search":"latch").focus({preventScroll:true});
   }
   window.SSEVault = { open, refresh, updateTime };
 })();

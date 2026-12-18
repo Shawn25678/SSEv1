@@ -92,7 +92,7 @@ if(fs.existsSync(dir+"resources.props")){
   assert(fs.existsSync("rank-coins/mirror.js"));
 }
 assert.equal(ctx.window.SSEUniqueCatalog.length,pool.size);
-assert.equal(pool.size,515);
+assert.equal(pool.size,526);
 // Match tools/import-poe2-data.cjs, which reads the final assignment as JSON.
 const exported = JSON.parse(data.split("window.SSEUniqueCatalog = ")[1].trim().replace(/;$/, ""));
 assert.deepEqual(exported.map(x=>x.id),[...pool.keys()]);
@@ -459,7 +459,9 @@ const exclusive=[
     "Grand_Spectrum_Emerald","Grand_Spectrum_Ruby","Grand_Spectrum_Sapphire","The_Adorned",
     "The_Gnashing_Sash"
   ];
-for(const x of pool.values())if(!exclusive.includes(x.id))mass[x.tier??6]+=allWeights[x.tier]??12;
+const paused=["Thunderstep","Blessed_Bonds","Demigods_Virtue","Forbidden_Gaze","Forgotten_By_Time","Merit_of_Service",
+  "The_Dancing_Dervish","The_Deepest_Tower","The_Remembered_Tales","The_Road_Warrior","The_Wailing_Wall","Wylunds_Stake"];
+for(const x of pool.values())if(!exclusive.includes(x.id) && !paused.includes(x.id))mass[x.tier??6]+=allWeights[x.tier]??12;
 const total=mass.reduce((a,b)=>a+b);
 const seen=new Set();
 let exclusiveDraws=0;
@@ -473,8 +475,8 @@ for(let i=0;i<50000;i++){
   draws[pool.get(item).tier??6]++;
 }
 assert.ok(repeated);
-assert(!seen.has("Thunderstep"));
-assert.equal(seen.size,pool.size-exclusive.length-1);
+for(const id of paused){assert(pool.has(id),id);assert(!seen.has(id),id);}
+assert.equal(seen.size,pool.size-exclusive.length-paused.length);
 assert(exclusiveDraws<2);
 mass.forEach((m,i)=>assert.ok(Math.abs(draws[i]-(50000-exclusiveDraws)*m/total)<6*Math.sqrt(50000*m/total)+1));
 // A guaranteed Voices ticket only wins within a Special finish range,
@@ -517,7 +519,7 @@ const listed=(item,divine,extra={})=>({name:item.name,baseType:item.base,divine,
 const feed=(...rows)=>({league,fetchedAt:Date.now(),tables:{UniqueArmours:rows}});
 // The catalogue extension follows the old serials, including the retired Voices numbers.
 {
-  const additions=exported.filter(item=>Number(prints[item.id].mark)>493);
+  const additions=exported.filter(item=>Number(prints[item.id].mark)>493 && Number(prints[item.id].mark)<518);
   assert.deepEqual(additions.map(item=>Number(prints[item.id].mark)),Array.from({length:24},(_,i)=>494+i));
   assert.equal(prints.Makoto.mark,"501");
   assert.equal(prints.Makoto.type,"Cursed Blade");
@@ -538,14 +540,33 @@ const feed=(...rows)=>({league,fetchedAt:Date.now(),tables:{UniqueArmours:rows}}
     assert(!mirror.items.has(item.id));
     assert.ok(atFloor.items.get(item.id)?.weight>0,item.name);
     assert(!market.tradeIds.has(item.id));
-    for(const rank of [0,1])assert(card(pool.get(item.id),rank).includes("<b>"+prints[item.id].mark+"</b><i>/</i>517</span>"));
+    for(const rank of [0,1])assert(card(pool.get(item.id),rank).includes("<b>"+prints[item.id].mark+"</b><i>/</i>528</span>"));
+  }
+}
+// 518–528 are collectable and priced like any card, but their drops stay paused.
+{
+  const added=exported.filter(item=>Number(prints[item.id].mark)>517);
+  assert.deepEqual(added.map(item=>Number(prints[item.id].mark)),Array.from({length:11},(_,i)=>518+i));
+  const tables={};
+  for(const item of added){
+    const type=ctx.ninjaUniqueType(item.type);
+    assert.ok(type,item.id);
+    (tables[type]??=[]).push(listed(item,2));
+  }
+  const market=priceTable({league,fetchedAt:Date.now(),tables});
+  const boosted=[suite.bestItemTable(market,2),suite.bestItemTable(market,3)];
+  for(const item of added){
+    assert.equal(market.paused.get(item.id)?.divine,2,item.name);
+    for(const table of [market,...boosted])assert(!table.items.has(item.id),item.name);
+    assert(!suite.mirrorTable(market).items.has(item.id));
+    for(const rank of [0,1])assert(card(pool.get(item.id),rank).includes("<b>"+prints[item.id].mark+"</b><i>/</i>528</span>"));
   }
 }
 const apron=pool.get(id), row=(...rows)=>priceTable(feed(...rows)).items.get(id);
 const voicePrice=pool.get("Voices");
 const voiceTable=priceTable(feed(listed(voicePrice,1),listed(voicePrice,200,{variant:"4 sockets"}),listed(apron,500)));
 for(const rank of [0,1]){
-  assert(card(pool.get("The_Gnashing_Sash"),rank).includes("<b>402</b><i>/</i>517</span>"));
+  assert(card(pool.get("The_Gnashing_Sash"),rank).includes("<b>402</b><i>/</i>528</span>"));
 }
 for(const id of exclusive){
   const sticker="S"+String(exclusive.indexOf(id)+1).padStart(2,"0");

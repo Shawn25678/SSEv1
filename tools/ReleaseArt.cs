@@ -101,19 +101,19 @@ static class ReleaseArt
                     throw new TimeoutException("Missing release content: " + condition);
                 }
                 web.Navigate(new Uri(index).AbsoluteUri);
-                await Wait("document.querySelector('[data-v-album]')");
+                await Wait("document.querySelector('[data-v-latch]')");
                 web.PostWebMessageAsJson("{\"type\":\"companion-visibility\",\"visible\":true}");
                 if (manifest == null) throw new InvalidDataException("No catalogue.");
                 var map = JsonSerializer.Deserialize<Dictionary<string,string>>(manifest)!;
                 var hashes = map.Values.Distinct().ToArray();
-                if (map.Count != 549 || map.Keys.Count(id=>id.StartsWith("currency-")) != 34 || hashes.Length != 537)
+                if (map.Count != 560 || map.Keys.Count(id=>id.StartsWith("currency-")) != 34 || hashes.Length != 548)
                     throw new InvalidDataException("Check the expected card and icon counts against the release catalogue.");
                 var paths = Directory.GetFiles(www, "*", SearchOption.AllDirectories)
                     .Where(p => Path.GetExtension(p) is ".png" or ".jpg" or ".webp" or ".gif")
                     .Select(p => Path.GetRelativePath(www,p).Replace('\\','/')).ToArray();
                 if (paths.Count(p=>p.StartsWith("rank-coins/shop-")) != 10) throw new InvalidDataException("Missing shop artwork.");
                 await Eval("window.releaseAssets=" + JsonSerializer.Serialize(paths) + ";window.cardIndex=" + manifest);
-                if (await Eval("SSEUniqueCatalog.length===515 && SSEUniqueCatalog.every(item=>Object.hasOwn(cardIndex,item.id))") != "true")
+                if (await Eval("SSEUniqueCatalog.length===526 && SSEUniqueCatalog.every(item=>Object.hasOwn(cardIndex,item.id))") != "true")
                     throw new InvalidDataException("Missing artwork IDs in the installed catalogue.");
                 var scream = Path.Combine(cache, map["Screamcatcher"] + ".webp");
                 if (args[2] == "fallback")

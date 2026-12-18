@@ -175,6 +175,10 @@ body:has(.app-menu) {
   color: #fff;
 }
 
+/* Only the card-only window is a taskbar app that can minimize. */
+body:not(.cards-only) .win-btn.win-min { display: none; }
+.win-btn.win-min::before { content: ""; width: 10px; height: 2px; margin-top: 5px; background: #fff; }
+
 .win-btn.win-close:hover {
   background: #a63232;
   color: #fff;

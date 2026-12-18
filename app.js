@@ -17544,6 +17544,8 @@ function onBetaClick(event) {
   if (!button) return;
   if (button.matches("[data-cards-restore]")) {
     document.getElementById("import-file")?.click();
+  } else if (button.matches("[data-title-min]")) {
+    window.chrome?.webview?.postMessage({type:"window-minimize"});
   } else if (button.matches("[data-beta-return],[data-title-quit]")) {
     if (cardsEnabled()) syncCardClock(true);
     window.chrome?.webview?.postMessage({type:button.matches("[data-beta-return]") ? "beta-return" : "window-hide"});
@@ -17787,6 +17789,10 @@ function onClick(event) {
     event.stopPropagation();
     if (uiSize.dataset.uiSize === "app") setAppScale(uiSize.dataset.sizeValue);
     else if (uiSize.dataset.uiSize === "overlay") setOverlayScale(uiSize.dataset.sizeValue);
+    return;
+  }
+  if (event.target.closest("[data-title-min]")) {
+    chrome.webview?.postMessage({ type: "window-minimize" });
     return;
   }
   if (event.target.closest("[data-title-quit]")) {

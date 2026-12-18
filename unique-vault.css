@@ -2285,7 +2285,7 @@
 }
 #unique-vault:has(.uv-album:not([hidden])) .uv-head>div:first-child {display:none}
 #unique-vault .uv-modes {width:fit-content}
-#unique-vault .uv-modes :is([data-v-album],[data-v-latch]) {order:-1}
+#unique-vault .uv-modes [data-v-latch] {order:-1}
 #unique-vault:not(:has(.uv-album:not([hidden]))) .uv-modes [data-v-latch] {display:none}
 #unique-vault .uv-main.uv-album {
   display:grid;isolation:isolate;position:relative;overflow:hidden;container-type:size;
@@ -4389,10 +4389,21 @@
 @media (prefers-reduced-motion:no-preference) {
   #unique-vault .uv-index-tab:hover::before {opacity:var(--tab-light,0);transition-duration:50ms}
 }
-#unique-vault .uv-index-worth {--tab:#5d4520;--edge:#cfa25a;--highlight:#ffe9b8;gap:6px;padding-inline:10px;cursor:default;white-space:nowrap;font:600 14px var(--uv-display)}
+/* Net worth sits centred on the binder cover under the spine, so the top tabs keep their room. */
+#unique-vault .uv-book {position:relative}
+#unique-vault .uv-index-worth {
+  --tab:#5d4520;--edge:#cfa25a;--highlight:#ffe9b8;position:absolute;left:50%;bottom:5px;z-index:3;transform:translateX(-50%);
+  flex-direction:row;align-items:center;gap:8px;height:auto;padding:3px 12px;border-radius:4px;
+  cursor:default;white-space:nowrap;font:600 14px/1.1 var(--uv-display);
+}
 #unique-vault .uv-index-worth[hidden] {display:none}
-#unique-vault .uv-index-worth small {font-size:11px;letter-spacing:.05em;text-transform:uppercase;opacity:.85}
+#unique-vault .uv-index-worth small {font-size:9px;line-height:1.2;letter-spacing:.08em;text-transform:uppercase;opacity:.85}
 #unique-vault .uv-index-worth .uv-money::before {width:1.35em;height:1.35em}
+/* The page picker and search keep their text; the filter tabs give way first. */
+#unique-vault .uv-bookbar :is(.uv-turnleaf,.uv-index-search) {flex:none}
+#unique-vault .uv-book-filters {flex:none}
+#unique-vault .uv-book-pages {flex:0 1 auto}
+@container (max-width:515px) {#unique-vault .uv-bookbar {gap:4px} #unique-vault .uv-turnleaf select {field-sizing:content}}
 #unique-vault .uv-index-search {--tab:#34494a;--edge:#92b6ad;--highlight:#d8fff3;color:#e1f6f0;width:clamp(140px,21cqw,182px);cursor:text}
 #unique-vault .uv-index-search input {
   width:100%;min-width:0;height:100%;padding:0 0 0 26px;cursor:text;font:600 clamp(12px,1.65cqw,14px)/1.3 var(--font-ui,"Segoe UI",sans-serif);
@@ -4490,6 +4501,9 @@
 @container (max-width:515px) {
   #unique-vault .uv-index-stash span {display:none}
   #unique-vault .uv-index-stash svg {display:block;width:18px}
+  #unique-vault :is(.uv-book-pages,.uv-book-filters) {gap:2px}
+  #unique-vault .uv-turnleaf button {width:16px}
+  #unique-vault .uv-index-search {width:86px}
 }
 #unique-vault .uv-filtered .uv-book .uv-leaf .uv-pocket[data-uv-id],#unique-vault .uv-filtered [data-print-key] {cursor:pointer}
 #unique-vault .uv-pocket-price {
