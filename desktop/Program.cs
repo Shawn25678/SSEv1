@@ -4542,8 +4542,11 @@ sealed class TrackerWindow : Form
             if (type == "export")
             {
                 var json = root.TryGetProperty("json", out var jsonEl) ? jsonEl.GetString() ?? "" : "";
+                // Only the fixed Cards prefix may change the file name.
+                var cardsOnly = root.TryGetProperty("kind", out var kindEl) && kindEl.ValueKind == JsonValueKind.String
+                    && kindEl.GetString() == "cards";
                 var replyId = id ?? "";
-                BeginInvoke(() => SaveBackup(replyId, json));
+                BeginInvoke(() => SaveBackup(replyId, json, cardsOnly ? "sse-cards" : "still-sane-exile"));
                 return;
             }
             if (type == "wealth-export-cards" && id is not null)
@@ -5039,12 +5042,12 @@ sealed class TrackerWindow : Form
         }
     }
 
-    static string UniqueBackupPath(string folder)
+    static string UniqueBackupPath(string folder, string prefix = "still-sane-exile")
     {
         var date = DateTime.Now.ToString("yyyy-MM-dd");
-        var path = Path.Combine(folder, $"still-sane-exile-{date}.json");
+        var path = Path.Combine(folder, $"{prefix}-{date}.json");
         if (!File.Exists(path)) return path;
-        return Path.Combine(folder, $"still-sane-exile-{DateTime.Now:yyyy-MM-dd-HHmmss}.json");
+        return Path.Combine(folder, $"{prefix}-{DateTime.Now:yyyy-MM-dd-HHmmss}.json");
     }
 
     void SetBackupFolder(string id, string where)
@@ -5067,13 +5070,13 @@ sealed class TrackerWindow : Form
         }
     }
 
-    void SaveBackup(string id, string json)
+    void SaveBackup(string id, string json, string prefix = "still-sane-exile")
     {
         try
         {
             var folder = LastBackupFolder();
             Directory.CreateDirectory(folder);
-            var path = UniqueBackupPath(folder);
+            var path = UniqueBackupPath(folder, prefix);
             File.WriteAllText(path, json);
             Reply(id, true, 200, PlacesJson(path: path));
         }
@@ -5186,7 +5189,7 @@ sealed class TrackerWindow : Form
         var needed = new[]
         {
             "index.html", "overlay.html", "overlay.css", "styles.css", "app.js", "affix-ladders.js",
-            "unique-vault.js", "unique-vault-data.js", "unique-vault.css",
+            "unique-vault-logic.js", "unique-vault.js", "unique-vault-data.js", "unique-vault.css",
             "bosses.js", "icons.js", "still-sane-sigil.png",
         };
         if (File.Exists(stampPath)
@@ -5204,6 +5207,7 @@ sealed class TrackerWindow : Form
         WriteResource(asm, "www.overlay.css", Path.Combine(dir, "overlay.css"));
         WriteResource(asm, "www.styles.css", Path.Combine(dir, "styles.css"));
         WriteResource(asm, "www.app.js", Path.Combine(dir, "app.js"));
+        WriteResource(asm, "www.unique-vault-logic.js", Path.Combine(dir, "unique-vault-logic.js"));
         WriteResource(asm, "www.unique-vault.js", Path.Combine(dir, "unique-vault.js"));
         WriteResource(asm, "www.unique-vault-data.js", Path.Combine(dir, "unique-vault-data.js"));
         WriteResource(asm, "www.unique-vault.css", Path.Combine(dir, "unique-vault.css"));

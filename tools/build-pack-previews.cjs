@@ -31,7 +31,7 @@ async function build() {
 
     // Use the exact wrapper renderer in an isolated document. No test API is
     // exported by the application and no user data is read by this process.
-    const source=load("unique-vault.js").toString();
+    const source=load("unique-vault-logic.js").toString()+"\n"+load("unique-vault.js").toString();
     const end=source.lastIndexOf("window.SSEVault =");
     if(end<0)throw Error("Wrapper entry point changed");
     await page.addScriptTag({content:source.slice(0,end)+
@@ -85,3 +85,4 @@ async function build() {
   } finally {await browser.close();}
 }
 if(require.main===module)build().catch(e=>{console.error(e);process.exitCode=1;});
+

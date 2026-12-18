@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const app = fs.readFileSync("app.js","utf8");
-const vault = fs.readFileSync("unique-vault.js","utf8");
+const vault = fs.readFileSync("unique-vault-logic.js","utf8")+"\n"+fs.readFileSync("unique-vault.js","utf8");
 const data = fs.readFileSync("unique-vault-data.js","utf8");
 let now = 0, storage, failed=false, draws=[], randomCalls=0;
 const clockMath=Object.create(Math);

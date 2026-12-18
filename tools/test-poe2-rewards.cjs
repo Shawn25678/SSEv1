@@ -1,7 +1,7 @@
 // Exercise the signed feed's data contract with a temporary collection.
 const assert=require("node:assert/strict"),vm=require("node:vm"),fs=require("node:fs");
 const {webcrypto,createHash}=require("node:crypto");
-const app=fs.readFileSync("app.js","utf8"),vault=fs.readFileSync("unique-vault.js","utf8");
+const app=fs.readFileSync("app.js","utf8"),vault=fs.readFileSync("unique-vault-logic.js","utf8")+"\n"+fs.readFileSync("unique-vault.js","utf8");
 let saved,full=false,offline=false,rev=0,calls=0;
 const id=token=>createHash("sha256").update(token).digest("hex");
 const offer={id:id("TEST"),code:"TEST",start:100,end:500,items:{standard:2,exalt:1,divine:1,currency:1,mirror:1,booster:2,divines:2,exalts:125}};

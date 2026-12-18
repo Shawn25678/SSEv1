@@ -310,7 +310,7 @@ async function autoChecks() {
     }
     tab.prices={tables,league,fetchedAt:now,exaltedPerDivine:150};
     vm.runInContext(app.slice(app.indexOf("function hourStamp("),app.indexOf("function rarityLabel(")),tab);
-    vm.runInContext(fs.readFileSync("unique-vault.js","utf8").replace("window.SSEVault = { open, refresh, updateTime };",
+    vm.runInContext((fs.readFileSync("unique-vault-logic.js","utf8")+"\n"+fs.readFileSync("unique-vault.js","utf8")).replace("window.SSEVault = { open, refresh, updateTime };",
       'const nodes={};dialog={isConnected:true,querySelector:key=>nodes[key]??={matches(){return true}}};snapshot={sealed:2,queue:new Map([["standard",{}]]),next:{seed:1}};'+
       'loadCatalog();packRun={phase:"sealed"};window.gate={ready:updatePackLock,offerFor,find,view:checkCardPrice,background(){dialog=null;refresh()},get market(){return market}};'),tab);
     return tab;

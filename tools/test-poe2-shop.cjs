@@ -2,7 +2,7 @@
 const assert=require("node:assert/strict");
 const fs=require("node:fs"),vm=require("node:vm");
 const read=file=>fs.readFileSync(file,"utf8");
-const app=read("app.js"),vault=read("unique-vault.js");
+const app=read("app.js"),vault=read("unique-vault-logic.js")+"\n"+read("unique-vault.js");
 const league="PoE 2";
 let saved,fail=false;
 const ctx=vm.createContext({

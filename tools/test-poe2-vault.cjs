@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const assert = require("node:assert/strict");
 const app = fs.readFileSync("app.js", "utf8");
-const vault = fs.readFileSync("unique-vault.js", "utf8");
+const vault = fs.readFileSync("unique-vault-logic.js","utf8")+"\n"+fs.readFileSync("unique-vault.js", "utf8");
 const data = fs.readFileSync("unique-vault-data.js", "utf8");
 const ctx = vm.createContext({ window: {}, state: {logs:[], activeGame:"poe2"}, cardCacheReady:()=>true });
 vm.runInContext(data, ctx);
@@ -351,7 +351,8 @@ assert.ok(!css.includes("unique-card-scenes") && !vault.includes("uv-scene-"));
 assert.ok(fs.existsSync("art/unique-reveal.png"));
 assert.ok(css.includes("art/unique-reveal.png") && desktop.includes('"unique-reveal.png"'));
 const reveal = vault.slice(vault.indexOf("  function playOpening("),vault.indexOf("  function inspect("));
-assert.ok(reveal.includes("find(\"skip\")") && reveal.includes("reduced()"));
+assert.ok(reveal.includes("find(\"skip\")") && /\b(?:reduced|effectsOff)\(\)/.test(reveal));
+assert.match(vault,/const effectsOff = \(\) => reduced\(\) \|\| lowEffects\(\);/);
 assert.doesNotMatch(reveal,/\b(?:save|reward|unseal|testReward)\s*\(|\bstate\.logs\b/);
 // Missing collection cards keep their real title before hover or focus.
 assert.match(css,/\.uv-checklist \.uv-slot [^{]*\.uv-crown>span[^{]*\{[^}]*-webkit-text-fill-color:currentColor/);
@@ -699,7 +700,7 @@ assert.equal(size(check()),10);
 assert.equal(check().spares,9);
 assert.ok(!fs.readFileSync("index.html","utf8").includes("unique-vault-data.js"));
 assert.ok(!app.includes("rank-coins/die.js"));
-for (const part of ["unique-vault-data.js","unique-vault.js","unique-vault.css"]) {
+for (const part of ["unique-vault-data.js","unique-vault-logic.js","unique-vault.js","unique-vault.css"]) {
   const cs = fs.readFileSync("desktop/Program.cs","utf8");
   assert.ok(cs.includes("www."+part));
   if (fs.existsSync("desktop/ExileLedger.csproj")) assert.ok(fs.readFileSync("desktop/ExileLedger.csproj","utf8").includes("www."+part));

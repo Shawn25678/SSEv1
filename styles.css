@@ -3104,6 +3104,8 @@ button.pill.is-inspect:hover {
 
 .settings-cards .settings-check { margin-top: 12px; }
 .cards-only-settings .card-turns-option {border-top:0}
+.card-backup-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.settings-check .settings-note { display: block; margin-top: 2px; font-size: 0.8rem; opacity: 0.7; }
 @media (prefers-reduced-motion: no-preference) {
   .settings-cards .card-turns-option, .cards-only-settings .card-turns-option {display:none}
 }

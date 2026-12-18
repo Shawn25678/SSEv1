@@ -465,6 +465,7 @@ function loadState() {
       return {...defaultState(),league:parsed.league,poe2Cards:parsed.poe2Cards,
         poe2CardsBetaEnabled:parsed.poe2CardsBetaEnabled,
         poe2SmoothTurns:parsed.poe2SmoothTurns,
+        poe2ReducedEffects:parsed.poe2ReducedEffects,
         poe2CardsWindow:parsed.poe2CardsWindow,
         logs:Array.isArray(parsed.logs) ? parsed.logs.map(row=>({id:row?.id,at:row?.at,uniqueBox:row?.uniqueBox})) : []};
     }
@@ -611,6 +612,7 @@ function save() {
     saved.poe2Cards = state.poe2Cards;
     saved.poe2CardsBetaEnabled = state.poe2CardsEnabled;
     saved.poe2SmoothTurns = state.poe2SmoothTurns;
+    saved.poe2ReducedEffects = state.poe2ReducedEffects;
     saved.poe2CardsWindow = state.poe2CardsWindow;
     for (const [index, row] of state.logs.entries()) {
       const original = saved.logs?.[index];
@@ -2249,6 +2251,14 @@ const CARD_SLEEVES = [
   { id:"prism", name:"Prismatic", minutes:3000 },
   { id:"resin", name:"Double Resin", code:"RESIN" }
 ];
+function cardEffectsSetting() {
+  return '<label class="settings-check"><input type="checkbox" data-card-effects ' +
+    (state.poe2ReducedEffects === true ? "checked" : "") + '><span>Reduced card effects<small class="settings-note">No particle bursts or looping animations. Faster on older PCs. Applies when Cards opens.</small></span></label>';
+}
+function cardBackupButtons() {
+  return '<div class="card-backup-row"><button type="button" class="btn ghost" data-card-backup-export>Back up cards</button>' +
+    '<button type="button" class="btn ghost" data-card-backup-import>Restore cards…</button></div>';
+}
 function cardTurnsSetting() {
   return '<label class="settings-check card-turns-option"><input type="checkbox" data-card-turns ' +
     (state.poe2SmoothTurns === true ? "checked" : "") + '><span>Smooth turns in Cards</span></label>';
@@ -2347,7 +2357,9 @@ function syncCardClock(flush = false) {
 
 let cardTimer, cardPriceWake = 0;
 function loadCardSystem() {
-  return Promise.all([loadPoe2Script("unique-vault.js"),loadPoe2Script("unique-vault-data.js")]);
+  // The view reads its pure rules at start-up, so they must run first.
+  return Promise.all([loadPoe2Script("unique-vault-logic.js").then(() => loadPoe2Script("unique-vault.js")),
+    loadPoe2Script("unique-vault-data.js")]);
 }
 function manageCardClock() {
   if (!cardsEnabled()) {
@@ -13813,6 +13825,47 @@ async function exportData() {
   showToast("Backup downloaded.");
 }
 
+// Cards only: the same snapshot the reset flow writes, so Import accepts it.
+async function exportCardBackup() {
+  let json;
+  try {
+    if (cardsEnabled()) syncCardClock(true);
+    const snapshot = cardBackupSnapshot(state);
+    if (!snapshot) {
+      showToast("There is no card collection to back up yet.");
+      return;
+    }
+    json = JSON.stringify(snapshot, null, 2);
+  } catch {
+    showToast("Couldn’t read your card collection.");
+    return;
+  }
+  if (window.chrome?.webview) {
+    await withBackupLock(async () => {
+      showToast("Saving card backup…");
+      try {
+        const res = await webviewJson({ type: "export", kind: "cards", json }, 20000, "save timed out");
+        applyBackupInfo(res);
+        if (res?.cancelled) {
+          showToast("Save cancelled.");
+          return;
+        }
+        showToast(res?.path ? "Card backup saved to " + res.path : "Card backup saved.");
+      } catch (err) {
+        showToast("Could not save card backup: " + (err.message || "failed"));
+      }
+    });
+    return;
+  }
+  const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "sse-cards.json";
+  a.click();
+  URL.revokeObjectURL(url);
+  showToast("Card backup downloaded.");
+}
+
 async function setBackupFolder(where) {
   if (!window.chrome?.webview) {
     showToast("Save location is set in the desktop app.");
@@ -16715,6 +16768,8 @@ function renderSettings() {
           <span>Enable Cards</span>
         </label>
         ${cardTurnsSetting()}
+        ${cardEffectsSetting()}
+        ${cardBackupButtons()}
       </article>`}
       </div>
 
@@ -17323,6 +17378,8 @@ function renderBeta() {
       <small>Beta tester</small><h2>Cards only</h2>
       <label><input type="checkbox" data-cards-enabled ${cardsEnabled() ? "checked" : ""}> Card collection</label>
       ${cardTurnsSetting()}
+      ${cardEffectsSetting()}
+      ${cardBackupButtons()}
       <form id="cards-window">
         <div class="cards-size-row">
           <div><label for="cards-window-mode">Window size</label><output aria-live="polite"></output></div>
@@ -18080,6 +18137,14 @@ function onClick(event) {
     setBackupFolder(backupWhere.dataset.backupWhere);
     return;
   }
+  if (event.target.closest("[data-card-backup-export]")) {
+    exportCardBackup();
+    return;
+  }
+  if (event.target.closest("[data-card-backup-import]")) {
+    importBackup();
+    return;
+  }
   if (event.target.closest("#settings-export-btn")) {
     exportData();
     return;
@@ -18096,6 +18161,11 @@ function onChange(event) {
     applyTheme();
     save();
     if (ui.tradePreviewOpen) syncTradePreview();
+    return;
+  }
+  if (target.matches?.("[data-card-effects]")) {
+    state.poe2ReducedEffects = target.checked;
+    save();
     return;
   }
   if (target.matches?.("[data-card-turns]")) {
