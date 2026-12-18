@@ -203,6 +203,7 @@ sealed class TrackerWindow : Form
     string _focusedGame = "poe2";
     CoreWebView2Environment? _env;
     PriceOverlayForm? _overlay;
+    Task? _overlayInitialization;
     PriceOverlayForm? _previewOverlay;
     Task? _previewInitialization;
     int _previewGeneration;
@@ -1310,18 +1311,21 @@ sealed class TrackerWindow : Form
         _capturingItem = true;
         try
         {
+            var priceCheck = action == "price-item";
             var web = EnsureWebAsync();
             var before = ReadClipboardText();
-            if (action == "price-item" && _hotPrice.StartsWith("Alt+", StringComparison.OrdinalIgnoreCase))
+            if (priceCheck && _hotPrice.StartsWith("Alt+", StringComparison.OrdinalIgnoreCase))
             {
                 var game = _focusedGame;
                 if ((game != "poe1" && game != "poe2") || FocusedGame() != game || !SendAltPriceCopy()) return;
             }
             else SendCtrlC();
+            if (priceCheck && _overlayInitialization is null) _ = WarmPriceOverlayAsync();
             var text = before;
-            for (var i = 0; i < 12; i++)
+            for (var i = priceCheck ? -1 : 0; i < 12; i++)
             {
-                await Task.Delay(45);
+                // Check quickly for a fresh copy, then keep the usual retry schedule.
+                await Task.Delay(i == -1 ? 15 : priceCheck && i == 0 ? 30 : 45);
                 var now = ReadClipboardText();
                 if (string.IsNullOrWhiteSpace(now)) continue;
                 if (LooksLikePoeItem(now))
@@ -1436,17 +1440,34 @@ sealed class TrackerWindow : Form
         _web.CoreWebView2.PostWebMessageAsJson(json);
     }
 
+    Task EnsurePriceOverlayAsync()
+    {
+        if (_overlayInitialization is { IsFaulted: false, IsCanceled: false }) return _overlayInitialization;
+        return _overlayInitialization = InitializePriceOverlayAsync();
+    }
+
+    async Task InitializePriceOverlayAsync()
+    {
+        await EnsureWebAsync();
+        _overlay ??= new PriceOverlayForm(ForwardOverlayJson,
+            () => _launcher?.GameRunning == true ? _launcher.GameClientBounds : Rectangle.Empty);
+        await _overlay.EnsureAsync(_env, Path.Combine(AppDataDir(), "www", "overlay.html"));
+    }
+
+    async Task WarmPriceOverlayAsync()
+    {
+        try { await EnsurePriceOverlayAsync(); }
+        catch { /* opening the overlay can retry and report a failure */ }
+    }
+
     async Task ShowPriceOverlayAsync(string html, string vars, string? notice, bool fresh = false, bool clickAway = false, double overlayScale = 1)
     {
         try
         {
-            await EnsureWebAsync();
-            _overlay ??= new PriceOverlayForm(ForwardOverlayJson,
-                () => _launcher?.GameRunning == true ? _launcher.GameClientBounds : Rectangle.Empty);
-            var page = Path.Combine(AppDataDir(), "www", "overlay.html");
-            await _overlay.EnsureAsync(_env, page);
-            if (!string.IsNullOrWhiteSpace(notice)) _overlay.ShowNotice(notice, vars, clickAway);
-            else _overlay.ShowHtml(html, vars, fresh, clickAway, overlayScale);
+            await EnsurePriceOverlayAsync();
+            if (_overlay is not { } overlay) return;
+            if (!string.IsNullOrWhiteSpace(notice)) overlay.ShowNotice(notice, vars, clickAway);
+            else overlay.ShowHtml(html, vars, fresh, clickAway, overlayScale);
         }
         catch
         {
@@ -1631,7 +1652,9 @@ sealed class TrackerWindow : Form
 
     static readonly HttpClient Poe1Http = CreatePoe1Http();
     static readonly SemaphoreSlim Poe1StashGate = new(1);
+    const int Poe1StashRequestSpacingMs = 750;
     const int Poe1WealthTabLimit = 15;
+    static long _poe1StashNextRequest;
     static DateTimeOffset _poe1StashCooldown;
     static string _poe1StashRateScope = "";
     static bool _poe1StashServerLimited;
@@ -3172,7 +3195,6 @@ sealed class TrackerWindow : Form
             var owned = false;
             if (doc is null)
             {
-                await Task.Delay(750, timeout.Token);
                 var next = await GetPoe1Stash(session, account, league, tab.Index, false, retryDeadline, timeout.Token, onWait);
                 nextReadAt = next.RetryAfterMs > 0 ? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + next.RetryAfterMs : 0;
                 if (next.Status == 429)
@@ -3263,6 +3285,10 @@ sealed class TrackerWindow : Form
                     onWait(_poe1StashCooldown, _poe1StashRateScope, _poe1StashServerLimited);
                     await Task.Delay(wait, cancellation);
                 }
+                var spacingMs = _poe1StashNextRequest - Environment.TickCount64;
+                if (spacingMs > 0) await Task.Delay(TimeSpan.FromMilliseconds(spacingMs), cancellation);
+                cancellation.ThrowIfCancellationRequested();
+                _poe1StashNextRequest = Environment.TickCount64 + Poe1StashRequestSpacingMs;
                 var result = await RequestPoe1Stash(session, account, league, tabIndex, listTabs, cancellation);
                 _poe1StashCooldown = DateTimeOffset.UtcNow + result.Wait;
                 _poe1StashRateScope = result.Scope;

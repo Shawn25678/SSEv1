@@ -22,10 +22,10 @@ static class Poe1BrowserLogin
         if (exe is null) throw new InvalidOperationException("Sign-in could not open the browser.");
         var dir = ProfileDir();
         PrepareProfile(dir);
-        StopReaders(dir);
+        StopReaders(dir, exe);
         await Task.Delay(400);
         if (ProfileBusy(dir))
-            throw new InvalidOperationException("Close the Chrome sign-in window, then try again.");
+            throw new InvalidOperationException("Close the sign-in window, then try again.");
         var port = FreePort();
         var browser = Launch(exe, dir, "https://www.pathofexile.com/my-account", port);
         if (browser is null)
@@ -39,7 +39,11 @@ static class Poe1BrowserLogin
             while (DateTime.UtcNow < until)
             {
                 var session = await ReadDebugSession(http, port);
-                if (session.Length >= 8) return session;
+                if (session.Length >= 8)
+                {
+                    await CloseBrowser(http, port);
+                    return session;
+                }
                 if (ProfileBusy(dir))
                 {
                     sawWindow = true;
@@ -58,7 +62,7 @@ static class Poe1BrowserLogin
         {
             await Task.Delay(700);
             try { if (!browser.HasExited) browser.Kill(entireProcessTree: true); } catch { /* the window may already be closed */ }
-            StopReaders(dir);
+            StopReaders(dir, exe);
         }
     }
 
@@ -102,21 +106,61 @@ static class Poe1BrowserLogin
         catch { return false; }
     }
 
-    static void StopReaders(string dir)
+    static async Task CloseBrowser(HttpClient http, int port)
+    {
+        try
+        {
+            var listJson = await http.GetStringAsync("http://127.0.0.1:" + port + "/json/list");
+            using var list = JsonDocument.Parse(listJson);
+            if (list.RootElement.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in list.RootElement.EnumerateArray())
+                {
+                    var id = item.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
+                    if (id.Length == 0) continue;
+                    try { using var closed = await http.GetAsync("http://127.0.0.1:" + port + "/json/close/" + Uri.EscapeDataString(id)); }
+                    catch { /* that tab is already gone */ }
+                }
+            }
+        }
+        catch { /* the window may already be closed */ }
+        try
+        {
+            var versionJson = await http.GetStringAsync("http://127.0.0.1:" + port + "/json/version");
+            using var doc = JsonDocument.Parse(versionJson);
+            var wsUrl = doc.RootElement.TryGetProperty("webSocketDebuggerUrl", out var wsEl) ? wsEl.GetString() ?? "" : "";
+            if (!wsUrl.StartsWith("ws://127.0.0.1:", StringComparison.Ordinal)) return;
+            using var ws = new ClientWebSocket();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            await ws.ConnectAsync(new Uri(wsUrl), cts.Token);
+            var payload = Encoding.UTF8.GetBytes("{\"id\":1,\"method\":\"Browser.close\",\"params\":{}}");
+            await ws.SendAsync(payload, WebSocketMessageType.Text, true, cts.Token);
+            var buf = new byte[4096];
+            try { await ws.ReceiveAsync(buf, cts.Token); }
+            catch { /* the browser drops the socket as it closes */ }
+        }
+        catch { /* StopReaders closes the same sign-in profile if the socket is already gone */ }
+    }
+
+    static void StopReaders(string dir, string? exe = null)
     {
         var needle = "--user-data-dir=" + dir;
-        foreach (var proc in Process.GetProcessesByName("chrome"))
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "chrome", "msedge", "brave", "opera", "vivaldi", "chromium" };
+        var launched = Path.GetFileNameWithoutExtension(exe ?? "");
+        if (!string.IsNullOrWhiteSpace(launched)) names.Add(launched);
+        foreach (var name in names)
         {
-            try
+            foreach (var proc in Process.GetProcessesByName(name))
             {
-                var cmd = CommandLine(proc.Id);
-                if (cmd.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0) continue;
-                if (cmd.IndexOf("--remote-debugging-port", StringComparison.OrdinalIgnoreCase) < 0 &&
-                    cmd.IndexOf("--headless", StringComparison.OrdinalIgnoreCase) < 0) continue;
-                proc.Kill(entireProcessTree: true);
+                try
+                {
+                    var cmd = CommandLine(proc.Id);
+                    if (cmd.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    proc.Kill(entireProcessTree: true);
+                }
+                catch { /* already closed */ }
+                finally { proc.Dispose(); }
             }
-            catch { /* already closed */ }
-            finally { proc.Dispose(); }
         }
     }
 
