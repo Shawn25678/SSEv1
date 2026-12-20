@@ -728,18 +728,30 @@ const sat=t=>Math.max(0,Math.min(1,t)),smooth=t=>sat(t)**2*(3-2*sat(t));
 async function imageData(src){
  const image=new Image();image.src=src;await image.decode();return image;
 }
-function buildEngine(canvas,decoded,plates){
+async function buildEngine(canvas,gl,decoded,plates,current){
  const images=window.SSERankArt;
- const gl=canvas.getContext('webgl2',{alpha:true,antialias:true,premultipliedAlpha:true,depth:true,preserveDrawingBuffer:false});
- if(!gl)return null;
+ // Keep the interactive still available while the GPU builds the relief.
+ // Even querying COMPILE_STATUS before linking can stall the price overlay.
+ const parallel=gl.getExtension("KHR_parallel_shader_compile");
+ if(!parallel)return null;
  const pr=gl.createProgram();
  for(const [type,src] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]){
    const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);
-   if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));
    gl.attachShader(pr,s);gl.deleteShader(s);
  }
  gl.linkProgram(pr);
- if(!gl.getProgramParameter(pr,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(pr));
+ const deadline=performance.now()+15000;
+ while(current()&&!gl.isContextLost()){
+   if(gl.getProgramParameter(pr,parallel.COMPLETION_STATUS_KHR))break;
+   if(performance.now()>deadline){gl.deleteProgram(pr);return null;}
+   await new Promise(requestAnimationFrame);
+ }
+ if(!current()||gl.isContextLost())return null;
+ if(!gl.getProgramParameter(pr,gl.LINK_STATUS)){
+   const error=gl.getProgramInfoLog(pr);
+   gl.deleteProgram(pr);
+   throw Error(error);
+ }
  gl.useProgram(pr);gl.clearColor(0,0,0,0);gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);
  const uniforms=new Map(),u=n=>{if(!uniforms.has(n))uniforms.set(n,gl.getUniformLocation(pr,n));return uniforms.get(n)};
  function patch(nx,ny){
@@ -909,6 +921,9 @@ function makeBack(i){
  c.restore();
  return work;
 }
+  // Reuse one coin across short dashboard visits. Forcing context loss on
+  // hide can synchronously wait for the GPU compiler on the hotkey path.
+  let cachedCoin;
   // Keep the complete effect running while the PoE 2 rank is visible. The
   // still image covers loading, reduced motion and unavailable WebGL.
   function mount(stage, canvas, coin, quality, getMaps) {
@@ -918,8 +933,15 @@ function makeBack(i){
     const still = stage.querySelector(".rank-still");
     const reduced = matchMedia("(prefers-reduced-motion: reduce)");
     const size = quality === "low" ? 288 : quality === "mid" ? 360 : 432;
+    if (cachedCoin?.tier === i && cachedCoin.size === size && !cachedCoin.gl.isContextLost()) {
+      clearTimeout(cachedCoin.timer);
+      if (canvas !== cachedCoin.canvas) canvas.replaceWith(cachedCoin.canvas);
+      canvas = cachedCoin.canvas;
+    } else {
+      cachedCoin = null;
+    }
     const { PI } = Math;
-    let engine, gl, loading = false, unavailable = false, visible = false, hovering = false;
+    let engine, loading = false, unavailable = false, visible = false, hovering = false;
     let frame = 0, last = 0, lastMove = 0, shineStart = 0, clock = 2.19;
     let goal = 0, yaw = 0, pitch = 0, gaze = 0, x = 0, y = 0, drag = null, moved = false;
     let covered = !!document.getElementById("unique-vault")?.open, generation = 0;
@@ -978,21 +1000,31 @@ function makeBack(i){
       loading = true;
       const job = ++generation;
       try {
-        // Skip the relief files entirely if the WebView cannot draw 3D.
-        gl = canvas.getContext("webgl2", {alpha:true,antialias:true,premultipliedAlpha:true,depth:true,preserveDrawingBuffer:false});
-        if (!gl) {
-          unavailable = true;
-          return fallback();
+        let entry = cachedCoin;
+        if (entry?.canvas !== canvas) {
+          // Avoid creating a GPU context for a transient dashboard during hotkeys.
+          await new Promise(resolve => setTimeout(resolve, 250));
+          if (generation !== job || !awake() || reduced.matches) return;
+          // Skip the relief files entirely if the WebView cannot draw 3D.
+          const gl = canvas.getContext("webgl2", {alpha:true,antialias:true,premultipliedAlpha:true,depth:true,preserveDrawingBuffer:false});
+          if (!gl) {
+            unavailable = true;
+            return fallback();
+          }
+          const maps = await getMaps();
+          if (generation !== job || !awake() || reduced.matches) return;
+          const [icon, die, paint] = await Promise.all([coin.detail, ...maps].map(imageData));
+          if (generation !== job || !awake() || reduced.matches || gl.isContextLost()) return;
+          canvas.width = canvas.height = size;
+          const decoded = [], plates = [];
+          decoded[i] = icon;
+          plates[i] = [die, paint];
+          entry = cachedCoin = {tier:i, size, canvas, gl};
+          entry.ready = buildEngine(canvas, gl, decoded, plates, () => cachedCoin === entry);
         }
-        const maps = await getMaps();
-        if (generation !== job || !awake() || reduced.matches) return;
-        const [icon, die, paint] = await Promise.all([coin.detail, ...maps].map(imageData));
-        if (generation !== job || !awake() || reduced.matches || gl.isContextLost()) return;
-        canvas.width = canvas.height = size;
-        const decoded = [], plates = [];
-        decoded[i] = icon;
-        plates[i] = [die, paint];
-        engine = buildEngine(canvas, decoded, plates);
+        const next = await entry.ready;
+        if (signal.aborted || job !== generation || entry.gl.isContextLost()) return;
+        engine = next;
         if (!engine) { unavailable = true; return fallback(); }
         shineStart = performance.now();
         wake();
@@ -1103,6 +1135,7 @@ function makeBack(i){
     }, {signal});
     canvas.addEventListener("webglcontextlost", e => {
       e.preventDefault();
+      if (cachedCoin?.canvas === canvas) cachedCoin = null;
       generation++;
       loading = false;
       unavailable = true;
@@ -1114,8 +1147,12 @@ function makeBack(i){
       controller.abort();
       observer.disconnect();
       pause();
-      if (gl && !gl.isContextLost()) gl.getExtension("WEBGL_lose_context")?.loseContext();
-      gl = null;
+      const entry = cachedCoin;
+      if (entry?.canvas === canvas) {
+        entry.timer = setTimeout(() => {
+          if (cachedCoin === entry) cachedCoin = null;
+        }, 30000);
+      }
       engine = null;
     };
   }

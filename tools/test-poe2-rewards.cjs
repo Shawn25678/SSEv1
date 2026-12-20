@@ -22,7 +22,7 @@ vm.runInContext(app.slice(app.indexOf("function recordBossKill("),app.indexOf("a
 const a=app.indexOf("function activeGame()");
 vm.runInContext(app.slice(a,app.indexOf("\n}",a)+2),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
-  "window.t={parseRewards,matchingReward,grantReward,inventory,checkRewards,SCALE,refundOffers};"),ctx);
+  "window.t={parseRewards,matchingReward,grantReward,giftDescription,inventory,checkRewards,SCALE,refundOffers};"),ctx);
 const t=ctx.window.t;
 const stock=()=>t.inventory(ctx.collectionReceipts());
 (async()=>{
@@ -70,5 +70,33 @@ const stock=()=>t.inventory(ctx.collectionReceipts());
   assert(t.grantReward({...offer,id:id("MORE"),code:"MORE",items:{exalts:10}},499));
   assert.equal(stock().funds.exalted,135*t.SCALE);
   assert.equal(stock().sealed,42);
+  const cow={...offer,id:id("TRIO"),code:"TRIO",items:{cow:3,standard:3,exalts:100}};
+  const mixed=(cowOffers,offers=[offer])=>({data:JSON.stringify({version:1,revision:3,offers,cowOffers}),now:100});
+  for(const bad of [null,{},[offer],[cow,cow],[{...cow,items:{cow:101}}],[{...cow,items:{cow:0}}],
+    [{...cow,items:{cow:1.5}}],[{...cow,items:{cow:1,unknown:1}}],Array(256).fill(cow)])
+    assert.throws(()=>t.parseRewards(mixed(bad)),/Invalid/);
+  assert.throws(()=>t.parseRewards(reply([cow])),/Invalid/);
+  assert.throws(()=>t.parseRewards(mixed([cow],[{...offer,id:cow.id}])),/Invalid/);
+  const gifts=t.parseRewards(mixed([cow]));
+  assert.equal(gifts.offers.length,2);
+  assert.equal((await t.matchingReward(gifts,"TEST")).id,offer.id);
+  assert.equal((await t.matchingReward(t.parseRewards(mixed([{...cow,code:""}],[])),"TRIO")).id,cow.id);
+  assert.match(t.giftDescription(cow.items),/3 CoW packs/);
+  ctx.state.activeGame="poe1";assert(!t.grantReward(cow,100));
+  ctx.state.activeGame="poe2";
+  full=true;assert.throws(()=>t.grantReward(cow,100),/full/);full=false;
+  assert.equal(stock().sealed,42);assert.equal(stock().funds.exalted,135*t.SCALE);
+  assert(t.grantReward(cow,100));
+  ctx.state=JSON.parse(saved);
+  assert(!t.grantReward(cow,100));
+  const after=stock();
+  assert.equal(after.queue.get("cow").count,3);
+  assert.equal(after.queue.get("standard").count,5);
+  assert.equal(after.funds.exalted,235*t.SCALE);
+  assert(!after.standardBought && !after.boxReset);
+  const rolls=ctx.state.poe2Cards.packs.map(p=>p.uniqueBox.purchase).filter(p=>p.type==="cow");
+  assert.equal(rolls.length,3);
+  assert(rolls.every(p=>Number.isInteger(p.vampireRoll) && p.vampireRoll>>>0===p.vampireRoll && !p.cost));
+  console.log("PASS signed CoW section, atomic mixed rewards, sealed Vampire rolls, rollback and replay");
   console.log("PASS reward schedules, private lookup, bad feeds, rollback, mixed grants, wallet, cooldowns and reload");
 })().catch(error=>{console.error(error);process.exitCode=1;});

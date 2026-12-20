@@ -71,11 +71,75 @@ for (const [, id] of currency) {
   assert.equal(art.maps.length, 2);
   for (const map of art.maps) assert.match(map, /^data:image\/png;base64,iVBOR/);
 }
-vm.runInContext(fs.readFileSync("rank-coins/renderer.js", "utf8"), ctx);
+const renderer = fs.readFileSync("rank-coins/renderer.js", "utf8");
+vm.runInContext(renderer, ctx);
 assert.equal(typeof ctx.window.SSERankCoins.mount, "function");
 assert.ok(!source.includes("rank-coins/die.js"));
 // The desktop project file is local-only. The source checks also run in a clean checkout.
 if (fs.existsSync("desktop/ExileLedger.csproj")) {
   assert.ok(fs.readFileSync("desktop/ExileLedger.csproj", "utf8").includes('..\\rank-coins\\*.js'));
 }
-console.log("PoE 2 currency ranks, assets, progress and PoE 1 isolation passed.");
+async function pendingShader() {
+  let resume, current = true;
+  const checks = [];
+  const sandbox = vm.createContext({window:{}, performance, requestAnimationFrame: cb => { resume = cb; }});
+  vm.runInContext(renderer.replace("window.SSERankCoins = { mount };", "window.build = buildEngine;"), sandbox);
+  const gl = {
+    getExtension: () => ({COMPLETION_STATUS_KHR: "ready"}),
+    createProgram(){}, createShader(){}, shaderSource(){}, compileShader(){},
+    attachShader(){}, deleteShader(){}, linkProgram(){}, isContextLost: () => false,
+    getProgramParameter(program, key) { checks.push(key); return false; }
+  };
+  const pending = sandbox.window.build({}, gl, [], [], () => current);
+  assert.deepEqual(checks, ["ready"]);
+  current = false; // Dashboard closed while the shaders were compiling.
+  resume();
+  assert.equal(await pending, null);
+  assert.deepEqual(checks, ["ready"]);
+  gl.getExtension = () => null;
+  assert.equal(await sandbox.window.build({}, gl, [], [], () => true), null);
+}
+async function reopenDuringCompile() {
+  let contexts = 0, resume, expire, reused;
+  const node = {addEventListener(){}};
+  const gl = {
+    isContextLost: () => false,
+    getExtension(name) {
+      assert.equal(name, "KHR_parallel_shader_compile", "Hiding must not force synchronous context loss");
+      return {COMPLETION_STATUS_KHR: "ready"};
+    },
+    createProgram(){}, createShader(){}, shaderSource(){}, compileShader(){},
+    attachShader(){}, deleteShader(){}, linkProgram(){}, getProgramParameter: () => false
+  };
+  const sandbox = vm.createContext({
+    window: node, document: {...node, getElementById: () => null}, performance, AbortController,
+    matchMedia: () => node, Image: class { async decode(){} },
+    IntersectionObserver: class {
+      constructor(cb){this.observe = () => cb([{isIntersecting:true}]);}
+      disconnect(){}
+    },
+    setTimeout(cb, ms){ if(ms === 250) cb(); else expire = cb; return cb; },
+    clearTimeout(cb){ if(expire === cb) expire = null; },
+    requestAnimationFrame(cb){ resume = cb; }, cancelAnimationFrame(){}
+  });
+  vm.runInContext(renderer, sandbox);
+  const canvas = {...node, getContext(){ contexts++; return gl; }};
+  const mount = target => node.SSERankCoins.mount({
+    ...node, dataset:{tier:"0"}, isConnected:true, matches:()=>false,
+    querySelector:()=>({getAttribute(){}}), setAttribute(){}, toggleAttribute(){}
+  }, target, {}, "high", async()=>["die","paint"]);
+  const close = mount(canvas);
+  await new Promise(setImmediate);
+  assert.equal(typeof resume, "function");
+  close();
+  const closeAgain = mount({replaceWith(other){reused = other;}});
+  assert.equal(reused, canvas);
+  assert.equal(expire, null);
+  assert.equal(contexts, 1);
+  closeAgain();
+  expire();
+  resume();
+  await new Promise(setImmediate);
+}
+pendingShader().then(reopenDuringCompile).then(() => console.log("PoE 2 rank art, shader cancellation, dashboard reuse, fallback and PoE 1 isolation passed."))
+  .catch(error => { console.error(error); process.exitCode = 1; });

@@ -43,6 +43,31 @@ static class ReleaseArt
         var startup = System.Diagnostics.Stopwatch.StartNew();
         if ((string?)Invoke("AppDataProfile", "DataPath") != profile || Directory.EnumerateFileSystemEntries(profile).Any())
             throw new InvalidOperationException("Expected a fresh isolated profile.");
+        var accessType = asm.GetType("ExileLedger.FoundingTesterAccess",true)!;
+        object Access() => Activator.CreateInstance(accessType,profile)!;
+        void ExpectMode(bool standalone)
+        {
+            var access=Access();
+            if ((bool)accessType.GetProperty("Standalone")!.GetValue(access)! != standalone ||
+                (bool)accessType.GetProperty("Unlocked")!.GetValue(access)!)
+                throw new InvalidDataException("Cards-only preference or tester isolation failed.");
+        }
+        ExpectMode(false);
+        accessType.GetMethod("EnterCardsOnly")!.Invoke(Access(),null);
+        ExpectMode(true);
+        accessType.GetMethod("LeaveCardsOnly")!.Invoke(Access(),null);
+        ExpectMode(false);
+        File.WriteAllBytes(Path.Combine(profile,"standalone-beta.activation"),[1]);
+        ExpectMode(true);
+        accessType.GetMethod("LeaveCardsOnly")!.Invoke(Access(),null);
+        ExpectMode(false);
+        if (Directory.EnumerateFileSystemEntries(profile).Any())
+            throw new InvalidDataException("Mode changes should not create tester credentials.");
+        using (var doc=JsonDocument.Parse("{}"))
+            foreach (var type in new[]{"hotkey","overlay-show","close-with-game","wealth-capture","cards-only"})
+                if ((bool)Invoke("TrackerWindow","BetaMessageAllowed",type,doc.RootElement)!)
+                    throw new InvalidDataException("Unexpected standalone permission: "+type);
+        Console.WriteLine("PASS Cards-only switch, legacy preference, return, tester separation and restricted messages.");
         var index = (string)Invoke("TrackerWindow", "ExtractWebFiles")!;
         if (index != Path.Combine(www,"index.html") || Directory.Exists(cache))
             throw new InvalidOperationException("Unexpected page or existing artwork cache.");
@@ -84,7 +109,7 @@ static class ReleaseArt
                     window.releaseErrors=[];
                     addEventListener('error',e=>releaseErrors.push(e.message));
                     addEventListener('unhandledrejection',e=>releaseErrors.push(String(e.reason)));
-                    window.sseStartup={testerUnlocked:true,standalone:true,hasPoe2Items:false,devVaalOrbs:1};
+                    window.sseStartup={testerUnlocked:false,standalone:true,hasPoe2Items:false,devVaalOrbs:1};
                     localStorage.setItem("poe2-exile-ledger-v1",JSON.stringify({
                       activeGame:"poe2",logs:[],poe2CardsEnabled:true,
                       poe2Cards:{elapsed:6000,packs:[{at:1,uniqueBox:{seed:233856}}]}
@@ -179,6 +204,7 @@ static class ReleaseArt
                 }
                 web.Navigate(new Uri(index).AbsoluteUri);
                 await Wait("document.querySelector('[data-v-latch]')");
+                await Wait("document.body.classList.contains('cards-only') && [...document.querySelectorAll('.menu-nav [data-view]')].every(el=>['cards','settings'].includes(el.dataset.view))");
                 web.PostWebMessageAsJson("{\"type\":\"companion-visibility\",\"visible\":true}");
                 if (manifest == null) throw new InvalidDataException("No catalogue.");
                 var map = JsonSerializer.Deserialize<Dictionary<string,string>>(manifest)!;

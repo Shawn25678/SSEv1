@@ -5,6 +5,7 @@ Preview with ./tools/publish-card-rewards.ps1 -Code EXAMPLE -DivinePacks 2 -Ends
 Add -Publish to apply a change. Use -Code EXAMPLE -Disable -Publish to withdraw it.
 StartsAt and EndsAt accept ISO timestamps with offsets. Use a new code for a new giveaway.
 Unlisted omits the plaintext code from the feed. Use long random codes for unlisted gifts.
+Use -CowPacks for CoW gifts. SSE v1.0.117 and earlier skip codes containing CoW.
 #>
 [CmdletBinding()]
 param(
@@ -21,14 +22,15 @@ param(
     [DateTimeOffset]$EndsAt,
     [switch]$Unlisted,
     [switch]$Disable,
-    [switch]$Publish
+    [switch]$Publish,
+    [ValidateRange(0,100)][int]$CowPacks
 )
 $ErrorActionPreference = 'Stop'
 $Code = $Code.ToUpperInvariant()
 if ($Code -in @('WELCOME','TYBT','BOOSTERBOX','RESIN')) { throw 'Reserved built-in reward code' }
 $items = [ordered]@{
     standard=$StandardPacks; exalt=$ExaltPacks; divine=$DivinePacks; currency=$CurrencyPacks
-    mirror=$MirrorPacks; booster=$BoosterBoxes; divines=$Divines; exalts=$Exalts
+    mirror=$MirrorPacks; booster=$BoosterBoxes; divines=$Divines; exalts=$Exalts; cow=$CowPacks
 }
 foreach ($kind in @($items.Keys)) { if (!$items[$kind]) { $items.Remove($kind) } }
 $start = if ($StartsAt) { $StartsAt.ToUnixTimeMilliseconds() } else { 0 }
@@ -62,8 +64,13 @@ try {
     }
     $feed = $signed.data | ConvertFrom-Json
     if ($feed.version -ne 1 -or $feed.revision -lt 1 -or $feed.offers -isnot [array]) { throw 'Unexpected reward format' }
-    $others = @($feed.offers | Where-Object { $_.id -ne $id })
-    $exists = $others.Count -ne $feed.offers.Count
+    $all = @($feed.offers)
+    if ($feed.PSObject.Properties['cowOffers']) {
+        if ($feed.cowOffers -isnot [array]) { throw 'Unexpected CoW reward format' }
+        $all += $feed.cowOffers
+    }
+    $others = @($all | Where-Object { $_.id -ne $id })
+    $exists = $others.Count -ne $all.Count
     if ($Disable -and !$exists) { throw 'No such offer' }
     if (!$Disable) {
         if ($exists) { throw 'Code already exists. Withdraw the old offer or choose another code.' }
@@ -72,7 +79,11 @@ try {
         $offer = [ordered]@{ id=$id; code=$label; start=$start; end=$end; items=$items }
         $others = @($offer) + $others
     }
-    $feed.offers = $others
+    # Keep mixed gifts atomic and invisible to clients that reject unknown items.
+    $feed.offers = @($others | Where-Object { !$_.items.cow })
+    $cowOffers = @($others | Where-Object { $_.items.cow })
+    $feed.PSObject.Properties.Remove('cowOffers')
+    if ($cowOffers.Count) { $feed | Add-Member -NotePropertyName cowOffers -NotePropertyValue $cowOffers }
     $feed.revision++
     $data = ConvertTo-Json -InputObject $feed -Depth 8 -Compress
     $signature = $signer.SignData($utf8.GetBytes($data),$sha)

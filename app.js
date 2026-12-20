@@ -12837,11 +12837,6 @@ function saveUniqueQuotes() {
   } catch { /* Keep the in-memory prices if the browser store is full. */ }
 }
 
-function bossUnidVisible() {
-  return activeGame() === "poe2" && ui.view === "dash" && companionVisible && !document.hidden &&
-    window.chrome?.webview && window.navigator?.onLine !== false && !document.getElementById("unique-vault")?.open;
-}
-
 // Pack checks and individual reveals share the same queue and throttle.
 const cardTradeQueue = new Map();
 function packTradeState(item) {
@@ -12896,36 +12891,13 @@ function checkNextCardTrade() {
   }
 }
 
-// Use one timer for the selected boss. Simulacrum has two jewels, so finish
-// one request before scheduling the next. Recheck the selection on wake.
+// Keep the Cards queue paced. Dashboard jewels only check on an explicit click.
 function scheduleBossUnids() {
   clearTimeout(bossUnidTimer);
   if (cardTradeQueue.size) {
     if (!cardsEnabled() || bossUnidBlocked) cardTradeQueue.clear();
     else if (checkNextCardTrade()) return;
   }
-  if (!bossUnidVisible() || bossUnidBlocked) return;
-  if ([...uniqueQuotes.values()].some(q=>q.pending)) return;
-  loadUniqueQuotes();
-  const league = leagueId(), boss = farmBossId();
-  let name, due = Infinity;
-  for (const item of getBoss(boss)?.uniques || []) {
-    if (!bossJewelBases.has(item.name)) continue;
-    const quote = uniqueQuotes.get(uniqueTradeKey(league,item.name));
-    const next = quote?.retryAt || (quote?.at ? quote.at + BOSS_UNID_TTL : 0);
-    if (next < due) { name = item.name; due = next; }
-  }
-  if (!name || !league) return;
-  const when = Math.max(due, bossSearchAfter, tradeRate.readyAt || 0);
-  bossUnidTimer = setTimeout(() => {
-    if (!bossUnidVisible() || league !== leagueId() || boss !== farmBossId() ||
-        tradeWaiting() || Date.now() < when) return scheduleBossUnids();
-    if (ui.inspect || ui.tradePreviewOpen) {
-      bossSearchAfter = Date.now() + 5000;
-      return scheduleBossUnids();
-    }
-    void checkBossJewel(name, true);
-  }, Math.max(900, when - Date.now()));
 }
 
 function jewelPriceRow(name) {
@@ -12948,7 +12920,7 @@ function jewelPriceRow(name) {
     <span>Unid</span>
     <button type="button" class="price-chip" ${link ? `data-open-trade="${esc(quote.url)}"` : check}
       ${quote?.pending ? "disabled" : ""} title="${title}"
-      aria-label="${esc(description + " · " + label + details)}">${amount}</button>
+      aria-label="${esc((link ? "" : "Check trade · ") + description + " · " + label + details)}">${amount}</button>
     ${link && !quote.pending ? refresh : ""}
     ${cached ? "<small>Cached</small>" : ""}
   </span>`;
@@ -12968,10 +12940,10 @@ function bossJewelTile(item, meta, marked) {
   </div>`;
 }
 
-function checkBossJewel(name, automatic = false) {
+function checkBossJewel(name) {
   const base = bossJewelBases.get(name);
   if (!base || ui.view !== "dash" || !getBoss(farmBossId())?.uniques?.some(item => item.name === name)) return;
-  return checkUniqueTrade({name,base,type:"Jewels"},automatic,false);
+  return checkUniqueTrade({name,base,type:"Jewels"},false,false);
 }
 
 async function checkUniqueTrade(item,automatic,card,gap=false) {
@@ -16956,6 +16928,8 @@ function renderSettings() {
           <input type="checkbox" data-cards-enabled ${cardsEnabled() ? "checked" : ""}>
           <span>Enable Cards</span>
         </label>
+        <button type="button" data-cards-only class="btn ghost">Switch to Cards only</button>
+        <p class="muted">Restart SSE with just Cards and Settings. The in-game menu, hotkeys and price overlay stay off until you switch back.</p>
         ${cardTurnsSetting()}
         ${cardEffectsSetting()}
         ${cardBackupButtons()}
@@ -17564,7 +17538,7 @@ function renderBeta() {
     openUniqueVault(main);
   } else if (!main.querySelector("[data-beta-return]")) {
     main.innerHTML = `<section class="cards-only-settings">
-      <small>Beta tester</small><h2>Cards only</h2>
+      <small>Standalone mode</small><h2>Cards only</h2>
       <label><input type="checkbox" data-cards-enabled ${cardsEnabled() ? "checked" : ""}> Card collection</label>
       ${cardTurnsSetting()}
       ${cardEffectsSetting()}
@@ -17716,6 +17690,10 @@ function render() {
 function onClick(event) {
   if (handleAppAction(event.target.closest("button"))) return;
   if (standaloneBeta) return onBetaClick(event);
+  if (activeGame() === "poe2" && event.target.closest("[data-cards-only]")) {
+    window.chrome?.webview?.postMessage({type:"cards-only"});
+    return;
+  }
   const replay = event.target.closest("[data-wealth-replay]");
   if (replay) {
     toggleWealthReplay(replay);

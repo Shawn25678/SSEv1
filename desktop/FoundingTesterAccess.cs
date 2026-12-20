@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Reflection;
 using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32;
@@ -15,13 +14,10 @@ sealed class FoundingTesterAccess
 
     readonly string _identityPath;
     readonly string _codePath;
-    readonly string _betaPath;
-    // Only invited builds carry a reusable beta code. Keep this separate from
-    // signed, installation-specific founding tester codes and their storage.
-    static readonly string? BetaHash = typeof(FoundingTesterAccess).Assembly
-        .GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "BetaInviteHash")?.Value;
-    public bool Standalone { get; private set; }
-    public bool CanRedeem => !Unlocked || (BetaHash is { Length: 64 } && !Standalone);
+    readonly string _modePath;
+    readonly string _legacyModePath;
+    public bool Standalone { get; }
+    public bool CanRedeem => !Unlocked && !Standalone;
     readonly string _profile;
     byte[]? _identityScope;
     string? _installationId;
@@ -30,7 +26,11 @@ sealed class FoundingTesterAccess
     {
         _identityPath = Path.Combine(dataDirectory, "founding-tester.installation");
         _codePath = Path.Combine(dataDirectory, "founding-tester.code");
-        _betaPath = Path.Combine(dataDirectory, "standalone-beta.activation");
+        _modePath = Path.Combine(dataDirectory, "cards-only.mode");
+        _legacyModePath = Path.Combine(dataDirectory, "standalone-beta.activation");
+        // The old activation now indicates a window preference only. Neither
+        // file grants founding tester status or requires a new installation ID.
+        Standalone = File.Exists(_modePath) || File.Exists(_legacyModePath);
         _profile = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataDirectory)).ToUpperInvariant();
 
         try
@@ -38,12 +38,6 @@ sealed class FoundingTesterAccess
             if (ReadInstallationId() is not { } id) return;
             if (File.Exists(_codePath) && new FileInfo(_codePath).Length == CodeLength)
                 Unlocked = VerifyCode(id, File.ReadAllText(_codePath));
-            if (BetaHash is { Length: 64 } && File.Exists(_betaPath) && new FileInfo(_betaPath).Length <= 4096)
-            {
-                var saved = ProtectedData.Unprotect(File.ReadAllBytes(_betaPath), IdentityScope, DataProtectionScope.CurrentUser);
-                Standalone = CryptographicOperations.FixedTimeEquals(saved, BetaActivation(id));
-                Unlocked |= Standalone;
-            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
         {
@@ -63,22 +57,17 @@ sealed class FoundingTesterAccess
         return _installationId = DeriveInstallationId(identity);
     }
 
-    static byte[] BetaActivation(string id) => SHA256.HashData(Encoding.ASCII.GetBytes("SSE.Beta:" + id + ":" + BetaHash));
-
-    // Leave the signed tester identity and all preferences intact on return.
-    public void LeaveBeta() => File.Delete(_betaPath);
+    public void EnterCardsOnly() => WriteAtomically(_modePath, "cards"u8.ToArray());
+    public void LeaveCardsOnly()
+    {
+        File.Delete(_legacyModePath);
+        File.Delete(_modePath);
+    }
 
     public bool Redeem(string code)
     {
         code = code.Trim();
         if (ReadInstallationId() is not { } id) return false;
-        if (BetaHash is { Length: 64 } && string.Equals(BetaHash,
-            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(code.ToUpperInvariant()))), StringComparison.Ordinal))
-        {
-            WriteAtomically(_betaPath, ProtectedData.Protect(BetaActivation(id), IdentityScope, DataProtectionScope.CurrentUser));
-            Standalone = Unlocked = true;
-            return true;
-        }
         if (!VerifyCode(id, code)) return false;
 
         WriteAtomically(_codePath, Encoding.ASCII.GetBytes(code));

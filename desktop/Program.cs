@@ -211,6 +211,7 @@ sealed class TrackerWindow : Form
     NotifyIcon? _tray;
     readonly ToolStripMenuItem _trayOpen = new("Open PoE 2 to use the SSE menu") { Enabled = false };
     readonly ToolStripMenuItem _trayRedeem = new("Redeem code…") { Enabled = false };
+    readonly ToolStripMenuItem _trayCards = new("Switch to Cards only…") { Available = false };
     readonly ToolStripMenuItem _trayNormal = new("Return to normal use…") { Available = false };
     Screen? _desktopHost;
     bool BetaAccess => _testerAccess?.Standalone == true;
@@ -245,6 +246,9 @@ sealed class TrackerWindow : Form
         _trayOpen.Click += (_, _) => OpenBetaWindow();
         _trayRedeem.Click += (_, _) => RedeemTesterCode();
         trayMenu.Items.Add(_trayOpen);
+        _trayCards.Click += (_, _) => SwitchToCardsOnly();
+        trayMenu.Opening += (_, _) => _trayCards.Available = CanSwitchToCardsOnly;
+        trayMenu.Items.Add(_trayCards);
         trayMenu.Items.Add(_trayRedeem);
         _trayNormal.Click += (_, _) => ReturnToNormal();
         trayMenu.Items.Add(_trayNormal);
@@ -3883,11 +3887,7 @@ sealed class TrackerWindow : Form
         _testerDialogOpen = true;
         try
         {
-            if (FoundingTesterDialog.Show(access))
-            {
-                if (access.Standalone) RestartForModeChange();
-                else ApplyTesterAppearance();
-            }
+            if (FoundingTesterDialog.Show(access)) ApplyTesterAppearance();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
         {
@@ -3907,6 +3907,29 @@ sealed class TrackerWindow : Form
         BeginInvoke(Close);
     }
 
+    bool CanSwitchToCardsOnly => _testerAccess is { Standalone: false } && _focusedGame == "poe2" &&
+        !_poe1Hotkeys && !ModeChanged && !_testerDialogOpen && !ResetLocalDataRequested;
+
+    void SwitchToCardsOnly()
+    {
+        if (!CanSwitchToCardsOnly) return;
+        _testerDialogOpen = true;
+        try
+        {
+            if (MessageBox.Show(CompanionWindowVisible ? this : null,
+                "SSE will restart with just Cards and Settings. The in-game menu, hotkeys and price overlay will be off. Your collection and settings will stay saved. You can switch back in Settings or the tray menu.",
+                "Switch to Cards only?", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            _testerAccess!.EnterCardsOnly();
+            RestartForModeChange();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show("Could not save Cards-only mode. Try again.", "Still Sane, Exile?");
+        }
+        finally { _testerDialogOpen = false; }
+    }
+
     void ReturnToNormal()
     {
         if (!BetaAccess || ModeChanged || _testerDialogOpen) return;
@@ -3914,10 +3937,10 @@ sealed class TrackerWindow : Form
         try
         {
             if (MessageBox.Show(Visible ? this : null,
-                "SSE will restart in normal mode. Your cards and previous settings will stay saved. You can redeem the code again.",
+                "SSE will restart in normal mode. Your cards and previous settings will stay saved. You can switch back in the tray menu.",
                 "Return to normal use?", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
                 MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-            _testerAccess!.LeaveBeta();
+            _testerAccess!.LeaveCardsOnly();
             RestartForModeChange();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -3931,14 +3954,14 @@ sealed class TrackerWindow : Form
     {
         _trayRedeem.Enabled = _testerAccess?.CanRedeem == true;
         _trayRedeem.Available = _trayRedeem.Enabled;
-        if (_testerAccess?.Unlocked != true) return;
         if (BetaAccess)
         {
             _trayNormal.Available = true;
             _trayOpen.Text = "Open SSE";
             _trayOpen.Enabled = true;
-            if (_tray is not null) _tray.Text = "Still Sane, Exile? · Beta tester";
+            if (_tray is not null) _tray.Text = "Still Sane, Exile? · Cards only";
         }
+        if (_testerAccess?.Unlocked != true) return;
         _launcher?.EnableGoldTesterIcon();
         PushJson(new { type = "founding-tester-unlocked", standalone = BetaAccess });
     }
@@ -4143,6 +4166,11 @@ sealed class TrackerWindow : Form
                     BeginInvoke(ReturnToNormal);
                     return;
                 }
+            }
+            if (type == "cards-only")
+            {
+                if (CanSwitchToCardsOnly && IsCompanionPage(e.Source)) BeginInvoke(SwitchToCardsOnly);
+                return;
             }
             if (type == "quit")
             {

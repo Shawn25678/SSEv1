@@ -30,7 +30,8 @@ async function verify(){
   for(const row of rows){
     const html=ctx.bossJewelTile(row,"tile");
     assert.match(html,/class="drop-meta">tile [\s\S]*data-jewel-side="Unid"/);
-    assert.doesNotMatch(html,/data-jewel-side="ID"|data-jewel-check="id"|jewel-prices|Check trade/);
+    assert.doesNotMatch(html,/data-jewel-side="ID"|data-jewel-check="id"|jewel-prices/);
+    assert.match(html,/Check trade/);
     assert.equal((html.match(/data-jewel-side=/g)||[]).length,1);
   }
   assert.equal(calls.length,0);
@@ -122,9 +123,10 @@ async function autoChecks() {
   v.selectedBoss="xesht";v.scheduleBossUnids();await v.tick(300);v.selectedBoss="arbiter-of-ash";
   v.tradeRate.readyAt=now+8000;
   v.scheduleBossUnids();await v.tick(7900);assert.equal(calls.length,0);
-  await v.tick(100);assert.equal(calls.length,1);
+  await v.tick(100);assert.equal(calls.length,0, 'No dashboard trade after the limiter clears');
+  await v.checkBossJewel(prism);assert.equal(calls.length,1);
   assert.equal(calls[0].name,prism);assert.equal(calls[0].unidentified,true);
-  assert.equal(calls[0].typeLine,"Diamond");assert.equal(calls[0].bust,false);
+  assert.equal(calls[0].typeLine,"Diamond");assert.equal(calls[0].bust,true);
   assert.match(v.row(),/12 divine/);assert.match(v.row(),/Checked /);assert.match(v.row(),/data-open-trade/);
   assert.doesNotMatch(v.row(),/Check trade|data-jewel-side="ID"/);
   await v.checkBossJewel(prism);
@@ -132,29 +134,31 @@ async function autoChecks() {
   assert.equal(JSON.parse(store.get(cacheKey)).length,1,"Manual refresh must replace the same Unid quote");
   v=launch();assert.match(v.row(),/12 divine/);assert.doesNotMatch(v.row(),/Check trade|data-jewel-side="ID"/);
   v.scheduleBossUnids();await v.tick(599999);assert.equal(calls.length,2);
-  reply=new Error("429");await v.tick(1);assert.equal(calls.length,3);
+  reply=new Error("429");await v.tick(1);assert.equal(calls.length,2,"Expiry must not trigger a trade");
+  await v.checkBossJewel(prism);assert.equal(calls.length,3);
   assert.match(v.row(),/12 divine/);assert.match(v.row(),/Cached/);assert.match(v.row(),/Rate limited/);
   v.league="Standard";assert.match(v.row(),/Check/);
   v.scheduleBossUnids();await v.tick(59000);assert.equal(calls.length,3);
   let release;
   reply=()=>new Promise(resolve=>{release=resolve});await v.tick(1000);
+  assert.equal(calls.length,3);const pending=v.checkBossJewel(prism);
   assert.equal(calls.length,4);assert.equal(calls[3].which,"Standard");
   v.scheduleBossUnids();await v.tick(15000);assert.equal(calls.length,4);
   v.league=league;v.selectedBoss="simulacrum";v.scheduleBossUnids();
-  release(good(31,"Standard"));await v.tick(0);await new Promise(resolve=>setImmediate(resolve));
+  release(good(31,"Standard"));await pending;
   assert.match(v.row(),/12 divine/);assert.doesNotMatch(v.row(),/31 divine/);
-  reply=good(27);await v.tick(1000);assert.equal(calls.at(-1).name,"Megalomaniac");
+  reply=good(27);await v.tick(1000);assert.equal(calls.length,4);await v.checkBossJewel("Megalomaniac");assert.equal(calls.at(-1).name,"Megalomaniac");
   await v.tick(4500);assert.equal(calls.length,5);
-  await v.tick(1500);assert.equal(calls.at(-1).name,"Voices");assert.equal(calls.length,6);
+  await v.tick(1500);assert.equal(calls.length,5);await v.checkBossJewel("Voices");assert.equal(calls.at(-1).name,"Voices");assert.equal(calls.length,6);
   v.companionVisible=false;v.scheduleBossUnids();await v.tick(610000);assert.equal(calls.length,6);
   v.companionVisible=true;v.selectedBoss="arbiter-of-ash";v.scheduleBossUnids();
-  reply=new Error("403");await v.tick(1000);assert.equal(calls.length,7);
+  reply=new Error("403");await v.tick(1000);assert.equal(calls.length,6);await v.checkBossJewel(prism);assert.equal(calls.length,7);
   await v.tick(610000);assert.equal(calls.length,7,"No automatic retries when blocked");
   reply=good(53);await v.checkBossJewel(prism);
   assert.equal(calls.at(-1).bust,true);assert.match(v.row(),/53 divine/);
   reply={league,listings:0,url:""};await v.checkBossJewel(prism);
   assert.match(v.row(),/53 divine/);assert.match(v.row(),/Cached/);
-  reply={league,listings:0,url:good(1).url};await v.tick(600000);
+  reply={league,listings:0,url:good(1).url};await v.tick(600000);assert.equal(calls.length,9);await v.checkBossJewel(prism);
   assert.match(v.row(),/No listing/);assert.doesNotMatch(v.row(),/53 divine/);
   v.scheduleBossUnids();await v.tick(30000);assert.equal(calls.length,10);
   // Dashboard Voices quotes are reusable in Cards after a restart. Expiry,
@@ -164,7 +168,7 @@ async function autoChecks() {
   v=launch();v.ui.view="cards";v.showToast=()=>{};
   assert.doesNotMatch(v.row("Voices"),/27 divine/);
   assert.equal(v.cardTradeQuote(voice).amount,27);
-  await v.checkBossJewel("Voices",true);
+  await v.checkBossJewel("Voices");
   await v.checkBossJewel(prism);
   assert.equal(calls.length,10);
   await v.checkUniqueTrade(voice,false,true);
@@ -194,7 +198,7 @@ async function autoChecks() {
   v=launch();assert.doesNotMatch(v.row(),/data-open-trade/);
   v.localStorage.setItem=()=>{throw Error("Storage full")};
   reply=good(2);await v.checkBossJewel(prism);assert.match(v.row(),/2 divine/);
-  console.log("Unid scheduling, restart cache, expiry, rate limits, hidden views, two-jewel pacing and manual refresh passed.");
+  console.log("Manual jewel checks, restart cache, expiry, rate limits, hidden views and two-jewel selection passed.");
 
   // Outside the pack gate, viewed jewels still check on demand only.
   // A valid empty search is cached for the same hour.

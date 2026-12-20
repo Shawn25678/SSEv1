@@ -1177,7 +1177,7 @@
   // this page. Interpret only known reward types, never remote markup or URLs.
   const giftProducts=new Map([
     ["standard",packs[0]],["exalt",packs[1]],["divine",packs[2]],
-    ["currency",currencyPack],["mirror",mirrorPack],["booster",booster]
+    ["currency",currencyPack],["mirror",mirrorPack],["booster",booster],["cow",cowPack]
   ]);
   const rewardToken=/^[A-Z0-9][A-Z0-9_-]{2,31}$/;
   const rewardClaimed=id=>state.poe2Cards?.rewardClaims?.some(row=>row.id===id);
@@ -1186,14 +1186,20 @@
     const feed=JSON.parse(reply.data);
     if(!safeAmount(reply.now) || feed.version!==1 || !safeAmount(feed.revision) ||
         !Array.isArray(feed.offers) || feed.offers.length>256)throw Error("Invalid reward list");
+    // Pre-CoW clients reject an entire feed on an unknown item. Keep mixed
+    // CoW bundles together in a separate signed section those clients ignore.
+    const {cowOffers=[]}=feed;
+    if(!Array.isArray(cowOffers) || feed.offers.length+cowOffers.length>256)throw Error("Invalid reward list");
+    const offers=[...cowOffers,...feed.offers];
     const ids=new Set(),codes=new Set();
-    for(const {id,code,start,end,items} of feed.offers){
+    for(const [i,{id,code,start,end,items}] of offers.entries()){
       if(typeof id!=="string" || !/^[a-f0-9]{64}$/.test(id) || ids.has(id) ||
           typeof code!=="string" || (code && (!rewardToken.test(code) || codes.has(code) ||
             packRewards.has(code) || CARD_SLEEVES.some(s=>s.code===code))) ||
           !Number.isSafeInteger(start) || start<0 || start>8640000000000000 ||
           !Number.isSafeInteger(end) || (end!==0 && (end<=start || end>8640000000000000)) ||
-          !items || typeof items!=="object" || Array.isArray(items) || !Object.keys(items).length)
+          !items || typeof items!=="object" || Array.isArray(items) || !Object.keys(items).length ||
+          Object.hasOwn(items,"cow")!==(i<cowOffers.length))
         throw Error("Invalid reward");
       for(const [kind,n] of Object.entries(items)){
         const limit=kind==="divines"?1000:kind==="exalts"?10000:kind==="booster"?10:giftProducts.has(kind)?100:0;
@@ -1202,7 +1208,7 @@
       ids.add(id);
       if(code)codes.add(code);
     }
-    return {...feed,now:reply.now,received:performance.now()};
+    return {...feed,offers,now:reply.now,received:performance.now()};
   }
   function giftDescription(items){
     return Object.entries(items).map(([kind,n])=>{
