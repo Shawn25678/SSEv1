@@ -6311,6 +6311,11 @@ button.roll-chip:hover {
 
 .price-overlay-offer-price .item-icon { flex: none; width: 21px; height: 21px; }
 .price-overlay-offer-price > span { overflow: hidden; text-overflow: ellipsis; }
+.poe2-listings :is(th, td) { padding-inline: 5px; }
+.poe2-listings .price-overlay-offer-price > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 
 .price-overlay-span {
   display: grid;

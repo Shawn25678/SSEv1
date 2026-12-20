@@ -1,6 +1,8 @@
+using System.Drawing;
+
 namespace ExileLedger;
 
-// Observes menu-key intent only; never consumes keys or reads game-client state.
+// Tracks input intent without consuming events or reading game-client state.
 sealed class GameMenuVisibility
 {
     static readonly Dictionary<string, (uint Key, uint Modifiers)> Defaults = new()
@@ -20,6 +22,8 @@ sealed class GameMenuVisibility
     readonly HashSet<string> _open = new();
     readonly HashSet<uint> _held = new();
     bool _chat;
+    string _game = "poe2";
+    public bool ChatBlocksLauncher => _game == "poe2" && _chat;
     // Only the inventory covers this button. Other panels stay visible so a stuck menu guess cannot hide it.
     public bool Hidden => _open.Contains("open_inventory_panel") || _open.Contains("open_cosmetics_inventory");
 
@@ -62,6 +66,13 @@ sealed class GameMenuVisibility
             if (!isDown(key)) _held.Remove(key);
     }
 
+    public void SetGame(string game)
+    {
+        if (_game == game) return;
+        _game = game;
+        Reset();
+    }
+
     public void Reset()
     {
         _open.Clear();
@@ -69,10 +80,33 @@ sealed class GameMenuVisibility
         _chat = false;
     }
 
+    public bool DismissChatOnClick(Rectangle client, Point click)
+    {
+        if (!ChatBlocksLauncher || !client.Contains(click)) return false;
+
+        // PoE 2 draws chat inside the game, without a separate window. Estimate
+        // its default left-hand panel and close button in 1440p HUD units.
+        var scale = 1440.0 / client.Height;
+        var x = (click.X - client.Left) * scale;
+        var y = (click.Y - client.Top) * scale;
+        var inChat = x <= 942 && y >= 526 && y <= 1112;
+        var onClose = (x - 913) * (x - 913) + (y - 553) * (y - 553) <= 16 * 16;
+        if (inChat && !onClose) return false;
+
+        _chat = false;
+        return true;
+    }
+
     public void Observe(uint key, bool down, uint modifiers, bool gameFocused)
     {
         if (!down) { _held.Remove(key); return; }
         if (!gameFocused || !_held.Add(key)) return;
+        if (ChatBlocksLauncher)
+        {
+            // Enter submits even if opening chat was rebound to a printable key.
+            if (key is 13 or 27) _chat = false;
+            return;
+        }
         if (key == 27 && modifiers == 0)
         {
             if (_chat) _chat = false;

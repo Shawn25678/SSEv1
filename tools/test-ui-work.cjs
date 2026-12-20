@@ -39,7 +39,7 @@ size.state.overlayScale=NaN;assert.equal(size.overlayScaleValue(),1);
 console.log('Popup size: default, 5% steps, persistence, bounds, invalid values and repeated requests passed.');
 
 let appSaves=0,appSynced=0,settingsSynced=0;const appSize=vm.createContext({state:{},save:()=>appSaves++,syncAppScale:()=>appSynced++,syncSizeSettings:()=>settingsSynced++});
-vm.runInContext(fn('activeGame')+fn('appScaleValue')+fn('setAppScale'),appSize);
+vm.runInContext(fn('activeGame')+fn('poe2UiScale')+fn('appScaleValue')+fn('setAppScale'),appSize);
 assert.equal(appSize.appScaleValue(),1.1,'PoE 2 starts at 110%');
 appSize.state.appScale=.85;appSize.setAppScale(1.35);
 assert.equal(appSize.appScaleValue(),1.1,'Old settings do not shrink the PoE 2 window');
@@ -58,6 +58,7 @@ async function testPendingRequests() {
   let league = 'Test league';
   const drop = { id: 'current', name: 'Test item', rarity: 'Rare' };
   const trade = vm.createContext({
+    listingProgress: new WeakMap(),
     activeGame: () => game,
     leagueId: () => league,
     econLeagueName: () => league,
@@ -80,7 +81,14 @@ async function testPendingRequests() {
     canPickRarity: () => true,
     searchExactBase: item => item.pickExactBase !== false,
     canRelaxBase: () => true,
-    overlayUsesExchange: () => true,
+    overlayUsesExchange: () => game === 'poe1' || drop.rarity === 'Unique',
+    poe2SelectedStatFilters: () => [],
+    ilvlFilterState: () => null,
+    qualityFilterState: () => null,
+    searchCorrupted: () => undefined,
+    searchUnidentified: () => false,
+    wantsRavenTouched: () => false,
+    socketSearchCount: () => null,
     exchangeHavePick: () => [],
     tradeWaiting: () => waiting.enabled === true,
     tradeRate: { readyAt: Date.now() + 60000 },
@@ -128,19 +136,38 @@ async function testPendingRequests() {
   assert.equal(searches.length, 0, 'Changing a filter cancels a search waiting for the limiter');
   assert.equal(drop.quoting, undefined);
 
+  // Exchange has a separate local wait. The item overlay still has quota.
+  waiting.enabled = true;
+  trade.tradeRate.readyAt = Date.now()+7000;
+  trade.tradeRate.listingReadyAt = 0;
   const first = check();
+  waiting.enabled = false;
   assert.equal(searches.length, 1);
   trade.applyDropBaseMode(null, drop, 'any');
   trade.applyDropRarity(null, drop, 'rare');
   const second = check();
   assert.equal(searches.length, 2);
   assert.equal(searches[1].extra.rarityFilter, 'rare');
+  const page = {amount:2, league, offers:Array(10).fill({currency:'exalted',amount:2})};
+  searches[1].extra.onStage('search');
+  searches[0].extra.onStage('fetch');
+  assert.equal(trade.listingProgress.get(drop).phase,'Search','Stale progress ignored');
+  assert.doesNotMatch(JSON.stringify(drop),/Searching trade/);
+  searches[1].extra.onStage('fetch');
+  assert.equal(drop.quote, undefined, 'No partial results before the single response');
   searches[0].resolve({ amount: 100 });
   await first;
   assert.equal(drop.quote, undefined, 'Old result cannot populate the new filter state');
   assert.ok(drop.quoting, 'Old result cannot clear the newer request');
-  searches[1].resolve({ amount: 2 });
+  assert.ok(drop.quoting);
+  let saves = 0;
+  trade.save = () => saves++;
+  searches[1].resolve(page);
   await second;
+  assert.equal(saves,0,'Transient overlay must not save the entire log');
+  assert.equal(drop.quote.offers.length,10);
+  assert.match(trade.listingProgress.get(drop).summary,/Search \d+ ms.*Listings \d+ ms/);
+  assert.doesNotMatch(JSON.stringify(drop),/Total \d+ ms/);
   assert.equal(drop.quote.amount, 2);
   assert.equal(drop.quoting, undefined);
 
@@ -150,6 +177,7 @@ async function testPendingRequests() {
   await new Promise(resolve => setImmediate(resolve));
   league = 'New league';
   assert.equal(searches[2].extra.game, 'poe1');
+  assert.equal(searches[2].extra.onStage, undefined);
   searches[2].resolve({ amount: 10 });
   await anotherLeague;
   assert.equal(drop.quote, undefined, 'PoE 1 cannot show a quote from the previous league');
@@ -159,6 +187,7 @@ async function testPendingRequests() {
   const poe2Unique = trade.quoteRolledDrop(null, drop, false, true);
   await trade.quoteRolledDrop(null, drop, false, true);
   assert.equal(searches.length, 4, 'Opening a PoE 2 unique starts exactly one check');
+  assert.equal(searches[3].extra.onStage, undefined, 'Exchange does not request listing progress');
   searches[3].resolve({ amount: 7 });
   await poe2Unique;
   assert.equal(drop.quote.amount, 7);
@@ -223,7 +252,63 @@ async function testPendingRequests() {
   await retry;
   assert.equal(toasts.at(-1), 'SSE is up to date.');
 
-  console.log('Trade quote ownership, stale controls, league changes, and update feedback passed.');
+  for (const standaloneBeta of [false,true]) {
+    const nodes = {'update-status':{}, 'settings-update-btn':{}, 'settings-check-btn':{}, toast:{}};
+    const calls = [], notices = [];
+    const panel = vm.createContext({
+      APP_VERSION:'1.0.119', standaloneBeta, updateCheckPending:null, updateInstalling:false,
+      updateCache:{at:0, latest:'', newer:false},
+      window:{chrome:{webview:{postMessage:()=>assert.fail('Local build requested an installer')}}},
+      document:{getElementById:id=>nodes[id],querySelectorAll:()=>[]},
+      webviewJson:(payload)=>new Promise((resolve,reject)=>calls.push({payload,resolve,reject})),
+      showToast:(message,actions)=>notices.push({message,actions})
+    });
+    for (const name of ['updateVersionLabel','paintUpdatePanel','checkAppUpdate','startAppUpdate','handleAppAction'])
+      vm.runInContext(fn(name), panel);
+    const button = nodes['settings-update-btn'];
+    const available = {latest:'1.0.120',newer:true};
+    async function refresh(data) {
+      const pending = panel.checkAppUpdate(true);
+      assert.equal(button.disabled, true);
+      const request = calls.shift();
+      assert.equal(request.payload.type,'update-check');
+      if (data) request.resolve(data);
+      else request.reject(new Error('offline'));
+      await pending;
+    }
+    await refresh(available);
+    assert.equal(button.hidden,false);
+    await refresh(null);
+    assert.equal(button.hidden,true);
+    assert.equal(panel.updateCache.latest,'');
+    assert.doesNotMatch(nodes['update-status'].textContent,/1\.0\.120/);
+    panel.handleAppAction({id:'settings-update-btn'});
+    assert.equal(calls.length,0,'failed refresh invalidates prior offer');
+    panel.window.sseStartup={canInstallUpdate:false};
+    panel.updateCache.at=0;
+    await panel.checkAppUpdate(false);
+    assert.equal(calls.length,0,'local build waits for an explicit check');
+    await refresh(available);
+    assert.match(nodes['update-status'].textContent,/Check only/);
+    assert.equal(button.hidden,true);
+    panel.handleAppAction({id:'settings-update-btn'});
+    panel.handleAppAction({dataset:{toast:'update-download'}});
+    assert.equal(calls.length,0);
+    await panel.startAppUpdate();
+    panel.window.sseStartup.canInstallUpdate=true;
+    await refresh(available);
+    const install=panel.startAppUpdate();
+    panel.handleAppAction({id:'settings-update-btn'});
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].payload.type,'update-install');
+    calls.shift().reject(Object.assign(new Error('Verification failed'),{verificationFailed:true}));
+    await install;
+    assert.equal(button.hidden,true);
+    assert.equal(notices.at(-1).actions.length,0,'verification failure cannot suggest a manual download');
+    await refresh(available);
+    assert.equal(button.hidden,false);
+  }
+  console.log('Trade quote ownership, stale controls, league changes, update recovery and check-only builds passed.');
 }
 
 const deadline = setTimeout(() => { throw Error('Pending request tests did not finish'); }, 4000);

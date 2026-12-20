@@ -279,10 +279,47 @@ async function checkTradeMapping() {
   ctx.inspectTarget=()=>({drop});
   ctx.paintLivePrices=ctx.paintPriceOverlay=ctx.save=()=>{};
   ctx.tradeWaiting=()=>false;
-  ctx.tradeFetch=async(name,league,force,thorough,extra)=>{sent=extra.filters;return {listings:0,league}};
+  ctx.tradeFetch=async(name,league,force,thorough,extra)=>{
+    assert.equal(extra.overlayListings,true,'manual overlay requests the listing table');
+    sent=extra.filters;
+    return {listings:0,league};
+  };
   drop.manualQuoteRequested=true;
   await ctx.quoteRolledDrop({},drop,true);
   assert.deepEqual(JSON.parse(JSON.stringify(sent)),expected,'desktop and website agree');
+  const savedStats=ctx.ensureTradeStats;
+  let lookups=0;
+  ctx.ensureTradeStats=async()=>{lookups++;return new Map()};
+  const basic={id:'basic',name:'Champion Cuirass',className:'Body Armours',rarity:'Rare',
+    baseType:'Champion Cuirass',manualQuoteRequested:true,rolls:[{text:'+44 to maximum Life',pick:false}]};
+  ctx.inspectTarget=()=>({drop:basic});
+  sent=null;
+  await ctx.quoteRolledDrop({},basic,true);
+  assert.equal(sent?.length,0,'basic desktop check went out without modifiers');
+  assert.match(await ctx.tradeSiteUrl(basic),/trade2\/search/);
+  assert.equal(lookups,0,'no stat download on basic desktop or website searches');
+  await assert.rejects(ctx.tradeSiteUrl({...basic,pickUses:true}),/filters could not load/);
+  assert.equal(lookups,1,'tablet uses still require the stat index');
+  ctx.ensureTradeStats=savedStats;
+
+  run('prices.tables.UniqueWeapons=Array.from({length:235},(_,i)=>({name:"Page item "+i,divine:i,type:"UniqueWeapons"}));syncEconMode("browse");pickEconCat("UniqueWeapons")');
+  const page={};
+  const initial=ctx.renderEcon(page);
+  assert.match(initial,/data-econ-more/);
+  const appended=[];
+  const list={childElementCount:100,classList:{contains:name=>name==='econ-list'},
+    insertAdjacentHTML(position,html){assert.equal(position,'beforeend');appended.push(html)}};
+  let removed=false;
+  const more={previousElementSibling:list,econRows:page.rows,remove(){removed=true}};
+  const click=()=>ctx.onClick({target:{closest:selector=>selector==='[data-econ-more]'?more:null}});
+  click();
+  assert.equal(removed,false);
+  list.childElementCount=200;
+  click();
+  assert.equal(removed,true);
+  assert.equal(appended.length,2);
+  assert.ok(ctx.renderEcon().includes(appended.join('')),'appended rows match full sorted listing');
+  run('delete prices.tables.UniqueWeapons;pickEconCat("Currency")');
   run('state.activeGame="poe1"');
   assert.equal(ctx.poe2ItemArt('Apron of Emiran'),'');
   const other=ctx.buildTradeStatIndex(stats,'poe1');

@@ -22,6 +22,7 @@ sealed class GameLauncherForm : Form
     readonly ToolStripMenuItem _redeemTesterCode = new("Redeem tester code…");
     readonly MenuMouseProc _menuMouseProc;
     IntPtr _menuMouseHook;
+    Action<Rectangle, Point>? _chatClick;
     readonly Image? _image;
     ImageAttributes? _testerIconTint;
     Preferences _preferences = new();
@@ -98,12 +99,8 @@ sealed class GameLauncherForm : Form
         _menu.Items.Add(_redeemTesterCode);
         SyncLockItem();
         ApplyLockCursor();
-        _menu.Opened += (_, _) =>
-        {
-            if (_menuMouseHook == IntPtr.Zero)
-                _menuMouseHook = SetWindowsHookEx(14, _menuMouseProc, GetModuleHandle(null), 0); // WH_MOUSE_LL
-        };
-        _menu.Closed += (_, _) => StopMenuMouseHook();
+        _menu.Opened += (_, _) => EnsureMouseHook();
+        _menu.Closed += (_, _) => { if (_chatClick is null) StopMenuMouseHook(); };
         MouseDown += (_, e) =>
         {
             if (e.Button == MouseButtons.Right) { OpenMenu(); return; }
@@ -204,6 +201,20 @@ sealed class GameLauncherForm : Form
         _menu.Show(this, new Point(Width, Height), ToolStripDropDownDirection.BelowLeft);
     }
 
+    public void WatchChatClicks(Action<Rectangle, Point>? observer)
+    {
+        if (observer is null && _chatClick is null) return;
+        _chatClick = observer;
+        if (observer != null) EnsureMouseHook();
+        else if (!_menu.Visible) StopMenuMouseHook();
+    }
+
+    void EnsureMouseHook()
+    {
+        if (_menuMouseHook == IntPtr.Zero)
+            _menuMouseHook = SetWindowsHookEx(14, _menuMouseProc, GetModuleHandle(null), 0); // WH_MOUSE_LL
+    }
+
     IntPtr HandleMenuMouse(int code, IntPtr message, IntPtr data)
     {
         if (code >= 0 && _menu.Visible && IsHandleCreated &&
@@ -212,6 +223,14 @@ sealed class GameLauncherForm : Form
             var cursor = Marshal.PtrToStructure<NativePoint>(data);
             if (!_menu.Bounds.Contains(cursor.X, cursor.Y))
                 BeginInvoke(() => _menu.Close(ToolStripDropDownCloseReason.AppClicked));
+        }
+        else if (code >= 0 && message == 0x201 && _chatClick is { } observe &&
+                 !_menu.Visible && _gameWindow != IntPtr.Zero && GetForegroundWindow() == _gameWindow)
+        {
+            // Only a left click on the game itself, never on a floating SSE window.
+            var cursor = Marshal.PtrToStructure<NativePoint>(data);
+            if (WindowFromPoint(cursor) == _gameWindow)
+                observe(GetVisibleClientBounds(_gameWindow), new Point(cursor.X, cursor.Y));
         }
         return CallNextHookEx(IntPtr.Zero, code, message, data);
     }
@@ -591,6 +610,7 @@ sealed class GameLauncherForm : Form
         {
             _watch.Dispose();
             _testerWave.Dispose();
+            _chatClick = null;
             StopMenuMouseHook();
             _menu.Dispose();
             _testerIconTint?.Dispose();
@@ -651,6 +671,7 @@ sealed class GameLauncherForm : Form
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string? name);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr data);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(NativePoint point);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, System.Text.StringBuilder text, int count);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);

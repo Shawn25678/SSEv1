@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Net.Http;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace ExileLedger;
@@ -14,6 +15,31 @@ static class AppUpdate
     const long MinInstallerBytes = 1_000_000;
     const long MaxInstallerBytes = 250_000_000;
     static readonly HttpClient Http = Create();
+    static readonly string? AppDirectory = Path.GetDirectoryName(Environment.ProcessPath);
+
+    // Setup can remove an installation in a different directory. Only an
+    // installed copy may hand off to it, even if a page sends a direct message.
+    public static bool CanInstall => IsInstalledBuild(AppDirectory,
+        Environment.GetEnvironmentVariable("SSE_APPDATA"),
+        Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
+
+    internal static bool IsInstalledBuild(string? dir, string? profile, string? version)
+    {
+#if DEBUG || SSE_LOCAL_TEST
+        return false;
+#else
+        if (string.IsNullOrWhiteSpace(dir) || BadDir(dir) || !string.IsNullOrWhiteSpace(profile)
+            || version?.Contains("+local", StringComparison.OrdinalIgnoreCase) == true) return false;
+        try
+        {
+            // Inno Setup places the matching uninstaller and log beside SSE.
+            return Directory.EnumerateFiles(dir, "unins???.dat")
+                .Any(file => File.Exists(Path.ChangeExtension(file, ".exe")));
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+#endif
+    }
 
     public static string CurrentLabel()
     {
@@ -33,6 +59,7 @@ static class AppUpdate
 
     public static async Task<string> InstallJsonAsync()
     {
+        if (!CanInstall) return UpdateError("Open the installed copy of SSE to update it.");
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(20));
         var token = timeout.Token;
         string? path = null;
@@ -48,22 +75,18 @@ static class AppUpdate
                 return UpdateError("The installer download was redirected outside GitHub.");
 
             path = Path.Combine(Path.GetTempPath(), $"StillSaneExile-Setup-{Guid.NewGuid():N}.exe");
-            await SaveInstallerAsync(res.Content, path, token);
+            await SaveInstallerAsync(res.Content, path, hit.Value.size, hit.Value.sha256, token);
             token.ThrowIfCancellationRequested();
-            var dir = Path.GetDirectoryName(Environment.ProcessPath) ?? "";
-            var fallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Still Sane Exile");
-            var args = "/VERYSILENT /NORESTART /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS";
-            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir) || BadDir(dir))
-                dir = fallback;
-            if (!BadDir(dir))
-                args += " /DIR=\"" + dir.TrimEnd('\\') + "\"";
+            if (!CanInstall) return UpdateError("The installed SSE folder changed. Check for updates again.");
+            var args = "/VERYSILENT /NORESTART /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS"
+                + " /DIR=\"" + AppDirectory!.TrimEnd('\\') + "\"";
             using var installer = Process.Start(new ProcessStartInfo { FileName = path, Arguments = args, UseShellExecute = true });
             launched = installer is not null;
             return launched ? "{\"ok\":true}" : UpdateError("Windows didn’t start the installer.");
         }
         catch (InvalidDataException)
         {
-            return UpdateError("The installer download was incomplete or invalid.");
+            return JsonSerializer.Serialize(new { error = "SSE couldn’t verify the installer. Check for updates again.", verificationFailed = true });
         }
         catch (OperationCanceledException)
         {
@@ -98,31 +121,33 @@ static class AppUpdate
 
     static string UpdateError(string error) => JsonSerializer.Serialize(new { error });
 
-    internal static async Task SaveInstallerAsync(HttpContent content, string path, CancellationToken token)
+    internal static async Task SaveInstallerAsync(HttpContent content, string path, long size, byte[] sha256, CancellationToken token)
     {
-        var length = content.Headers.ContentLength;
-        if (length is < MinInstallerBytes or > MaxInstallerBytes) throw new InvalidDataException();
-        await using var input = await content.ReadAsStreamAsync(token);
+        if (size is < MinInstallerBytes or > MaxInstallerBytes ||
+            content.Headers.ContentLength is long length && length != size) throw new InvalidDataException();
+        await using var input = await content.ReadAsStreamAsync(token).ConfigureAwait(false);
         var header = new byte[2];
-        if (await input.ReadAtLeastAsync(header, header.Length, false, token) != header.Length ||
+        if (await input.ReadAtLeastAsync(header, header.Length, false, token).ConfigureAwait(false) != header.Length ||
             header[0] != (byte)'M' || header[1] != (byte)'Z') throw new InvalidDataException();
         await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
-        await output.WriteAsync(header, token);
-        var limit = length ?? MaxInstallerBytes;
+        using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        await output.WriteAsync(header, token).ConfigureAwait(false);
+        digest.AppendData(header);
         long written = header.Length;
         var buffer = new byte[81920];
         while (true)
         {
-            var read = await input.ReadAsync(buffer, token);
+            var read = await input.ReadAsync(buffer, token).ConfigureAwait(false);
             if (read == 0) break;
-            if (read > limit - written) throw new InvalidDataException();
-            await output.WriteAsync(buffer.AsMemory(0, read), token);
+            if (read > size - written) throw new InvalidDataException();
+            await output.WriteAsync(buffer.AsMemory(0, read), token).ConfigureAwait(false);
+            digest.AppendData(buffer, 0, read);
             written += read;
         }
-        if (written < MinInstallerBytes || length.HasValue && written != length.Value) throw new InvalidDataException();
+        if (written != size || !digest.GetHashAndReset().AsSpan().SequenceEqual(sha256)) throw new InvalidDataException();
     }
 
-    static async Task<(Version ver, Uri url)?> LatestAsync(CancellationToken token = default)
+    static async Task<(Version ver, Uri url, long size, byte[] sha256)?> LatestAsync(CancellationToken token = default)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, "https://api.github.com/repos/" + Repo + "/releases/latest");
         req.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json");
@@ -139,8 +164,14 @@ static class AppUpdate
             if (!name.Equals(AssetName, StringComparison.OrdinalIgnoreCase)) continue;
             var href = asset.TryGetProperty("browser_download_url", out var urlEl) ? urlEl.GetString() ?? "" : "";
             if (!Uri.TryCreate(href, UriKind.Absolute, out var uri)) return null;
-            if (!AllowedHost(uri)) return null;
-            return (ver, uri);
+            if (!AllowedHost(uri) || !uri.AbsoluteUri.Equals(
+                $"https://github.com/{Repo}/releases/download/{tag}/{AssetName}", StringComparison.OrdinalIgnoreCase)) return null;
+            if (!asset.TryGetProperty("size", out var bytes) || bytes.ValueKind != JsonValueKind.Number ||
+                !bytes.TryGetInt64(out var size) || size is < MinInstallerBytes or > MaxInstallerBytes ||
+                !asset.TryGetProperty("digest", out var hash) || hash.ValueKind != JsonValueKind.String ||
+                hash.GetString() is not { Length: 71 } digest || !digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)
+                || !digest.Skip(7).All(Uri.IsHexDigit)) throw new InvalidDataException();
+            return (ver, uri, size, Convert.FromHexString(digest.AsSpan(7)));
         }
         return null;
     }

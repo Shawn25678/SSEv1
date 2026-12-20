@@ -893,17 +893,17 @@ function paintUpdatePanel() {
   const btn = document.getElementById("settings-update-btn");
   const check = document.getElementById("settings-check-btn");
   const pending = !!updateCheckPending;
+  const checkOnly = window.sseStartup?.canInstallUpdate === false;
   if (status) {
     let label = updateVersionLabel();
-    if (standaloneBeta) {
-      if (pending) label = "Checking for updates…";
-      else if (updateCache.failed) label = "Couldn’t check for updates.";
-      else if (updateCache.at && !updateCache.newer) label += " · Up to date";
-    }
+    if (pending) label = "Checking for updates…";
+    else if (updateCache.failed) label = "Couldn’t check for updates.";
+    else if (updateCache.at && !updateCache.newer && (standaloneBeta || checkOnly)) label += " · Up to date";
+    if (checkOnly) label += " · Check only (local build)";
     status.textContent = updateInstalling ? "Downloading update…" : label;
   }
   if (btn) {
-    btn.hidden = !updateCache.newer;
+    btn.hidden = checkOnly || !updateCache.newer;
     btn.disabled = updateInstalling || pending;
   }
   if (check) {
@@ -918,7 +918,8 @@ function paintUpdatePanel() {
 function checkAppUpdate(force) {
   if (!window.chrome?.webview) return Promise.resolve(updateCache);
   paintUpdatePanel();
-  if (updateInstalling) return Promise.resolve(updateCache);
+  // Check-only local builds contact GitHub only when the user clicks Check.
+  if (updateInstalling || (!force && window.sseStartup?.canInstallUpdate === false)) return Promise.resolve(updateCache);
   if (!updateCheckPending) {
     if (!force && updateCache.at && Date.now() - updateCache.at < 5 * 60 * 1000) return Promise.resolve(updateCache);
     updateCheckPending = webviewJson({ type: "update-check" }, 15000, "update check timed out")
@@ -928,8 +929,7 @@ function checkAppUpdate(force) {
         return updateCache;
       })
       .catch(() => {
-        updateCache.at = Date.now();
-        updateCache.failed = true;
+        updateCache = { at: Date.now(), newer: false, latest: "", failed: true };
         return null;
       })
       .finally(() => { updateCheckPending = null; paintUpdatePanel(); });
@@ -945,7 +945,8 @@ function checkAppUpdate(force) {
 }
 
 async function startAppUpdate() {
-  if (!window.chrome?.webview || updateInstalling) return;
+  if (!window.chrome?.webview || window.sseStartup?.canInstallUpdate === false ||
+      updateInstalling || updateCheckPending || !updateCache.newer) return;
   updateInstalling = true;
   paintUpdatePanel();
   showToast("Downloading update…");
@@ -953,9 +954,10 @@ async function startAppUpdate() {
     await webviewJson({ type: "update-install" }, 21 * 60 * 1000, "The update download timed out.");
   } catch (err) {
     updateInstalling = false;
+    if (err.verificationFailed) updateCache = { at: Date.now(), newer: false, latest: "", failed: true };
     paintUpdatePanel();
     showToast(err.message === "update failed" ? "SSE couldn’t start the update." : err.message,
-      [{ id: "update-download", label: "Download installer" }]);
+      err.verificationFailed ? [] : [{ id: "update-download", label: "Download installer" }]);
   }
 }
 
@@ -965,12 +967,12 @@ function handleAppAction(button) {
   if (button.id === "settings-check-btn") {
     checkAppUpdate(true);
   } else if (button.id === "settings-update-btn") {
-    if (updateCache.newer && !updateCheckPending) startAppUpdate();
+    if (window.sseStartup?.canInstallUpdate !== false && updateCache.newer && !updateCheckPending) startAppUpdate();
   } else if (button.id === "settings-reset-data-btn") {
     if (!updateInstalling) requestLocalReset();
   } else if (button.dataset.toast === "update-download") {
     document.getElementById("toast").hidden = true;
-    window.chrome?.webview?.postMessage({ type: "update-download" });
+    if (window.sseStartup?.canInstallUpdate !== false) window.chrome?.webview?.postMessage({ type: "update-download" });
   } else return false;
   return true;
 }
@@ -2509,14 +2511,14 @@ function ninjaFetch(path, bust = false) {
   });
 }
 
-function webviewJson(payload, timeoutMs, timeoutText, onStashWait) {
+function webviewJson(payload, timeoutMs, timeoutText, onStashWait, onStage) {
   return new Promise((resolve, reject) => {
     const id = uid();
     const timer = setTimeout(() => {
       ninjaWait.delete(id);
       reject(new Error(timeoutText || "timed out"));
     }, timeoutMs);
-    ninjaWait.set(id, { resolve, reject, timer, onStashWait });
+    ninjaWait.set(id, { resolve, reject, timer, onStashWait, onStage });
     chrome.webview.postMessage({ ...payload, id });
   });
 }
@@ -2559,9 +2561,11 @@ function tradeFetch(name, league, bust = false, thorough = false, extra = {}) {
       game: extra.game === "poe1" ? "poe1" : "poe2",
       ...(extra.game === "poe2" && extra.cardBackground ? {cardBackground:true} : {}),
       ...(extra.game === "poe2" && extra.cardPrice ? {cardPrice:true} : {}),
+      ...(extra.game === "poe2" && extra.overlayListings ? {overlayListings:true} : {}),
     },
     extra.game === "poe1" ? 20000 : extra.rolls?.length || filters.length ? 90000 : 45000,
-    extra.game === "poe1" ? "PoE 1 trade timed out" : "PoE 2 trade timed out"
+    extra.game === "poe1" ? "PoE 1 trade timed out" : "PoE 2 trade timed out",
+    undefined, extra.game === "poe2" && extra.overlayListings ? extra.onStage : undefined
   );
 }
 
@@ -4347,6 +4351,10 @@ if (window.chrome?.webview) {
     if (msg?.type === "rate-limit" || msg?.rate) applyTradeRate(msg.rate || msg);
     if (!msg?.id || !ninjaWait.has(msg.id)) return;
     const wait = ninjaWait.get(msg.id);
+    if (msg.type === "poe2-trade-stage") {
+      wait.onStage?.(msg.stage);
+      return;
+    }
     if (msg.type === "poe1-stash-wait") {
       wait.onStashWait?.(msg);
       return;
@@ -4358,6 +4366,10 @@ if (window.chrome?.webview) {
       try {
         const parsed = typeof msg.body === "string" ? JSON.parse(msg.body) : msg.body;
         if (parsed?.error) errText = parsed.error;
+        if (parsed?.verificationFailed === true) {
+          wait.reject(Object.assign(new Error(errText), { verificationFailed: true }));
+          return;
+        }
       } catch {
         /* keep raw body */
       }
@@ -4383,6 +4395,7 @@ function applyTradeRate(rate) {
   tradeRate.window = Number(rate.window) > 0 ? Number(rate.window) : tradeRate.window || 5;
   tradeRate.limited = !!rate.limited;
   tradeRate.cardReadyAt = Number(rate.cardReadyAt) || 0;
+  tradeRate.listingReadyAt = Number.isFinite(rate.listingReadyAt) ? rate.listingReadyAt : undefined;
   tradeRate.route = rate.route;
   tradeRate.unknown = !!rate.route && !rate.max;
   paintRateBar();
@@ -7406,13 +7419,14 @@ function setOverlayScale(value) {
 }
 
 function appScaleValue() {
-  // PoE 2 uses a larger window. Keep the previous custom size for PoE 1.
-  if (activeGame() === "poe2") return 1.1;
+  // Keep the existing PoE 2 window at 100% and scale its frame with the contents.
+  if (activeGame() === "poe2") return Number((1.1 * poe2UiScale()).toFixed(3));
   const value = Number(state.appScale);
   return Number.isFinite(value) ? Math.max(0.7, Math.min(1.65, Math.round(value * 100) / 100)) : 1;
 }
 
 function syncAppScale() {
+  if (standaloneBeta) return;
   const scale = appScaleValue();
   const poe2 = activeGame() === "poe2";
   document.body.classList.toggle("poe2-companion", poe2);
@@ -7425,7 +7439,7 @@ function poe2UiScale(value = state.poe2UiScale) {
 }
 
 function setPoe2UiScale(value) {
-  if (activeGame() !== "poe2" || !Number.isFinite(Number(value))) return;
+  if (standaloneBeta || activeGame() !== "poe2" || !Number.isFinite(Number(value))) return;
   const next = poe2UiScale(Number(value));
   if (next === poe2UiScale()) return;
   state.poe2UiScale = next;
@@ -7455,7 +7469,7 @@ function uiSizeSettingHtml(kind, label, scale) {
 function syncSizeSettings() {
   document.querySelectorAll("[data-ui-size-row]").forEach((row) => {
     if (row.dataset.uiSizeRow === "poe2") {
-      row.outerHTML = uiSizeSettingHtml("poe2", "Text and interface", poe2UiScale());
+      row.outerHTML = uiSizeSettingHtml("poe2", "Window and text", poe2UiScale());
       return;
     }
     const app = row.dataset.uiSizeRow === "app";
@@ -11435,9 +11449,10 @@ async function tradeSiteUrl(drop) {
     });
     return "https://www.pathofexile.com/trade2/exchange/poe2/" + encodeURIComponent(league) + "?q=" + encodeURIComponent(q);
   }
-  const index = await ensureTradeStats();
+  const picked = pickedRolls(drop);
+  const index = picked.length || drop.pickUses ? await ensureTradeStats() : null;
   if (activeGame() !== "poe2" || leagueId() !== league) return "";
-  const filters = poe2SelectedStatFilters(drop, index, pickedRolls(drop));
+  const filters = poe2SelectedStatFilters(drop, index, picked);
   const q = JSON.stringify(tradeSiteQuery(drop, filters));
   return "https://www.pathofexile.com/trade2/search/poe2/" + encodeURIComponent(league) + "?q=" + encodeURIComponent(q);
 }
@@ -11460,9 +11475,13 @@ function overlayTradeSiteHtml(log, drop) {
   return `<button type="button" class="btn ghost price-overlay-web" data-open-trade-site="${esc(drop.id || "")}" data-open-trade-log="${esc(log.id || "")}" title="Open on pathofexile.com">Trade ↗</button>`;
 }
 
+// Transient overlay timings only. Never write them into a saved drop or log.
+const listingProgress = new WeakMap();
 function overlayQuoteHtml(drop, logId) {
-  if (drop?.quoting) return `<span class="price-overlay-status">Checking trade…</span>`;
   const quote = drop?.quote;
+  const timing = activeGame() === "poe2" ? listingProgress.get(drop) : null;
+  if (drop?.quoting)
+    return `<span class="price-overlay-status">${esc(timing?.label || "Checking trade…")}</span>`;
   if (quote && !quote.error) {
     const listed = quote.listings ? quote.listings.toLocaleString() + " listings" : "trade";
     if (pricedHit(quote) && Number(quote.amount) > 0) {
@@ -11471,7 +11490,12 @@ function overlayQuoteHtml(drop, logId) {
       const shown = quote.offers?.length;
       const detail = activeGame() === "poe2" && !quote.bulk && shown && shown < quote.listings
         ? shown + " shown of " + listed + ". Open Trade for all results." : listed;
-      return `<span class="btn gold" title="${esc(detail)}">${itemIconHtml(currency)}${esc(label)} · ${esc(listed)}</span>`;
+      const count = activeGame() === "poe2" && !quote.bulk && shown && shown < quote.listings ? shown + " of " + listed : listed;
+      const cached = activeGame() === "poe2" && Number.isFinite(quote.cachedAt);
+      const age = cached ? Math.max(0, Math.floor((Date.now() - quote.cachedAt) / 1000)) : 0;
+      const hint = [detail, cached && "Cached price · " + age + "s old when displayed",
+        timing?.quote === quote && timing.summary].filter(Boolean).join("\n");
+      return `<span class="btn gold" title="${esc(hint)}">${itemIconHtml(currency)}${esc(label)} · ${esc(count)}${cached ? " · Cached" : ""}</span>`;
     }
     return `<span class="price-overlay-status">${pickedRolls(drop).length ? "No listing with these mods" : "No listings"}</span>`;
   }
@@ -11489,25 +11513,35 @@ function overlayOfferAgeHtml(indexed, now) {
   return `<time datetime="${esc(indexed)}" title="${esc(formatWhen(at))}">${age}</time>`;
 }
 
+const poe2ListingUnits = new Map(Object.entries({
+  regal: "Reg", alch: "Alch", aug: "Aug", transmute: "Tr", chance: "Ch",
+  vaal: "Vaal", annul: "Ann", mirror: "Mir", blessed: "Bl", jeweller: "Jew",
+  gcp: "GCP", bauble: "Bau", artificer: "Art", whetstone: "Whet",
+  scrap: "Scr", etcher: "Etch", wisdom: "Wis", ex: "Ex", d: "Div", c: "C"
+}));
+
 function overlayOffersHtml(drop) {
+  if (drop?.quoting && activeGame() === "poe2") return "";
   const offers = drop?.quote?.offers;
   if (!Array.isArray(offers) || !offers.length) return "";
   const now = Date.now();
+  const compact = activeGame() === "poe2";
   const rows = offers
     .map((offer) => {
       const amount = Number(offer?.amount);
       if (!Number.isFinite(amount) || amount <= 0) return "";
       const unit = tradeUnit(offer.currency);
-      const label = formatAmount(amount, unit);
-      const currency = tradeCurrency(unit).name;
-      return `<tr><td><span class="price-overlay-offer-price" title="${esc(label)}">${itemIconHtml(currency)}<span>${esc(label)}</span></span></td>
+      const { name: currency, short } = tradeCurrency(unit);
+      const label = compact ? `${amount} ${poe2ListingUnits.get(short) || short}` : formatAmount(amount, unit);
+      const title = compact ? `${amount} ${currency}` : label;
+      return `<tr><td><span class="price-overlay-offer-price" title="${esc(title)}">${itemIconHtml(currency)}<span>${esc(label)}</span></span></td>
         <td class="price-overlay-offer-age">${overlayOfferAgeHtml(offer.indexed, now)}</td></tr>`;
     })
     .filter(Boolean)
     .join("");
   if (!rows) return "";
   return `<aside class="price-overlay-side" aria-label="Trade listings">
-    <div class="price-overlay-offers"><table class="price-overlay-offer-table">
+    <div class="price-overlay-offers"><table class="price-overlay-offer-table${compact ? " poe2-listings" : ""}">
       <thead><tr><th scope="col">Price</th><th scope="col">Listed</th></tr></thead><tbody>${rows}</tbody>
     </table></div>
   </aside>`;
@@ -12302,6 +12336,20 @@ async function quoteRolledDrop(log, drop, force = true, auto = false) {
   // messages cannot queue a second search while the first one is waiting.
   const request = Symbol();
   const league = poe1 ? econLeagueName() : leagueId();
+  const listing = !poe1 && !overlayUsesExchange(drop);
+  const timing = listing ? { start: Date.now(), since: Date.now(), phase: "Setup", elapsed: {} } : null;
+  if (timing) listingProgress.set(drop, timing);
+  function stage(phase, label) {
+    if (!timing || drop.quoting !== request) return;
+    const now = Date.now();
+    timing.elapsed[timing.phase] = (timing.elapsed[timing.phase] || 0) + now - timing.since;
+    timing.since = now;
+    timing.phase = phase;
+    if (label && label !== timing.label && inspectTarget()?.drop === drop) {
+      timing.label = label;
+      paintPriceOverlay();
+    }
+  }
   drop.quoting = request;
   drop.quoteTried = true;
   paintPriceOverlay();
@@ -12316,10 +12364,14 @@ async function quoteRolledDrop(log, drop, force = true, auto = false) {
     (poe1 ? econLeagueName() : leagueId()) === league && (!auto || inspectTarget()?.drop === drop);
   try {
     if (!poe1 && tradeWaiting()) {
-      const wait = Math.max(0, tradeRate.readyAt - Date.now());
+      const readyAt = listing && !tradeRate.limited ? tradeRate.listingReadyAt ?? tradeRate.readyAt : tradeRate.readyAt;
+      const wait = Math.max(0, readyAt - Date.now());
       // Don't silently queue old items for a burst when a long cooldown ends.
       if (wait > 3000) throw new Error("Trade cooldown");
-      if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+      if (wait > 0) {
+        stage("Queue", "Waiting for trade slot…");
+        await new Promise(resolve => setTimeout(resolve, wait));
+      }
     }
     if (!current()) return;
     const identity = poe1 ? await poe1TradeIdentity(drop) : null;
@@ -12359,8 +12411,17 @@ async function quoteRolledDrop(log, drop, force = true, auto = false) {
       const links = linkSearchCount(drop);
       if (links !== null) extra.links = links;
     } else {
-      const index = await ensureTradeStats();
+      if (picked.length || drop.pickUses) stage("Filters", "Preparing filters…");
+      const index = picked.length || drop.pickUses ? await ensureTradeStats() : null;
       if (!current()) return;
+      extra.overlayListings = true;
+      extra.onStage = key => {
+        if (!current()) return;
+        if (key === "queue") stage("Queue", "Waiting for trade slot…");
+        if (key === "pending") stage("Shared check", "Waiting for matching check…");
+        if (key === "search") stage("Search", "Searching trade…");
+        if (key === "fetch") stage("Listings", "Fetching prices…");
+      };
       extra.filters = poe2SelectedStatFilters(drop, index, picked);
       extra.rolls = picked.map((roll) => roll.text);
       extra.exactBase = searchExactBase(drop);
@@ -12376,6 +12437,7 @@ async function quoteRolledDrop(log, drop, force = true, auto = false) {
       if (wantsRavenTouched(drop)) extra.ravenTouched = true;
       const sockets = socketSearchCount(drop);
       if (sockets !== null) extra.runeSockets = sockets;
+      stage("Setup");
     }
     const row = await tradeFetch(beastName || (poe1 && /^unique$/i.test(drop?.rarity || "") ? identity?.name || poe1TradeName(drop) : drop.name), league, !!force, false, extra);
     const replaced = drop.quoting && drop.quoting !== request;
@@ -12384,22 +12446,34 @@ async function quoteRolledDrop(log, drop, force = true, auto = false) {
       return;
     }
     if (replaced || activeGame() !== game || (poe1 ? econLeagueName() : leagueId()) !== league || (auto && inspectTarget()?.drop !== drop)) return;
-    const unit = tradeUnit(row?.currency);
-    const amount = Number(row?.amount);
-    const priced = Number.isFinite(amount) && amount > 0;
-    drop.quote = {
-      amount: priced ? amount : null,
-      unit,
-      listings: row.listings || 0,
-      divine: priced ? (poe1 ? divineWithRates(amount, unit, poe1Prices.exaltedPerDivine, poe1Prices.chaosPerDivine) : toDivine(amount, unit)) : null,
-      url: row.url || "",
-      tag: row.tag || "",
-      bulk: !!row.bulk,
-      league: row.league || league,
-      mapped: row.mapped || 0,
-      offers: Array.isArray(row.offers) ? row.offers : [],
-      at: Date.now(),
-    };
+    const cachedAt = listing && Number.isFinite(row.cachedAt) ? row.cachedAt : null;
+    applyQuote(row);
+    if (timing) {
+      stage("Done");
+      timing.quote = drop.quote;
+      timing.summary = ["Total " + (timing.since - timing.start) + " ms",
+        ...Object.entries(timing.elapsed).map(([name, ms]) => name + " " + ms + " ms")].join(" · ");
+    }
+
+    function applyQuote(row) {
+      const unit = tradeUnit(row?.currency);
+      const amount = Number(row?.amount);
+      const priced = Number.isFinite(amount) && amount > 0;
+      drop.quote = {
+        amount: priced ? amount : null,
+        unit,
+        listings: row.listings || 0,
+        divine: priced ? (poe1 ? divineWithRates(amount, unit, poe1Prices.exaltedPerDivine, poe1Prices.chaosPerDivine) : toDivine(amount, unit)) : null,
+        url: row.url || "",
+        tag: row.tag || "",
+        bulk: !!row.bulk,
+        league: row.league || league,
+        mapped: row.mapped || 0,
+        offers: Array.isArray(row.offers) ? row.offers : [],
+        ...(cachedAt !== null ? {cachedAt} : {}),
+        at: cachedAt ?? Date.now(),
+      };
+    }
   } catch (err) {
     if (!current()) return;
     const raw = String(err?.message || err || "");
@@ -12414,9 +12488,14 @@ async function quoteRolledDrop(log, drop, force = true, auto = false) {
       delete drop.quoting;
     }
     if (mine || drop.quote) {
-      try { save(); } catch { /* keep the result on screen */ }
+      // Ctrl+D inspects a temporary item. Its price isn't in the saved log,
+      // so don't serialize the whole account before showing its listings.
+      const transient = listing && !log?.id;
+      if (!transient) {
+        try { save(); } catch { /* keep the result on screen */ }
+      }
       paintPriceOverlay();
-      paintLivePrices();
+      if (!transient) paintLivePrices();
     }
   }
 }
@@ -13634,7 +13713,7 @@ function trendCol(title, rows, empty) {
   </article>`;
 }
 
-function renderEcon() {
+function renderEcon(page) {
   const bag = econPrices();
   const types = selectedEconTypes();
   ui.econType = types[0] || "Currency";
@@ -13693,6 +13772,7 @@ function renderEcon() {
       body = `<p class="muted">${ui.econSearch ? "No matches in this category." : "No listings in this category yet."}</p>`;
     } else {
       const limit = ui.econLimit || 100;
+      if (page && limit < rows.length && activeGame() === "poe2") page.rows = rows;
       body = `<div class="econ-list">${rows.slice(0, limit).map((row) => econRowHtml(row, row.type)).join("")}</div>${limit < rows.length ? '<button type="button" class="btn" data-econ-more>Show more</button>' : ""}`;
     }
   }
@@ -16940,7 +17020,7 @@ function renderSettings() {
               <option value="dark-matter"${state.mainWindowTheme === "dark-matter" ? " selected" : ""}>SSE Dark Matter</option>
             </select>
           </label>
-          ${activeGame() === "poe1" ? uiSizeSettingHtml("app", "Main window", appScaleValue()) : uiSizeSettingHtml("poe2", "Text and interface", poe2UiScale())}
+          ${activeGame() === "poe1" ? uiSizeSettingHtml("app", "Main window", appScaleValue()) : uiSizeSettingHtml("poe2", "Window and text", poe2UiScale())}
           ${uiSizeSettingHtml("overlay", "Trade popup", overlayScaleValue())}
         </div>
         ${tradePreviewButtonHtml()}
@@ -17677,7 +17757,10 @@ function render() {
   if (ui.view === "bosses") main.innerHTML = renderBosses();
   if (ui.view === "log") main.innerHTML = renderLogView();
   if (ui.view === "econ") {
-    main.innerHTML = renderEcon();
+    const page = {};
+    main.innerHTML = renderEcon(page);
+    // Keep the sorted snapshot only for the lifetime of this Browse list.
+    if (page.rows) main.querySelector("[data-econ-more]").econRows = page.rows;
     fillEconChart();
   }
   if (ui.view === "wealth") repaintWealth();
@@ -18244,9 +18327,18 @@ function onClick(event) {
       { cards: ignore.hasAttribute("data-wealth-card") });
     return;
   }
-  if (event.target.closest("[data-econ-more]")) {
-    ui.econLimit = (ui.econLimit || 100) + 100;
-    render();
+  const more = event.target.closest("[data-econ-more]");
+  if (more) {
+    const start = ui.econLimit || 100;
+    ui.econLimit = start + 100;
+    const rows = activeGame() === "poe2" && more.econRows;
+    const list = more.previousElementSibling;
+    if (rows && list?.classList.contains("econ-list") && list.childElementCount === start) {
+      list.insertAdjacentHTML("beforeend", rows.slice(start, ui.econLimit).map(row => econRowHtml(row, row.type)).join(""));
+      if (ui.econLimit >= rows.length) more.remove();
+    } else {
+      render();
+    }
     return;
   }
   const econAll = event.target.closest("[data-econ-all]");

@@ -303,6 +303,7 @@ sealed class TrackerWindow : Form
 
     void RestoreFromTray()
     {
+        SetCompanionRendering(true);
         WindowState = FormWindowState.Normal;
         SetCompanionPassthrough(false);
         var recenter = !Visible;
@@ -315,6 +316,17 @@ sealed class TrackerWindow : Form
         PushJson(new { type = "companion-visibility", visible = true });
         if (_tray != null) _tray.Visible = true;
         FocusCompanionWindow();
+    }
+
+    // A transparent form still composites the page. Hide only the normal PoE 2
+    // WebView after its first frame. Keep the message bridge alive for Ctrl+D.
+    bool _renderingParked;
+    void SetCompanionRendering(bool opening)
+    {
+        var park = !opening && _pagePainted && !_poe1Hotkeys && !BetaAccess && !_wealthSnapshot;
+        if (_renderingParked == park) return;
+        _renderingParked = park;
+        _web.Visible = !park;
     }
 
     // Paint off to the side until the game size is known. Showing at 0,0 covers
@@ -336,6 +348,7 @@ sealed class TrackerWindow : Form
         SetCompanionPassthrough(!opening);
         // Fully clear only after the first paint. Alpha 0 stops the browser from drawing.
         Opacity = !opening && !_pagePainted ? 0.01 : 0;
+        SetCompanionRendering(opening);
         if (!BetaAccess && Opacity < 0.5) ReturnFocusToGame();
     }
 
@@ -435,6 +448,10 @@ sealed class TrackerWindow : Form
             .Any(spec => TryParseHotkey(spec, out var mod, out var key) && (mod & 15) == (openMod & 15) && key == openKey);
     }
 
+    bool LauncherHotkeyEnabled(bool gameFocused) =>
+        !(gameFocused && _hookGame == "poe2" && _gameMenus.ChatBlocksLauncher) &&
+        SettingsShortcutContext(gameFocused) && SettingsShortcutAvailable();
+
     bool OpenChord(Keys keyData)
     {
         if (!OpenHotkey(out var mod, out var vk)) return false;
@@ -447,8 +464,7 @@ sealed class TrackerWindow : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        if (!BetaAccess && OpenChord(keyData) && SettingsShortcutAvailable() &&
-            SettingsShortcutContext(GameHasFocus()))
+        if (!BetaAccess && OpenChord(keyData) && LauncherHotkeyEnabled(GameHasFocus()))
         {
             OpenCompanionView("last");
             return true;
@@ -628,6 +644,7 @@ sealed class TrackerWindow : Form
         {
             _overlay?.HideOverlay();
             _companionAboveGame = true;
+            SetCompanionRendering(true);
             TopMost = !desktop;
             if (!_appReady) _ = EnsureWebAsync();
             else PushHotkey(_companionViewAction);
@@ -666,7 +683,20 @@ sealed class TrackerWindow : Form
         if (_companionAboveGame && !_openingCompanion && CompanionArea() != _lastCompanionArea)
             PlaceCompanionWindow(recenter: false);
         HideCompanionIfUnfocused(gameFocused);
-        var enabled = SettingsShortcutContext(gameFocused) && SettingsShortcutAvailable();
+        SyncLauncherHotkey(gameFocused);
+    }
+
+    void OnChatClick(Rectangle client, Point click)
+    {
+        if (!IsDisposed && !Disposing && Poe2HasFocus() && _gameMenus.DismissChatOnClick(client, click))
+            SyncLauncherHotkey(true);
+    }
+
+    void SyncLauncherHotkey(bool gameFocused)
+    {
+        var watchChat = gameFocused && _hookGame == "poe2" && _gameMenus.ChatBlocksLauncher && !_hotkeysPaused;
+        _launcher?.WatchChatClicks(watchChat ? OnChatClick : null);
+        var enabled = LauncherHotkeyEnabled(gameFocused);
         if (enabled && !_launcherHotkeyRegistered && OpenHotkey(out var openMod, out var openKey))
             _launcherHotkeyRegistered = RegisterHotKey(Handle, HotSettingsId, openMod, openKey);
         else if (!enabled && _launcherHotkeyRegistered)
@@ -930,8 +960,11 @@ sealed class TrackerWindow : Form
             var id = m.WParam.ToInt32();
             if (id == HotSettingsId)
             {
-                if (SettingsShortcutAvailable() && SettingsShortcutContext(GameHasFocus()))
-                    BeginInvoke(() => OpenCompanionView("last"));
+                if (LauncherHotkeyEnabled(GameHasFocus()))
+                    BeginInvoke(() =>
+                    {
+                        if (!_gameMenus.ChatBlocksLauncher || !Poe2HasFocus()) OpenCompanionView("last");
+                    });
                 m.Result = IntPtr.Zero;
                 return;
             }
@@ -1069,7 +1102,7 @@ sealed class TrackerWindow : Form
         _gameMenuConfigPath = game == "poe1"
             ? Path.Combine(documents, "My Games", "Path of Exile", "production_Config.ini")
             : Path.Combine(documents, "My Games", "Path of Exile 2", "poe2_production_Config.ini");
-        _gameMenus.Reset();
+        _gameMenus.SetGame(game);
         PushJson(new { type = "active-game", game });
     }
 
@@ -1105,7 +1138,12 @@ sealed class TrackerWindow : Form
         var decision = movement || _gameKeyBindings.Any(binding => binding.key == key.Key)
             ? _movementShortcuts.Handle(key.Key, down, gameFocused, modifiers, _gameKeyBindings, _hookGame == "poe1" ? HotLogId : 0, _hookGame == "poe1" ? HotNextId : 0)
             : default;
+        if (gameFocused) _gameMenus.SetGame(_hookGame);
+        var chatBlocked = _gameMenus.ChatBlocksLauncher;
         _gameMenus.Observe(key.Key, down, modifiers, gameFocused);
+        // Unregister immediately. Ignoring WM_HOTKEY alone still eats the space,
+        // and waiting for the launcher timer loses fast keystrokes after Enter.
+        if (chatBlocked != _gameMenus.ChatBlocksLauncher) SyncLauncherHotkey(gameFocused);
         if (decision.Action != 0)
             BeginInvoke(() => DispatchGameShortcut(decision.Action, key.Key, key.Scan, movement && decision.ReleaseMovement));
         return decision.Block ? new IntPtr(1) : CallNextHookEx(_keyboardHook, code, message, data);
@@ -1114,6 +1152,7 @@ sealed class TrackerWindow : Form
     void ClearHotkeys()
     {
         _hotkeysPaused = true;
+        _launcher?.WatchChatClicks(null);
         if (_launcherHotkeyRegistered) UnregisterHotKey(Handle, HotSettingsId);
         _launcherHotkeyRegistered = false;
         if (_keyboardHook != IntPtr.Zero) UnhookWindowsHookEx(_keyboardHook);
@@ -1136,6 +1175,7 @@ sealed class TrackerWindow : Form
         if (_poe1Hotkeys != poe1)
         {
             _poe1Hotkeys = poe1;
+            SetCompanionRendering(_companionAboveGame);
             if (poe1) poe2Trade.CancelChecks();
             PushRate();
         }
@@ -1162,8 +1202,7 @@ sealed class TrackerWindow : Form
         var wealthOk = Bind(HotWealthId, "Ctrl+Shift+F9", out _);
         PushJson(new { type = "wealth-hotkey", available = wealthOk });
         EnsureGameKeyboardHook();
-        if (SettingsShortcutContext(GameHasFocus()) && SettingsShortcutAvailable() && OpenHotkey(out var openMod, out var openKey))
-            _launcherHotkeyRegistered = RegisterHotKey(Handle, HotSettingsId, openMod, openKey);
+        SyncLauncherHotkey(GameHasFocus());
         if (!logOk || !nextOk || !priceOk || !hideoutOk || !openOk)
         {
             var bad = !logOk ? _hotLog : !nextOk ? _hotNext : !priceOk ? _hotPrice : !hideoutOk ? _hotHideout : _hotOpen;
@@ -1923,7 +1962,9 @@ sealed class TrackerWindow : Form
         extra += category.Length > 0 ? ":k:" + category.ToLowerInvariant() : "";
         extra += useExchange ? ":xchg:" + havePref : "";
         var cacheKey = (poe1 ? "trade1:" : "trade:") + league + ":" + name.ToLowerInvariant() + extra;
-        if (!bust && Cache.TryGetValue(cacheKey, out var hit) && DateTime.UtcNow - hit.at < CacheFor)
+        // Overlay prices have their own short, query-specific lifetime. A
+        // background price in the general cache may only contain one row.
+        if (check?.Overlay != true && !bust && Cache.TryGetValue(cacheKey, out var hit) && DateTime.UtcNow - hit.at < CacheFor)
         {
             Reply(id, hit.status is >= 200 and < 300, hit.status, hit.body);
             return;
@@ -1954,15 +1995,18 @@ sealed class TrackerWindow : Form
             }
             var body = payload?.Json;
             var status = body is null ? 404 : 200;
-            if (body is not null)
-                Cache[cacheKey] = (DateTime.UtcNow, status, body);
-            else
-                Cache.TryRemove(cacheKey, out _);
+            if (payload?.FromCache != true)
+            {
+                if (body is not null)
+                    Cache[cacheKey] = (DateTime.UtcNow, status, body);
+                else
+                    Cache.TryRemove(cacheKey, out _);
+            }
             Reply(id, body is not null, status, body ?? "{\"error\":\"no listings\"}");
         }
     }
 
-    sealed record TradeLookup(string? Json = null, bool RateLimited = false, bool Forbidden = false);
+    sealed record TradeLookup(string? Json = null, bool RateLimited = false, bool Forbidden = false, bool FromCache = false);
 
     static List<RollFilter> ReadPreMappedFilters(JsonElement root)
     {
@@ -2770,7 +2814,45 @@ sealed class TrackerWindow : Form
         string? lastId = null;
         var lastTotal = 0;
 
+        var overlay = check?.Overlay == true;
+        TradeLookup Cached(Poe2TradeGate.ListingCache<OfferRow>.Page page, string queryId, int total)
+        {
+            var result = JsonNode.Parse(ListingPayload(name, page.Rows, total, league, queryId, filters.Count))!;
+            result["cachedAt"] = page.At.ToUnixTimeMilliseconds();
+            return new TradeLookup(result.ToJsonString(JsonOut), FromCache: true);
+        }
+
         async Task<TradeLookup?> Run(string body)
+        {
+            if (!overlay) return await Load(body);
+            if (overlayPrices.Find(league, body) is { } cached)
+                return Cached(cached, cached.QueryId, cached.Total);
+
+            // The bridge runs on the UI thread. Share a pending check instead
+            // of queuing another POST while the player reopens the same item.
+            var key = (league, body, name, filters.Count);
+            if (pendingPrices.TryGetValue(key, out var pending))
+            {
+                check!.Progress?.Invoke("pending");
+                var shared = await pending.WaitAsync(check.Token);
+                lastId = shared.Id;
+                lastTotal = shared.Total;
+                return shared.Result;
+            }
+            async Task<(TradeLookup? Result, string? Id, int Total)> WithMetadata()
+            {
+                var result = await Load(body);
+                return (result, lastId, lastTotal);
+            }
+            try
+            {
+                var task = pendingPrices[key] = WithMetadata();
+                return (await task).Result;
+            }
+            finally { pendingPrices.Remove(key); }
+        }
+
+        async Task<TradeLookup?> Load(string body)
         {
             var (searchJson, searchStatus) = await PostTradeSearch(searchUri, body, check: check);
             if (searchStatus == 429) return new TradeLookup(RateLimited: true);
@@ -2804,19 +2886,30 @@ sealed class TrackerWindow : Form
                 var hashes = result.EnumerateArray()
                     .Select(el => JsonString(el))
                     .Where(h => !string.IsNullOrWhiteSpace(h))
-                    .Take(TradeFetchCap)
+                    .Take(check?.Overlay == true ? Poe2TradeGate.ListingTarget : TradeFetchCap)
                     .ToArray();
                 if (hashes.Length == 0) return null;
-                var fetched = await FetchListingOffers(hashes, lastId, name, check: check);
+                if (overlay && searchStatus == 200 && lastId.Length > 0 && overlayPrices.Find(league, body, hashes) is { } sameListings)
+                {
+                    // Keep the new total and trade link, and the original price timestamp.
+                    overlayPrices.Remember(sameListings with { Body = body, QueryId = lastId, Total = lastTotal });
+                    return Cached(sameListings, lastId, lastTotal);
+                }
+                var fetched = await FetchListingOffers(hashes, lastId, overlay ? "" : name, check: check);
                 if (fetched.Rate) return new TradeLookup(RateLimited: true);
                 if (fetched.Forbidden) return new TradeLookup(Forbidden: true);
                 if (fetched.Offers is null || fetched.Offers.Count == 0) return null;
-                return new TradeLookup(ListingPayload(name, fetched.Offers, lastTotal, league, lastId, filters.Count));
+                var json = ListingPayload(name, fetched.Offers, lastTotal, league, lastId, filters.Count);
+                if (overlay && searchStatus == 200)
+                    overlayPrices.Remember(new(league, body, lastId, hashes, lastTotal, fetched.Offers, DateTimeOffset.UtcNow));
+                return new TradeLookup(json);
             }
         }
 
+        string? exactBody = null;
         foreach (var body in RolledQueries(name, typeLine, filters, false, corrupted, rarity, runeSockets, category, ravenTouched, unidentified, unidentifiedTier, exactBase, ilvlMin, qualityMin, rarityFilter, includeOffline).Take(1))
         {
+            exactBody = body;
             var got = await Run(body);
             if (got is { RateLimited: true } or { Forbidden: true }) return got;
             if (got?.Json is not null) return got;
@@ -2828,6 +2921,7 @@ sealed class TrackerWindow : Form
         {
             foreach (var body in RolledQueries(name, typeLine, filters, true, corrupted, rarity, runeSockets, category, ravenTouched, unidentified, unidentifiedTier, exactBase, ilvlMin, qualityMin, rarityFilter).Take(1))
             {
+                if (overlay && body == exactBody) break;
                 var got = await Run(body);
                 if (got is { RateLimited: true } or { Forbidden: true }) return got;
                 if (got?.Json is not null) return got;
@@ -3627,14 +3721,37 @@ sealed class TrackerWindow : Form
         return result;
     }
 
+    // The gate needs the response headers to update every rate window. Keep
+    // slow body downloads outside that lock, with a bounded read and cancellation.
+    static async Task<string> ReadCheckedTradeBody(HttpResponseMessage response, Poe2TradeGate.Check? check)
+    {
+        if (check == null) return await response.Content.ReadAsStringAsync();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(check.Token);
+        timeout.CancelAfter(TradeHttp.Timeout);
+        return await response.Content.ReadAsStringAsync(timeout.Token);
+    }
+
+    // Negotiate on this request only. Keep the shared client's defaults for PoE 1.
+    static HttpRequestMessage OverlayRequest(HttpMethod method, string uri) => new(method, uri)
+    {
+        Version = HttpVersion.Version20,
+        VersionPolicy = HttpVersionPolicy.RequestVersionOrLower
+    };
+
     async Task<(string? json, int status)> PostTradeSearch(string uri, string body, CancellationToken cancel = default,
         Poe2TradeGate.Check? check = null)
     {
         using var content = new StringContent(body, System.Text.Encoding.UTF8, "application/json");
-        using var searchRes = await SendTradeAsync(SearchLimit, uri, token => TradeHttp.PostAsync(uri, content, token), check, cancel);
+        using var request = check == null ? null : check.Overlay
+            ? OverlayRequest(HttpMethod.Post, uri) : new HttpRequestMessage(HttpMethod.Post, uri);
+        if (request != null) request.Content = content;
+        using var searchRes = await SendTradeAsync(SearchLimit, uri, token => request == null
+            ? TradeHttp.PostAsync(uri, content, token)
+            : TradeHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token), check, cancel);
         if (searchRes is null) return (null, 429);
         var status = (int)searchRes.StatusCode;
-        var searchJson = await searchRes.Content.ReadAsStringAsync();
+        if (check != null && !searchRes.IsSuccessStatusCode) return (null, status);
+        var searchJson = await ReadCheckedTradeBody(searchRes, check);
         if (status == 429) return (null, 429);
         if (status is 401 or 403) return (null, status);
         return (searchRes.IsSuccessStatusCode ? searchJson : null, status);
@@ -3660,30 +3777,41 @@ sealed class TrackerWindow : Form
         return ListingPayload(fallbackName, offers, total, league, queryId, mapped);
     }
 
+    readonly Poe2TradeGate.ListingCache<OfferRow> overlayPrices = new(() => DateTimeOffset.UtcNow);
+    readonly Dictionary<(string League, string Body, string Name, int Mapped),
+        Task<(TradeLookup? Result, string? Id, int Total)>> pendingPrices = new();
+
     async Task<(List<OfferRow>? Offers, bool Rate, bool Forbidden)> FetchListingOffers(string[] hashes, string queryId, string fallbackName,
-        string? fetchRoot = null, int? sacrificeQuantity = null, bool returnAvailableOffers = false, CancellationToken cancel = default, Poe2TradeGate.Check? check = null)
+        string? fetchRoot = null, int? sacrificeQuantity = null, bool returnAvailableOffers = false, CancellationToken cancel = default,
+        Poe2TradeGate.Check? check = null)
     {
         var offers = new List<OfferRow>();
         var rootUrl = string.IsNullOrWhiteSpace(fetchRoot) ? "https://www.pathofexile.com/api/trade2/fetch/" : fetchRoot;
-        for (var i = 0; i < hashes.Length; i += TradeFetchBatch)
+        var overlay = fetchRoot is null && check?.Overlay == true;
+        for (int i = 0; i < hashes.Length; i += TradeFetchBatch)
         {
             var batch = hashes.Skip(i).Take(TradeFetchBatch).ToArray();
             if (batch.Length == 0) break;
             if (cancel.IsCancellationRequested)
                 return offers.Count > 0 ? (offers, false, false) : (null, false, false);
             var fetchUrl = rootUrl + string.Join(",", batch) + "?query=" + Uri.EscapeDataString(queryId ?? "");
-            using var fetchRes = await SendTradeAsync(FetchLimit, fetchUrl, token => TradeHttp.GetAsync(fetchUrl, token),
+            using var request = overlay ? OverlayRequest(HttpMethod.Get, fetchUrl) : null;
+            using var fetchRes = await SendTradeAsync(FetchLimit, fetchUrl, token => request != null
+                ? TradeHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token)
+                : check == null
+                ? TradeHttp.GetAsync(fetchUrl, token)
+                : TradeHttp.GetAsync(fetchUrl, HttpCompletionOption.ResponseHeadersRead, token),
                 check, cancel, allowWait: !returnAvailableOffers || offers.Count == 0);
-            if (fetchRes is null)
+            if (fetchRes is null || (int)fetchRes.StatusCode == 429)
                 return offers.Count > 0 ? (offers, false, false) : (null, true, false);
-            var status = (int)fetchRes.StatusCode;
-            if (status == 429)
-                return offers.Count > 0 ? (offers, false, false) : (null, true, false);
-            if (status is 401 or 403) return (null, false, true);
+            if ((int)fetchRes.StatusCode is 401 or 403) return (null, false, true);
             if (!fetchRes.IsSuccessStatusCode) break;
-            offers.AddRange(ReadOfferRows(await fetchRes.Content.ReadAsStringAsync(), fallbackName, sacrificeQuantity));
-            if (fetchRoot is null && Poe2TradeGate.HasQuote(rootUrl, check, offers.Select(row => row.Currency))) break;
+            var rows = ReadOfferRows(await ReadCheckedTradeBody(fetchRes, check), fallbackName, sacrificeQuantity, overlay);
+            offers.AddRange(rows);
+            if (fetchRoot is null && Poe2TradeGate.StopAfterBatch(rootUrl, check, offers.Select(row => row.Currency))) break;
         }
+        if (overlay && offers.Count > Poe2TradeGate.ListingTarget)
+            offers.RemoveRange(Poe2TradeGate.ListingTarget, offers.Count - Poe2TradeGate.ListingTarget);
         return offers.Count > 0 ? (offers, false, false) : (null, false, false);
     }
 
@@ -3773,7 +3901,7 @@ sealed class TrackerWindow : Form
 
     sealed record OfferRow(double Amount, string Currency, string Name, DateTimeOffset? Indexed);
 
-    static List<OfferRow> ReadOfferRows(string fetchJson, string fallbackName, int? sacrificeQuantity = null)
+    static List<OfferRow> ReadOfferRows(string fetchJson, string fallbackName, int? sacrificeQuantity = null, bool overlay = false)
     {
         var rows = new List<OfferRow>();
             using var fetched = JsonDocument.Parse(fetchJson);
@@ -3781,7 +3909,9 @@ sealed class TrackerWindow : Form
             return rows;
             foreach (var row in listings.EnumerateArray())
             {
+                if (overlay && row.ValueKind != JsonValueKind.Object) continue;
                 if (!row.TryGetProperty("listing", out var listing) ||
+                    (overlay && listing.ValueKind != JsonValueKind.Object) ||
                     !listing.TryGetProperty("price", out var price) ||
                     price.ValueKind != JsonValueKind.Object)
                     continue;
@@ -4031,6 +4161,7 @@ sealed class TrackerWindow : Form
         var startup = JsonSerializer.Serialize(new
         {
             version = AppUpdate.CurrentLabel(),
+            canInstallUpdate = AppUpdate.CanInstall,
             testerUnlocked = _testerAccess?.Unlocked == true,
             standalone = BetaAccess,
             hasPoe2Items = File.Exists(Poe2ItemsIndex()),
@@ -4340,7 +4471,7 @@ sealed class TrackerWindow : Form
             // Use only the fixed SSE installer link, even for a manual retry.
             if (type == "update-download")
             {
-                if (IsCompanionPage(e.Source)) BeginInvoke(() => OpenTradeUrl(AppUpdate.InstallerUrl));
+                if (IsCompanionPage(e.Source) && AppUpdate.CanInstall) BeginInvoke(() => OpenTradeUrl(AppUpdate.InstallerUrl));
                 return;
             }
             if (type == "update-check")
@@ -4608,8 +4739,12 @@ sealed class TrackerWindow : Form
                     root.TryGetProperty("cardBackground", out var card) && card.ValueKind == JsonValueKind.True;
                 var cardPrice = tradeGame == "poe2" && rarity == "Unique" && !exchange &&
                     root.TryGetProperty("cardPrice", out var price) && price.ValueKind == JsonValueKind.True;
+                var overlayListings = tradeGame == "poe2" && !exchange &&
+                    root.TryGetProperty("overlayListings", out var table) && table.ValueKind == JsonValueKind.True;
                 using var check = tradeGame == "poe1" ? null :
-                    poe2Trade.BeginCheck(background, rolls.Count > 0 || mapped.Count > 0 ? 85 : 40, cardPrice);
+                    poe2Trade.BeginCheck(background, rolls.Count > 0 || mapped.Count > 0 ? 85 : 40, cardPrice, overlayListings);
+                if (check?.Overlay == true)
+                    check.Progress = stage => PushJson(new { type = "poe2-trade-stage", id, stage });
                 await FetchTradePrice(id ?? "", league, itemName, skipCache, thorough, typeLine, rolls, mapped, corrupted, rarity, runeSockets, category, ravenTouched, exchange, havePref, unidentified, unidentifiedTier, exactBase, ilvlMin, qualityMin, rarityFilter, tradeGame, links, includeOffline, check);
                 return;
             }
@@ -4814,7 +4949,7 @@ sealed class TrackerWindow : Form
                 waitMs = status.WaitMs,
                 readyAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + status.WaitMs,
                 hits = status.Hits, max = status.Max, window = status.Window,
-                limited = status.Limited, route = status.Route, cardReadyAt = status.CardReadyAt,
+                limited = status.Limited, route = status.Route, cardReadyAt = status.CardReadyAt, listingReadyAt = status.ListingReadyAt,
             };
         }
         var wait = CombinedWaitMs();

@@ -12,8 +12,39 @@ internal sealed class Poe2TradeGate
     readonly Func<TimeSpan, CancellationToken, Task> delay;
     readonly SemaphoreSlim sending = new(1, 1);
     readonly Dictionary<string, string> policies = new();
-    readonly Dictionary<(string Policy, string Rule, int Period, int Cap), Queue<DateTimeOffset>> windows = new();
-    DateTimeOffset penaltyUntil, nextSend;
+    readonly Dictionary<(string Policy, string Rule, int Period, int Cap), UsageWindow> windows = new();
+
+    // The server can report many hits from other clients at once. Keep one
+    // timestamp per observation so a counter can't stall the UI thread.
+    sealed class UsageWindow
+    {
+        readonly Queue<(DateTimeOffset At, int Hits)> samples = new();
+        public int Count { get; private set; }
+
+        public void Record(DateTimeOffset now, int hits = 1)
+        {
+            hits = Math.Min(hits, int.MaxValue - Count);
+            if (hits <= 0) return;
+            samples.Enqueue((now, hits));
+            Count += hits;
+        }
+
+        public DateTimeOffset? ReadyAt(DateTimeOffset now, TimeSpan lifetime, int cap)
+        {
+            while (samples.TryPeek(out var first) && first.At + lifetime <= now)
+                Count -= samples.Dequeue().Hits;
+            var remaining = Count;
+            if (remaining < cap) return null;
+            foreach (var sample in samples)
+            {
+                remaining -= sample.Hits;
+                if (remaining < cap) return sample.At + lifetime;
+            }
+            return null;
+        }
+    }
+    DateTimeOffset penaltyUntil, nextSend, nextOverlaySearch;
+    Check? lastOverlaySearch;
     string penaltyRoute = "search";
     TaskCompletionSource? idle;
     readonly HashSet<Check> active = new();
@@ -41,7 +72,9 @@ internal sealed class Poe2TradeGate
         readonly CancellationTokenSource budget;
         internal bool Background { get; }
         internal bool CardPrice { get; init; }
+        internal bool Overlay { get; init; }
         internal bool Deferred { get; set; }
+        internal Action<string>? Progress { get; set; }
         internal CancellationToken Token => budget.Token;
 
         internal Check(Poe2TradeGate gate, bool background, int seconds)
@@ -59,6 +92,7 @@ internal sealed class Poe2TradeGate
         public void Dispose()
         {
             if (!gate.active.Remove(this)) return;
+            if (gate.lastOverlaySearch == this) gate.lastOverlaySearch = null;
             budget.Dispose();
             if (!Background && --gate.foreground == 0)
             {
@@ -68,14 +102,44 @@ internal sealed class Poe2TradeGate
         }
     }
 
-    internal Check BeginCheck(bool background, int seconds = 40, bool cardPrice = false) =>
-        new(this, background, seconds) { CardPrice = background || cardPrice };
+    internal Check BeginCheck(bool background, int seconds = 40, bool cardPrice = false, bool overlay = false) =>
+        new(this, background, seconds) { CardPrice = background || cardPrice, Overlay = overlay && !background && !cardPrice };
 
-    // PoE 2 price searches are sorted cheapest first. A usable batch is enough
-    // for the quote. Preserve Cards' first convertible offer (see cardQuoteUsable).
-    internal static bool HasQuote(string fetchRoot, Check? check, IEnumerable<string> currencies)
+    internal const int ListingTarget = 10;
+
+    // Cache compact prices only. A rare's generated name isn't part of its
+    // search. League and the actual POST body are the server's query identity.
+    internal sealed class ListingCache<T>(Func<DateTimeOffset> clock)
+    {
+        internal sealed record Page(string League, string Body, string QueryId, string[] Ids,
+            int Total, IReadOnlyList<T> Rows, DateTimeOffset At);
+        readonly List<Page> pages = new();
+        static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(1);
+
+        public Page? Find(string league, string body, string[]? ids = null)
+        {
+            var now = clock();
+            pages.RemoveAll(p => now < p.At || now - p.At >= Lifetime);
+            return pages.FindLast(p => p.League == league &&
+                (ids == null ? p.Body == body : p.Ids.SequenceEqual(ids)));
+        }
+
+        public void Remember(Page page)
+        {
+            if (page.Total <= 0 || page.QueryId.Length == 0 ||
+                page.Ids.Length != Math.Min(ListingTarget, page.Total) ||
+                page.Rows.Count != page.Ids.Length) return;
+            pages.RemoveAll(p => p.League == page.League && p.Body == page.Body);
+            if (pages.Count >= 32) pages.RemoveAt(0);
+            pages.Add(page);
+        }
+    }
+
+    internal static bool StopAfterBatch(string fetchRoot, Check? check, IEnumerable<string> currencies)
     {
         if (Route(fetchRoot) != "fetch") return false;
+        // The overlay always stops after the first batch, even if listings sold.
+        if (check?.Overlay == true) return true;
         if (check?.CardPrice != true) return currencies.Any();
         return currencies.Any(c => c.StartsWith("divine", StringComparison.OrdinalIgnoreCase) ||
             c.StartsWith("exalt", StringComparison.OrdinalIgnoreCase) ||
@@ -90,24 +154,24 @@ internal sealed class Poe2TradeGate
 
     string Policy(string route) => policies.GetValueOrDefault(route, route);
 
-    DateTimeOffset Ready(string policy, DateTimeOffset now, bool background)
+    DateTimeOffset Ready(string policy, DateTimeOffset now, bool reserveManual)
     {
         var ready = penaltyUntil;
+        // Keep the existing safety margin even though the overlay needs only one fetch.
+        var reserve = reserveManual
+            ? (policy == Policy("fetch") ? 2 : 0) + (policy == Policy("search") ? 1 : 0)
+            : 0;
         foreach (var (key, hits) in windows)
         {
             if (key.Policy != policy) continue;
             var lifetime = TimeSpan.FromSeconds(key.Period + 2d);
-            while (hits.TryPeek(out var at) && at + lifetime <= now) hits.Dequeue();
-            // Keep the final slot for an interactive check where possible.
-            var cap = background ? Math.Max(1, key.Cap - 1) : key.Cap;
-            if (hits.Count < cap) continue;
-            var expires = hits.ElementAt(hits.Count - cap) + lifetime;
-            if (expires > ready) ready = expires;
+            var cap = Math.Max(1, key.Cap - reserve);
+            if (hits.ReadyAt(now, lifetime, cap) is { } expires && expires > ready) ready = expires;
         }
         return ready;
     }
 
-    internal (int WaitMs, bool Limited, string Route, int Hits, int Max, int Window, long CardReadyAt) Status()
+    internal (int WaitMs, bool Limited, string Route, int Hits, int Max, int Window, long CardReadyAt, long ListingReadyAt) Status()
     {
         var now = clock();
         var route = penaltyUntil > now ? penaltyRoute : "search";
@@ -128,7 +192,11 @@ internal sealed class Poe2TradeGate
         // couldn't fetch the results without taking the manual slot.
         var cardReady = Math.Max(Ready(Policy("search"), now, true).ToUnixTimeMilliseconds(),
             Ready(Policy("fetch"), now, true).ToUnixTimeMilliseconds());
-        return (wait, penaltyUntil > now, route, used, max, period, Math.Max(0, cardReady));
+        // A separate exchange or catalog window doesn't block an item search.
+        // Ready still includes server penalties and any shared policies.
+        var listingReady = Math.Max(Ready(Policy("search"), now, false).ToUnixTimeMilliseconds(),
+            Ready(Policy("fetch"), now, false).ToUnixTimeMilliseconds());
+        return (wait, penaltyUntil > now, route, used, max, period, Math.Max(0, cardReady), Math.Max(0, listingReady));
     }
 
     internal async Task<HttpResponseMessage?> SendAsync(string route, Check? check,
@@ -136,6 +204,8 @@ internal sealed class Poe2TradeGate
     {
         var background = check?.Background == true;
         var token = check?.Token ?? CancellationToken.None;
+        var report = check?.Progress;
+        if (sending.CurrentCount == 0) report?.Invoke("queue");
         while (true)
         {
             if (background && idle is { } busy) await busy.Task.WaitAsync(token);
@@ -148,31 +218,53 @@ internal sealed class Poe2TradeGate
                 var now = clock();
                 var policy = Policy(route);
                 var ready = Ready(policy, now, background);
+                if (route == "search" && check?.Overlay == true && nextOverlaySearch > ready)
+                    ready = nextOverlaySearch;
                 // Return available offers on a long wait. Do not retry a 429.
                 if (penaltyUntil > now || ready > now.AddSeconds(3))
                 {
                     if (check != null) check.Deferred = true;
                     return null;
                 }
-                pause = (ready > nextSend ? ready : nextSend) - now;
+                // The search already waited for the preceding send. Only its own
+                // first fetch can follow immediately, on a confirmed separate
+                // budget with spare capacity. Never shorten a server wait.
+                var independentFetch = route == "fetch" && check != null && lastOverlaySearch == check
+                    && policies.TryGetValue("search", out var searchPolicy)
+                    && policies.TryGetValue("fetch", out var fetchPolicy) && searchPolicy != fetchPolicy
+                    && windows.Keys.Any(k => k.Policy == fetchPolicy)
+                    && Ready(fetchPolicy, now, reserveManual:true) <= now;
+                pause = (independentFetch || ready > nextSend ? ready : nextSend) - now;
                 if (pause <= TimeSpan.Zero)
                 {
+                    // Preserve the previous search cadence even with one fewer fetch.
+                    if (route == "search" && check?.Overlay == true)
+                        nextOverlaySearch = now.AddMilliseconds(1500);
+                    lastOverlaySearch = null;
                     var learned = false;
                     foreach (var (key, hits) in windows)
                     {
                         if (key.Policy != policy) continue;
-                        hits.Enqueue(now);
+                        hits.Record(now);
                         learned = true;
                     }
                     // Pace individual HTTP requests even before rules arrive.
                     nextSend = now.AddMilliseconds(learned ? 500 : 1000);
+                    report?.Invoke(route);
                     var response = await send(token);
                     Observe(route, response, clock());
+                    if (check?.Overlay == true && response.IsSuccessStatusCode && windows.Keys.Any(k => k.Policy == Policy(route)))
+                    {
+                        // Apply newly learned pacing to this response as well.
+                        if (!learned) nextSend = now.AddMilliseconds(500);
+                        if (route == "search") lastOverlaySearch = check;
+                    }
                     return response;
                 }
             }
             finally { sending.Release(); }
             // Never hold the send lock while a background request sleeps.
+            report?.Invoke("queue");
             await delay(pause, token);
         }
     }
@@ -189,7 +281,7 @@ internal sealed class Poe2TradeGate
         {
             // A route's first response may identify a policy already used by another route.
             foreach (var (key, hits) in windows)
-                if (key.Policy == currentPolicy) hits.Enqueue(now);
+                if (key.Policy == currentPolicy) hits.Record(now);
         }
         var retry = response.Headers.RetryAfter;
         var wait = retry?.Delta ?? (retry?.Date - now) ?? TimeSpan.Zero;
@@ -210,7 +302,7 @@ internal sealed class Poe2TradeGate
                     if (!windows.Remove(old, out hits))
                     {
                         hits = new();
-                        hits.Enqueue(now);
+                        hits.Record(now);
                     }
                     windows[key] = hits;
                 }
@@ -221,7 +313,7 @@ internal sealed class Poe2TradeGate
                 if (state.Length < 2 || !int.TryParse(state[1], out var interval) || interval != period ||
                     !int.TryParse(state[0], out var used)) continue;
                 // Other clients can consume quota. Their timestamps are unknown.
-                while (hits.Count < Math.Min(used, cap)) hits.Enqueue(now);
+                if (used > hits.Count) hits.Record(now, Math.Min(used, cap) - hits.Count);
             }
         }
         if (response.StatusCode == HttpStatusCode.TooManyRequests && wait <= TimeSpan.Zero)
