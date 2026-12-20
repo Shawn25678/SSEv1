@@ -9,7 +9,7 @@ const L = ctx.window.SSECardLogic;
 assert.ok(Object.isFrozen(L));
 
 // Finish rolls keep their fixed weights.
-assert.equal(L.finishes.map(f => f.weight).join(), "9000,991,9");
+assert.equal(L.finishes.map(f => f.weight).join(), "9000,991,9,0,0");
 assert.equal(L.FOIL_CHANCE, 0.1);
 assert.equal(L.rollFinish(0).id, "holo");
 assert.equal(L.rollFinish(4294967295).id, "standard");

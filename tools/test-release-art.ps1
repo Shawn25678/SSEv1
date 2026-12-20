@@ -4,11 +4,14 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Executable,
-    [string]$BuildDirectory = (Join-Path $PSScriptRoot '../desktop/bin/Release/net8.0-windows/win-x64')
+    [string]$BuildDirectory = (Join-Path $PSScriptRoot '../desktop/bin/Release/net8.0-windows/win-x64'),
+    [string]$PreviewDirectory,
+    [switch]$Unpacked
 )
 $ErrorActionPreference = 'Stop'
 $exe = (Get-Item -LiteralPath $Executable).FullName
 $build = (Get-Item -LiteralPath $BuildDirectory).FullName
+& "$PSScriptRoot/test-release-payload.ps1" -Executable $exe -BuildDirectory $build -Unpacked:$Unpacked
 $src = Join-Path $PSScriptRoot 'ReleaseArt.cs'
 if (!(Select-String -LiteralPath (Join-Path $PSScriptRoot '../desktop/Program.cs') -SimpleMatch 'CardMedia.LoadIndex(cache)' -Quiet)) {
     throw 'Update this check to use the production card-index route before publishing.'
@@ -36,12 +39,22 @@ try {
 </Project>
 '@ | Set-Content -LiteralPath $project
     $out = Join-Path $work 'runner'
-    dotnet build $project -c Release -o $out --nologo
+    '<configuration><packageSources><clear /></packageSources></configuration>' | Set-Content (Join-Path $work 'NuGet.Config')
+    dotnet build $project -c Release -o $out --nologo -p:NuGetAudit=false
     if ($LASTEXITCODE -ne 0) { throw 'Release art check failed to build' }
     Copy-Item -LiteralPath (Join-Path $build 'WebView2Loader.dll') -Destination $out
+    # InstallDir() resolves to the runner directory when calling the production loader.
+    # Stage only the supplied payload's external art, never the checkout's art folder.
+    $art = Join-Path (Split-Path $exe) 'art'
+    if (Test-Path -LiteralPath $art) {
+        Copy-Item -LiteralPath $art -Destination $out -Recurse
+    }
+    if ($PreviewDirectory) {
+        $PreviewDirectory = (New-Item -ItemType Directory -Path $PreviewDirectory).FullName
+    }
     $dll = Join-Path $build 'StillSaneExile.dll'
     foreach ($mode in 'default','software','fallback') {
-        & (Join-Path $out 'ArtCheck.exe') $exe $dll $mode
+        & (Join-Path $out 'ArtCheck.exe') $exe $dll $mode $PreviewDirectory
         if ($LASTEXITCODE -ne 0) { throw "Release art check failed in $mode mode" }
     }
 } finally {

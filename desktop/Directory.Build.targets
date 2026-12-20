@@ -6,7 +6,7 @@
   <Import Project="$(CardResources)" Condition="'$(CardResources)' != '' and Exists('$(CardResources)')" />
   <!-- These local PNGs are embedded with the other on-demand wrapper resources. -->
   <ItemGroup Condition="'$(MSBuildProjectName)' == 'ExileLedger'">
-    <ShopPrintName Include="standard;celestial;eclipse;currency;mirror;jester;celestial-marks;eclipse-marks;currency-marks;mirror-marks" />
+    <ShopPrintName Include="standard;celestial;eclipse;currency;mirror;jester;cow;celestial-marks;eclipse-marks;currency-marks;mirror-marks" />
     <ShopPrint Include="@(ShopPrintName->'$(MSBuildThisFileDirectory)obj/card-media/shop-%(Identity).png')" />
     <EmbeddedResource Include="@(ShopPrint->Exists())" LogicalName="www.rank-coins.%(Filename)%(Extension)" />
   </ItemGroup>

@@ -5,7 +5,7 @@
   // Pure rules live in unique-vault-logic.js, which loads first.
   const {finishes,foils,FOIL_CHANCE,rollFinish,savedFinish,bands,tierWeights,UNKNOWN_WEIGHT,PRICE_LIFETIME,
     exaltSteps,divineSteps,priceRanges,occupiedRanges,bestRollWeights,ratePercent,bountyDay,mixSeed,nextMonday,
-    collectionSets:setsFor,summarizePulls}=window.SSECardLogic;
+    collectionSets:setsFor,summarizePulls,VAAL_ODDS,vaalOutcome}=window.SSECardLogic;
 
   let dialog, pool, filter = "all", page = 0, snapshot;
   const find = name => dialog.querySelector("[data-v-" + name + "]");
@@ -36,13 +36,19 @@
   // Promo cards live in the collection, outside the market, trades and random draw tables.
   const doubleResin={id:"The_Double_Resin",name:"The Double Resin",base:"Twin Amber Amulet",
     type:"Amulets",exalts:67,mods:["67 Series 1/1 · Exclusive to the 67 Pack","Collector value · 67 Exalted Orbs","Cannot be sold or traded"]};
+  const VAMPIRE=finishes.findIndex(f=>f.id==="vampire");
   const canPull=(item,rank)=>item.bonus || item===doubleResin?rank===0:
-    specialOnly.includes(item.id)?rank===2:rank===0 || rank===1;
+    specialOnly.includes(item.id)?rank===2:rank===0 || rank===1 || rank===VAMPIRE && !pausedDrops.has(item.id);
   const oldVoices=new Set(["Voices_2_sockets","Voices_3_sockets","Voices_4_sockets"]);
   const cardId=id=>oldVoices.has(id)?"Voices":id;
   // The broad tiers still describe legacy receipts and offline estimates.
   // Priced cards use the smaller steps below. All weights use the same scale.
   const TRADE_SIZE = 5, TRADE_FOIL_CHANCE = .05;
+  // Corrupted Foil is never pulled. A Vaal Orb makes it from a Standard or Holofoil copy.
+  const CORRUPT = finishes.findIndex(f=>f.id==="corrupted");
+  const corrupted=box=>!!(box?.vaal || box?.corrupted);
+  // Prints a player can own and file, including Corrupted Foils.
+  const listable=(item,rank)=>canPull(item,rank) || rank===CORRUPT && !item.bonus && item!==doubleResin;
   const marketKey = value => String(value||"").trim().toLowerCase().replaceAll("’","'");
   function pct(weight,total){
     return total?chanceText(weight/total):"—";
@@ -226,10 +232,14 @@
     const funds=stock.funds;
     if(!product || product===jesterPack || !safeAmount(quantity) || quantity>MAX_ORDER ||
        (product===booster && (quantity!==1 || stock.boxReset>Date.now())) ||
-       !units.every(u=>Number.isSafeInteger(funds[u]??0) && (funds[u]??0)>=0))return;
+       !units.every(u=>Number.isSafeInteger(funds[u]??0)))return;
+    // A reversal stays on its own ledger. Only the payment currency
+    // needs to cover this order, including any shortfall in that unit.
     const {unit}=product,cost=Math.round(orderAmount(product,stock,quantity)*SCALE);
     if(!safeAmount(cost) || !units.includes(unit))return;
-    return {id:product.id,quantity,unit,cost,funds,needed:Math.max(0,cost-(funds[unit]??0))};
+    const needed=Math.max(0,cost-(funds[unit]??0));
+    if(!Number.isSafeInteger(needed))return;
+    return {id:product.id,quantity,unit,cost,funds,needed};
   }
   function exchangeQuote(from,to,debit,stock){
     const rates=currencyRates(), pair=exchangeBundle(from,to,rates);
@@ -289,7 +299,7 @@
     if(slot>=0)return {mark:"S"+String(slot+1).padStart(2,"0"),total:specialOnly.length};
     return {mark:edition[item.id].mark,total:item.bonus?currencies.size-mirrorSeries.size:issueSize};
   }
-  let edition,issueSize,catalogue;
+  let edition,issueSize,catalogue,foilIds;
   function loadCatalog() {
     edition={...window.SSECardEdition};
     // Keep the printed numbers and binder capacity after retiring 467/468.
@@ -300,6 +310,10 @@
     pool = new Map(window.SSEUniqueCatalog.map(item=>[item.id,item]));
     edition[doubleResin.id]={mark:"1",type:doubleResin.base,lore:"Six in one hand, seven in the other.",faction:"neutral"};
     catalogue=[...pool.values(),...currencies.values(),doubleResin];
+    // Match the binder's Any foil checklist, including Mirror prints
+    // stored as rank zero and catalogued cards whose drops are paused.
+    foilIds=new Set(catalogue.filter(item=>finishes.some((_,rank)=>
+      canPull(item,rank) && matchesFinish(item,rank,"foil"))).map(item=>item.id));
     syncMarket();
   }
 
@@ -447,7 +461,7 @@
     const price=trade?.source || (now.divine ? marketLabel(now.divine,market.exaltedPerDivine)+" market" : "");
     const chance=specialOnly.includes(item.id)?
       packs.filter(p=>p.special && (p!==mirrorPack || market.mirror.specials.has(item.id))).map(p=>
-        p.name.replace(" Pack","")+(p===mirrorPack?" per item ":" ")+oneInText(p.special/100/SPECIAL_INTERVAL)).join(" · "):
+        p.name.replace(" Pack","")+(p===mirrorPack?" per item ":" ")+oneInText(finishPercent(p,2,1)/100)).join(" · "):
       pct(now.weight,market.total)+" regular · "+pct(market.bestOfTwo.items.get(item.id)?.weight,market.total)+" best of 2 · "+
       pct(market.bestOfThree.items.get(item.id)?.weight,market.total)+" best of 3";
     return (price?price+" · ":"")+chance;
@@ -482,21 +496,39 @@
         const pack=packs.find(candidate=>candidate.id===id);
         return pack===currencyPack?prob:prob*(1-finishPercent(pack,2)/100);
       },1);
-      return [p.size+" packs · One box per week · Resets Monday at midnight","At least one Special Holofoil · "+ratePercent(1-noSpecial)];
+      return [p.size+" packs · One box per week · Resets Monday at midnight",boxMix,[
+        ["At least one Special Holofoil",ratePercent(1-noSpecial),"Per new box"],
+        ["Guaranteed foils","2","From the Divine Pack"]
+      ]];
     }
-    if(p===currencyPack)return [(p.items+1)+" currency cards · Draws 1–9 roll once each","Draws 10–11 · Best of 2 each"];
-    if(p===jesterPack)return ["The Double Resin + 1 random Holofoil · One per collection","100% foil · No Special roll"];
+    if(p===currencyPack)return [(p.items+1)+" currency cards per pack","Draws 10–11 each keep the higher value of two rolls.",[]];
+    if(p===jesterPack)return ["The Double Resin + 1 random Holofoil · One per collection","No Special or bonus currency roll.",[
+      ["The Double Resin","100%","Promo per pack"],["Holofoil","100%","One random item per pack"]
+    ]];
     const mirror=p===mirrorPack;
     const eligible=(mirror?market.mirror:market).specials.size;
-    const foil=ratePercent((p.holo+p.special)/100);
+    const foil=ratePercent((100-finishPercent(p,0))/100);
     const special=ratePercent(finishPercent(p,2,eligible)/100);
-    const contents=p.items+" items + 1 bonus currency";
+    const contents=p.items+" items + 1 bonus currency per pack";
+    if(p===cowPack)return [contents,"Items 1–9 are Standard. On a miss (95%), the final item uses Standard Pack rates. Any foil includes Vampire and Special.",[
+      ["Vampire Foil",ratePercent(p.vampire/100),"One roll per pack · final card only"],
+      ["Any foil",foil,"Final card · Special "+special]
+    ]];
     const rule=mirror?p.minDiv+"+ Div base price":p.bestOf?"Best of "+p.bestOf+" on all "+p.items+" items":
       p.bestSlots?"Best of 2 on items 1–"+p.bestSlots.length+", then single rolls":
       "First today "+amountText(p.unit,p.dailyPrice)+(stock?.standardBought?" (used)":"")+", then "+amountText(p.unit,p.price);
-    const finish=p.foilSlot?"Items "+p.foilSlot+"–"+p.items+" guaranteed foils":
-      (mirror?"Each item":"Item "+p.items)+" · "+foil+" foil";
-    return [contents+" · "+rule,finish+" · Special"+(p.foilSlot?" on item "+p.items:"")+" "+special];
+    const scope=mirror?"Per item slot (1–"+p.items+")":"Item "+p.items+" only · Once per pack";
+    const ruleText=mirror?"All four items are foils. The price minimum applies before foil bonuses.":p.foilSlot?
+      "Items "+p.foilSlot+"–"+p.items+" guaranteed foils. Only item "+p.items+" can be Special.":
+      "Items 1–"+(p.items-1)+" are Standard.";
+    return [contents+" · "+rule,ruleText+" Any foil includes Special.",[
+      ["Any foil",foil,p.foilSlot?"Each of items "+p.foilSlot+"–"+p.items:scope],
+      ["Special Holofoil",special,scope]
+    ]];
+  }
+  function showHighlights(rows){
+    find("highlights").innerHTML=rows.map(([label,value,scope])=>
+      `<div><span>${esc(label)}</span><strong>${esc(value)}</strong><small>${esc(scope)}</small></div>`).join("");
   }
   function tierOdds() {
     const p=rateProduct || packs[0],mirror=p===mirrorPack;
@@ -505,9 +537,9 @@
       button.setAttribute("aria-pressed",String(p===product));
       button.querySelector("[data-rate-price]").innerHTML=product===jesterPack?"Free":packPrice(product);
     }
-    const [contents,finish]=rateSummary(p,snapshot);
+    const [contents,rule,highlights]=rateSummary(p,snapshot);
     find("ratecontents").textContent=contents;
-    find("ratefinish").textContent=finish;
+    find("ratefinish").textContent=rule;
     const {low,high,offline}=market.brackets;
     const source=market.priced ?
       market.league+" · "+market.priced+" poe.ninja prices · "+new Date(market.at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}) :
@@ -515,6 +547,16 @@
     find("basis").textContent=[source,market.traded && market.traded+" cached trade prices",market.fallback && market.fallback+" by PoE Ladder tier",
       offline.at(-1).count && offline.at(-1).count+" unranked",market.unlisted.size && market.unlisted.size+" unlisted"].filter(Boolean).join(" · ");
     const rates=currencyRates(),waiting=packUnavailable(p);
+    find("ratecurrency").hidden=!!waiting || p!==currencyPack;
+    find("ratedetails").hidden=!!waiting;
+    find("detailname").textContent=p===currencyPack?"All currencies per draw":p===booster?"Box contents and bonus currency":
+      mirror?"Base prices and eligible Specials":"Item chances by price range";
+    find("drawnote").textContent=p===currencyPack?"Each percentage applies to one draw in the indicated group.":
+      p===booster?"The box contains independent packs. Each bonus chance is per bonus roll.":
+      "Per regular item draw, before foil bonuses. "+(p.bestSlots?"Best of 2 applies to items 1–7. Items 8–10 use Regular.":
+      p.bestOf?"All items use Best of 3. Regular is a single roll for comparison.":"")+
+      (p.special?" Special Holofoils use a separate pool.":"");
+    showHighlights(waiting?[]:highlights);
     find("bonusroll").hidden=p===jesterPack || p===currencyPack || p===booster;
     const bonusTable=currencyRateTable(bonusUnits,currencyOdds(rates));
     find("currencyodds").innerHTML=bonusTable;
@@ -527,6 +569,9 @@
       find("ratefinish").textContent=waiting;
     }else if(p===currencyPack){
       const odds=currencyPackOdds(rates),best=bestCurrencyOdds(odds,rates);
+      const unit=find("rateunit").value;
+      showHighlights([["Draws 1–9",ratePercent(odds[unit]),"Per draw · Single roll"],
+        ["Draws 10–11",ratePercent(best[unit]),"Per draw · Best of 2"]]);
       const mid=Math.ceil(units.length/2);
       left.innerHTML=currencyRateTable(units.slice(0,mid),odds,best);
       right.innerHTML=currencyRateTable(units.slice(mid),odds,best);
@@ -563,7 +608,10 @@
     }
   }
   function showRates(show) {
-    if(show){syncMarket();tierOdds();}
+    if(show){
+      for(const section of find("rates").querySelectorAll("details"))section.open=false;
+      syncMarket();tierOdds();
+    }
     hideHint();
     find("main").hidden=show;
     find("rates").hidden=!show;
@@ -578,11 +626,13 @@
   // Currency's first card uses slot 0. Its last two draws are cards 10 and 11.
   const currencyPack={id:"currency",name:"Currency Pack",orb:"chaos",unit:"divine",price:2,items:10,bestSlots:[9,10]};
   const jesterPack={id:"jester",name:"67 Pack",items:1,holo:100,special:0};
+  const cowPack={id:"cow",name:"CoW pack",unit:"exalted",price:185,items:10,vampire:5,
+    holo:foils[0].weight/100,special:foils[1].weight/100};
   const packs=[
     {id:"standard",name:"Standard Pack",unit:"exalted",price:185,dailyPrice:100,items:10,holo:foils[0].weight/100,special:foils[1].weight/100},
     {id:"celestial",name:"Exalt Pack",orb:"exalted",unit:"divine",price:2,items:10,bestSlots:[1,2,3,4,5,6,7],holo:48.38,special:1.62},
     {id:"eclipse",name:"Divine Pack",orb:"divine",unit:"divine",price:4,items:10,bestOf:3,foilSlot:9,holo:95.95,special:4.05},
-    currencyPack,mirrorPack,jesterPack
+    currencyPack,mirrorPack,jesterPack,cowPack
   ];
   // The carton is taken from the front (last receipt) first. Keep the
   // Currency Pack at the back so a price refresh can't block the other 17.
@@ -643,21 +693,23 @@
     return "";
   }
   function finishPercent(p,rank,eligible=market?.specials?.size ?? specialOnly.length){
+    if(p===cowPack)return rank===VAMPIRE?p.vampire:(1-p.vampire/100)*finishPercent(packs[0],rank,eligible);
     const special=p.special*eligible/SPECIAL_INTERVAL;
     return rank===2?special:rank===1?p.holo+p.special-special:100-(p.holo+p.special);
   }
   function packRateRow(p){
-    const slot=p===mirrorPack?"Each of "+p.items:p===jesterPack?"1 item":"Final item";
+    const slot=p===cowPack?"Final item · 5% Vampire":p===mirrorPack?"Each of "+p.items:p===jesterPack?"1 item":"Final item";
     const eligible=(p===mirrorPack?market.mirror:market).specials.size;
     const note=packUnavailable(p);
     const cells=note?'<td colspan="3">'+esc(note)+'</td>':[
-      ratePercent(finishPercent(p,0)/100),ratePercent((p.holo+p.special)/100),
+      ratePercent(finishPercent(p,0)/100),ratePercent((100-finishPercent(p,0))/100),
       ratePercent(finishPercent(p,2,eligible)/100)
     ].map(label=>'<td>'+label+'</td>').join("");
     const guaranteed=p.foilSlot?'<tr><th scope="row">'+p.name+'</th><td>Item '+p.foilSlot+'</td><td>0%</td><td>100%</td><td>0%</td></tr>':"";
     return guaranteed+'<tr><th scope="row">'+p.name+'</th><td>'+slot+'</td>'+cells+'</tr>';
   }
   function packOdds(p){
+    if(p===cowPack)return [["Vampire Foil",p.vampire+"%"],["Otherwise","Standard Pack rates"]];
     if(p===jesterPack)return [["Holofoil","100%"]];
     if(p===currencyPack)return [["Draws 1–9","By price"],["Last two","Best of 2"]];
     if(p===mirrorPack)return [["Base value",p.minDiv+"+ Div"],["Each Special","≈1/"+Math.round(100*SPECIAL_INTERVAL/p.special).toLocaleString("en-US")],["Otherwise","Holofoil"]];
@@ -676,7 +728,7 @@
       packOdds(p).map(([label,percent])=>label+" "+percent).join(", ")+". "+packDetail(p));
   }
   const ex=n=>amountText("exalted",n);
-  const finishBonus=[1,2,5];
+  const finishBonus=[1,2,5,3,4.5];
   const fallbackOffers=[110,55,18,5,3,1];
   // Each sold copy keeps its own payout. Replaying a receipt or undoing a
   // linked trade never changes the currencies earned by another card.
@@ -690,7 +742,7 @@
   }
   function exaltedTicks(base,bonus){
     const cents=Math.round((base+Number.EPSILON*base)*100);
-    return (base<.01 ? Math.round(base*SCALE) : cents*(SCALE/100))*bonus;
+    return Math.round((base<.01 ? Math.round(base*SCALE) : cents*(SCALE/100))*bonus);
   }
   function offerFor(item,rank) {
     const credit=wallet();
@@ -775,7 +827,7 @@
     const label=estimated?"Estimate":offer.unavailable?"Market value":"Sell value";
     const source=estimated ? offer.source :
       (trade?.at?"Trade":"poe.ninja")+" · "+new Date(trade?.at || market.at).toLocaleString();
-    const bonus=rank && !offer.unavailable ? " · "+finishes[rank].name+" ×"+finishBonus[rank] : "";
+    const bonus=rank && !offer.unavailable ? " · "+faceName(item,rank)+" ×"+finishBonus[rank] : "";
     const caption=compact ? (estimated?"≈":"") : '<span class="uv-value-label">'+label+'</span>';
     return '<span class="uv-value-quote" title="'+esc(source+bonus)+'">'+caption+price+'</span>';
   }
@@ -1040,6 +1092,8 @@
   function sealedOrder(product,at,quantity=1,charge){
     return Array.from({length:quantity*(product.size || 1)},(_,i)=>{
       const receipt=newPurchase(product.id,i ? undefined : charge);
+      // Seal a separate roll so a retry or reload cannot reroll the finish.
+      if(product===cowPack)receipt.vampireRoll=crypto.getRandomValues(new Uint32Array(1))[0];
       if(product===booster)receipt.inside=boxContents[i%booster.size];
       return {at,uniqueBox:{seed:crypto.getRandomValues(new Uint32Array(1))[0],purchase:receipt}};
     });
@@ -1209,7 +1263,7 @@
       funds[swap.from]-=swap.debit;
       funds[swap.to]+=swap.credit;
     }
-    let sealed = 0, next, nextAt = Infinity, foils = 0, spares = 0, carton, boxReset=0, jesterClaimed=false, standardBought=false;
+    let devVaalUsed = 0, sealed = 0, next, nextAt = Infinity, foils = 0, spares = 0, carton, boxReset=0, jesterClaimed=false, standardBought=false;
     for (const row of logs) {
       const box = row?.uniqueBox;
       if (!validBox(box)) continue;
@@ -1306,6 +1360,24 @@
     // Set iteration also visits outputs, which can be traded again later.
     for (const box of available) {
       if (currencies.has(box.item)) continue;
+      // Vaal Orb: the seed decides. A destroyed copy leaves the collection.
+      // A Corrupted Foil replaces the copy. An orb paid from the wallet is
+      // debited here. An orb paid with a Vaal Orb card marks that card spent.
+      const vaal=box.vaal;
+      if(vaal && pool.has(cardId(box.item)) && savedFinish(box)<2 && validBox(vaal)){
+        if(vaal.paid==="wallet")funds.vaal-=SCALE;
+        else if(vaal.paid==="dev")devVaalUsed++;
+        const outcome=vaalOutcome(vaal.seed);
+        if(outcome==="brick"){available.delete(box);continue;}
+        const result=vaal.result;
+        if(outcome==="foil" && validBox(result) && cardId(result.item)===cardId(box.item) &&
+           result.corrupted===true && savedFinish(result)===CORRUPT && !available.has(result)){
+          available.delete(box);
+          available.add(result);
+          acquired.set(result,acquired.get(box)??0);
+          continue;
+        }
+      }
       const id = box.trade?.id;
       if (!id || typeof id!=="string") continue;
       const group = trades.get(id) || [];
@@ -1321,6 +1393,8 @@
     }
     for (const box of available) {
       const bonus=currencies.get(box.item);
+      // A Vaal Orb card used on a card is gone. It never pays out.
+      if(bonus?.art==="vaal" && box.spent)continue;
       if(bonus && box.sale?.unit===bonus.art && box.sale.amount===1){
         funds[bonus.art]+=SCALE;
         continue;
@@ -1349,7 +1423,7 @@
       counts.set(cardId(box.item), count);
     }
     return { acquired, counts, sealed, next, foils, spares, queue, held, cartons, loosePacks, boxReset, jesterClaimed, standardBought,
-      bountyDay:day, claimedBounties, funds, balance:funds.exalted/SCALE };
+      bountyDay:day, claimedBounties, funds, balance:funds.exalted/SCALE, devVaalUsed };
   }
 
   function reward(seed, foilChance=FOIL_CHANCE, product=packs[0], table) {
@@ -1448,6 +1522,44 @@
     return result;
   }
 
+  // Vaal Orbs on hand: unsold Vaal Orb cards first, then whole orbs in the
+  // wallet, then a local test pool that only a personal launcher can grant.
+  function devVaalGrant(){
+    const n=window.sseStartup?.devVaalOrbs;
+    return Number.isSafeInteger(n) && n>0 && n<=100000 ? n : 0;
+  }
+  function vaalOrbs(inv){
+    const cards=(inv.counts.get(currency("vaal").id)?.byFinish[0] || []).filter(box=>!box.sale && !box.spent);
+    const wallet=Math.max(0,Math.floor(inv.funds.vaal/SCALE));
+    const dev=Math.max(0,devVaalGrant()-(inv.devVaalUsed||0));
+    return {cards,wallet,dev,total:cards.length+wallet+dev};
+  }
+  // Any Standard or Holofoil copy that isn't already corrupted, the binder copy included.
+  function vaalTargets(id,rank,counts){
+    const item=pool.get(id);
+    if(!item || item.bonus || item===doubleResin || rank>1 || !canPull(item,rank))return [];
+    return (counts.get(id)?.byFinish[rank] || []).filter(box=>!corrupted(box) && !box.trade && !box.sale);
+  }
+  const vaalReady=(id,rank,inv)=>vaalTargets(id,rank,inv.counts).length>0 && vaalOrbs(inv).total>0;
+  // Re-read the receipts so a removed kill or sale can never be spent twice.
+  function vaalCopy(id,rank){
+    if(!cardCacheReady() || activeGame()!=="poe2")return;
+    const inv=inventory(collectionReceipts());
+    if(!vaalReady(id,rank,inv))return;
+    const box=vaalTargets(id,rank,inv.counts).at(-1),orbs=vaalOrbs(inv);
+    const seed=crypto.getRandomValues(new Uint32Array(1))[0];
+    const outcome=vaalOutcome(seed),at=Date.now();
+    const vaal={seed,at};
+    const orb=orbs.cards.at(-1);
+    if(orb)orb.spent={at};
+    else vaal.paid=orbs.wallet>0?"wallet":"dev";
+    if(outcome==="foil")vaal.result={item:box.item,foil:true,finish:"corrupted",seed,openedAt:at,corrupted:true};
+    box.vaal=vaal;
+    try { save(); }
+    catch(error){ delete box.vaal; if(orb)delete orb.spent; throw error; }
+    return outcome;
+  }
+
   let styleReady;
   function ensureStyles() {
     if (styleReady) return styleReady;
@@ -1471,7 +1583,7 @@
 
   // Preserve existing seeds and the last card's full receipt. All four Mirror
   // slots roll against the same filtered snapshot, including the Special draw.
-  function packCards(seed,product=packs[0],chances,odds) {
+  function packCards(seed,product=packs[0],chances,odds,vampireRoll) {
     syncMarket();
     if(packUnavailable(product))return;
     if(product===currencyPack){
@@ -1489,6 +1601,7 @@
       });
     }
     const mirror=product===mirrorPack;
+    const vampire=product===cowPack && vampireRoll/4294967296<cowPack.vampire/100;
     const cards=[];
     for(let i=1;i<=product.items;i++){
       const last=i===product.items;
@@ -1498,8 +1611,13 @@
       // Only upgrade normal item selection. Finish and Special tickets still
       // use the original roll, even for the last guaranteed Divine foil.
       const table=itemTableFor(product,i);
-      const {draw,...card}=reward(cardSeed,roll?FOIL_CHANCE:0,roll?product:packs[0],table);
-      if(i===product.foilSlot){
+      // A hit draws from the regular pool, never the reserved Special tickets.
+      const upgrade=last && vampire;
+      const {draw,...card}=reward(cardSeed,roll && !upgrade?FOIL_CHANCE:0,roll && product!==cowPack?product:packs[0],table);
+      if(upgrade){
+        card.finish=finishes[VAMPIRE].id;
+        card.foil=true;
+      }else if(i===product.foilSlot){
         card.finish=finishes[1].id;
         card.foil=true;
       }
@@ -1549,7 +1667,7 @@
     const promo=product===jesterPack;
     const odds=promo?null:product===currencyPack?currencyPackOdds():currencyOdds();
     if(!promo && !odds)return;
-    const cards=packCards(sealed.seed,product,chances,odds);
+    const cards=packCards(sealed.seed,product,chances,odds,sealed.purchase?.vampireRoll);
     if(!cards)return;
     const bonus=promo?{seed:sealed.seed,item:doubleResin.id,finish:"standard",foil:false}:currencyCard(sealed.seed,odds);
     if(chances)chances[0]=promo?1:odds[collectible(bonus.item).art];
@@ -1672,7 +1790,7 @@
     parent.appendChild(lens);
     return true;
   }
-  function bindTurn(host,{back,flip,allow=()=>true,rotate,tap=false,glassPanel}){
+  function bindTurn(host,{back,flip,allow=()=>true,rotate,tap=false,glassPanel,applyOrb}){
     let grip=null,frame=0,swallow=false;
     const pose=angle=>{
       host.style.setProperty("--hand-turn",angle*180+"deg");
@@ -1699,6 +1817,7 @@
     function toggle(){
       if(grip)return;
       clear();
+      if(applyOrb && view?.holdingOrb)return;
       const at=Number(back());
       host.setAttribute("data-turning","");
       settle(at,1-at,true);
@@ -1744,6 +1863,9 @@
     for(const name of ["pointerup","pointercancel","lostpointercapture"])host.addEventListener(name,release);
     host.addEventListener("dragstart",e=>e.preventDefault());
     host.addEventListener("click",e=>{
+      if(applyOrb && view?.holdingOrb){
+        e.stopImmediatePropagation();e.preventDefault();clear();applyOrb();return;
+      }
       if(swallow && e.detail){
         e.stopImmediatePropagation();e.preventDefault();swallow=false;
       }else if(glassPanel && e.detail && !back() && !reduced() && tapMirror(glassPanel,host,e)){
@@ -2093,6 +2215,7 @@
   const highDrop=cue=>cue?.alert===6;
   function lootColour(item,rank){
     if(mirrorFoil(item))return holoPalette(item).base;
+    if(rank===VAMPIRE)return bloodmoonInk.base;
     if(rank===2)return "#ff5428";
     if(rank===1){
       const ink=holoPalette(item);
@@ -2348,6 +2471,47 @@
     for(const carton of stock.cartons)entries.push({receipt:carton.receipt,product:booster,carton});
     return entries.map((entry,i)=>({...entry,index:i,locked:entry.receipt.locked===true}));
   }
+  function winterBough(side){
+    const pine=Array.from({length:11},(_,i)=>
+      `<g transform="translate(${i*14},${15-i*.8}) rotate(${i%2?14:-12})">
+        <path d="M0 0 23 -9 17 -3 34 -6 23 0 42 5 23 5 31 12 13 6 18 14Z" fill="${i%2?"#204337":"#183128"}"/>
+        <path d="M2 0 28 3M8 2 20 -5M15 3 27 10" fill="none" stroke="#92ac79" opacity=".65"/>
+      </g>`).join("");
+    return `<button type="button" class="uv-ornament uv-${side}" aria-label="Swing the ${side} Christmas ornament" title="Swing the ornament"></button>
+    <svg class="uv-bough uv-${side}" viewBox="0 0 200 90" aria-hidden="true">
+      <defs><radialGradient id="berry-${side}" cx=".36" cy=".24" r=".8">
+        <stop stop-color="#ffdbad"/><stop offset=".28" stop-color="#c63831"/><stop offset="1" stop-color="#450b10"/>
+      </radialGradient></defs>
+      <path d="M5 5Q60 62 148 10M95 16V34" fill="none" stroke="#c19153" stroke-width="1.3"/>
+      ${pine}<g transform="translate(22,0) rotate(81) scale(.42)">${pine}</g>
+      <g fill="url(#berry-${side})" stroke="#87502d">
+        <circle cx="25" cy="17" r="6"/><circle cx="16" cy="22" r="5"/><circle cx="26" cy="27" r="5"/>
+        <circle cx="116" cy="14" r="4"/><circle cx="124" cy="11" r="4"/>
+        <circle cx="95" cy="40" r="7"/>
+      </g>
+      <g class="uv-pendant">
+        <path d="M37 17V51" stroke="#c19153" stroke-width="1.3"/>
+        <circle cx="37" cy="59" r="11" fill="url(#berry-${side})" stroke="#87502d"/>
+        <path fill="#f5c679" d="M33 46h8v4h-8zM25 59l12 -3 12 3-12 3zM37 68l3 5-3 6-3-6z"/>
+      </g>
+      <path class="uv-twinkle" fill="#ffe7ac" d="M18 39l2 6 5 2-5 2-2 6-2-6-5-2 5-2zM62 58l2 5 5 2-5 2-2 5-2-5-5-2 5-2zM70 38l1 3 3 1-3 1-1 3-1-3-3-1 3-1z"/>
+      <path fill="#f5c679" d="M93 31h4v3h-4zM67 11l2 7 6 2-6 2-2 8-2-8-6-2 6-2z"/>
+    </svg>`;
+  }
+  function swingOrnament(button){
+    const bough=button.nextElementSibling;
+    const pendant=bough.querySelector(".uv-pendant");
+    const stars=bough.querySelector(".uv-twinkle");
+    for(const animation of bough.getAnimations({subtree:true}))animation.cancel();
+    if(effectsOff()){
+      pendant.animate({filter:["brightness(1)","brightness(1.65)","brightness(1)"]},500);
+      return;
+    }
+    pendant.animate([0,-24,16,-9,4,-1,0].map(angle=>({
+      transform:"rotate("+angle+"deg)",easing:"ease-in-out"
+    })),1680);
+    stars.animate({opacity:[0,1,.35,.85,0]},1050);
+  }
   function stashLabel(entry){
     return entry.product.name+" #"+String(entry.index+1).padStart(2,"0");
   }
@@ -2469,10 +2633,6 @@
     }
     return stacks;
   }
-  function stackArt(entry){
-    const {carton}=entry;
-    return `<span class="uv-product-art" aria-hidden="true">${carton?displayBox(carton.remaining,carton.stage,carton.contents):wrapArt(false)}</span>`;
-  }
   const viewStackLabel='<svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="m10 2 8 4-8 4-8-4zM2 10l8 4 8-4M2 14l8 4 8-4"/></svg>View stack';
   function stashTiles(entries,current,stacks){
     return entries.map(entry=>{
@@ -2480,42 +2640,16 @@
       const copies=stacks?.get(p.id),grouped=copies?.length>1;
       const label=grouped?copies.length+" "+p.name+(carton?"es":"s"):stashLabel(entry);
       const status=grouped?copies.filter(e=>e.locked).length+" locked":locked?"locked":"";
-      const art=grouped?copies.filter(e=>e!==entry).slice(0,2).concat(entry).map(stackArt).join(""):stackArt(entry);
       const action=grouped?
         `<button type="button" class="uv-button uv-open uv-view-stack" data-view-stack aria-label="View stack of ${label}, ${status}">${viewStackLabel}</button>`:
         `<button type="button" class="uv-tool uv-pin" data-hold="${!locked}" aria-label="${locked?"Unlock":"Lock"} ${label}" title="${locked?"Unlock":"Lock"} ${p.name}">${holdIcon(locked)}</button>`;
       return `<article data-pack="${p.id}" data-pack-slot="${index}" ${grouped?'data-stack-type="'+p.id+'"':locked?"data-locked":""}>
         <button type="button" class="uv-stash-select" data-inspect-owned aria-label="Preview ${label}${status?", "+status:""}" aria-pressed="${entry===current}">
-          <span class="uv-shelf-art">${art}</span>
+          <span>${stacks?p.name:label}</span>${grouped?'<b>×'+copies.length+'</b>':""}
         </button>
         ${action}
       </article>`;
     }).join("");
-  }
-  // The front copy remains draggable. Use cached prints for the layers
-  // behind it and bound their cost for oversized collections.
-  function previewStack(preview,entry,copies){
-    const old=preview.querySelector(".uv-stack-layers");
-    if(!copies){old?.remove();return;}
-    const limit=entry.carton?9:24;
-    const behind=copies.slice(0,limit+1).filter(e=>e!==entry).slice(0,limit);
-    const n=behind.length;
-    const key=entry.carton?behind.map(e=>e.carton.stage+":"+e.carton.contents.join(",")).join("|"):String(n);
-    if(old?.dataset.key===key)return;
-    const layers=document.createElement("div");
-    layers.className="uv-stack-layers";
-    layers.setAttribute("aria-hidden","true");
-    layers.dataset.key=key;
-    layers.innerHTML=behind.reverse().map(stackArt).join("");
-    for(const [i,layer] of Array.from(layers.children).entries()){
-      const depth=n-i;
-      const offset=depth%2 ? -Math.ceil(depth/2)/Math.ceil(n/2) : depth/2/Math.floor(n/2);
-      layer.style.setProperty("--splay",offset.toFixed(3));
-      layer.style.setProperty("--depth",(depth/n).toFixed(3));
-    }
-    if(old)old.replaceWith(layers);
-    else preview.appendChild(layers);
-    printProducts(layers);
   }
   function inspectSavedPack(picker,entry){
     const {product:p,carton,locked}=entry,detail=find("packdetail");
@@ -2540,7 +2674,6 @@
     }
     const copies=picker.stacks.get(p.id),grouped=!picker.stack && copies.length>1;
     const stack=grouped && !picker.hasAttribute("data-inspecting");
-    previewStack(preview,entry,grouped?copies:null);
     const held=stack?copies.filter(e=>e.locked).length:0;
     find("packname").textContent=stack?p.name+" ×"+copies.length:p.name;
     const info=find("packcontents");
@@ -2620,7 +2753,7 @@
     const pin=document.activeElement?.hasAttribute("data-hold");
     choices.innerHTML=stashTiles(visible,picker.selected,picker.stack?null:picker.stacks);
     choices.dataset.count=visible.length;
-    printProducts(choices);
+    choices.parentElement.hidden=!picker.stack && matching.length===1;
     find("shelfpage").hidden=pages<=1;
     find("shelflabel").textContent=(page+1)+" / "+pages;
     find("shelfprev").disabled=page===0;
@@ -3017,6 +3150,7 @@
   }
   function pullChanceLine(run,index){
     const p=run.chances[index],final=index===run.cards.length-1;
+    const isVampire=run.cards[index].finish==="vampire";
     const scope=run.product===jesterPack?(index?"Per 67 Pack · guaranteed Holofoil":"Guaranteed in the 67 Pack"):run.product===currencyPack?"Per Currency Pack slot":index===0?"Currency bonus · once per pack":run.product===mirrorPack?"Per Mirror Pack item · including finish":
       final?"Final slot · item and finish":index===run.product.foilSlot?"Guaranteed Holofoil slot":"Per Standard item slot";
     const percent=p>0 && p<.0001?"&lt;0.01%":chanceText(p);
@@ -3025,8 +3159,9 @@
       (run.product===currencyPack?"Higher-value currency of two rolls":"Higher-value item of two rolls"):scope;
     const ratio=p>0 && p<=.1?oneInText(p):(index || run.product===currencyPack?"Per slot":"Per pack");
     return `<span class="uv-value-quote" title="${description}">
-      <span class="uv-value-label">${rolls>1?"Best of "+rolls:"Pull chance"}</span>${percent}
-      <span class="uv-pull-ratio">${ratio}</span></span>`;
+      <span class="uv-value-label">${isVampire?"This Vampire Foil":rolls>1?"Best of "+rolls:"Pull chance"}</span>${percent}
+      <span class="uv-pull-ratio">${ratio}</span>
+      ${isVampire?'<span class="uv-pull-ratio">Any Vampire Foil · 5% per pack</span>':""}</span>`;
   }
   function showPackCard(run,index) {
     if(packRun!==run || run.phase==="summary")return;
@@ -3055,7 +3190,7 @@
     button.type="button";button.className="uv-pull";
     button.setAttribute("aria-label",item.name+" · "+faceName(item,rank)+" · "+(last?(run.product===jesterPack?"Pack summary":"See all "+run.cards.length):"Next card"));
     button.dataset.print=finishes[rank].id;
-    button.innerHTML=twoSides(item,rank)+wantedBadge(item);
+    button.innerHTML=twoSides(item,rank,"")+wantedBadge(item);
     slot.querySelector(".uv-pack-below")?.remove();
     if(!last)slot.insertAdjacentHTML("afterbegin",'<span class="uv-pack-below" aria-hidden="true">'+
       cardEdges(run.cards.length-index-2)+cardBack(true)+'</span>');
@@ -3160,7 +3295,7 @@
       const t=(now-start)*.001;
       if(t>2.55){
         canvas.remove();
-        if(rank===2 && press && !effectsOff()){
+        if((rank===2 || rank===VAMPIRE) && press && !effectsOff()){
           const step=run.index,host=find("pack");let prior=now;
           function drift(ts){
             if(run!==packRun || run.phase!=="cards" || run.index!==step || !host.isConnected || effectsOff())return;
@@ -3172,7 +3307,7 @@
         }
         return;
       }
-      if(mirrorFoil(item) && now-lastPrint>=32){
+      if((mirrorFoil(item) || rank===VAMPIRE) && now-lastPrint>=32){
         lastPrint=now;press?.ember(find("pack"));
       }
       if(t>=revealAt){
@@ -3209,8 +3344,8 @@
       if(!c.sale)checkCardPrice(item);
       return `<button type="button" class="uv-pack-pick" ${i===highlight && jackpot?"data-jackpot":""} data-pick="${i}" data-print="${finishes[rank].id}"
         aria-describedby="uv-pick-value-${i}" aria-label="${esc(item.name)} · ${faceName(item,rank)} · Inspect">
-        <span class="uv-pack-thumb">${card(item,rank)}${wantedBadge(item)}</span>
-        <span class="uv-pack-stamp">${mirrorFoil(item)?"Mirror foil":item.bonus && run.product!==currencyPack?"Currency bonus":rank?finishes[rank].name:run.fresh[i]?"New":"Duplicate"}</span>
+        <span class="uv-pack-thumb">${card(item,rank,false,"")}${wantedBadge(item)}</span>
+        <span class="uv-pack-stamp">${mirrorFoil(item)?"Mirror foil":item.bonus && run.product!==currencyPack?"Currency bonus":rank?faceName(item,rank):run.fresh[i]?"New":"Duplicate"}</span>
         <span class="uv-card-value" id="uv-pick-value-${i}" data-pull-price="${i}"></span>
       </button>`;
     }).join("");
@@ -3407,6 +3542,7 @@
   }
 
   function foilPlate(product,emblem="") {
+    const cow=product===cowPack;
     const sun=product.orb==="divine";
     const [shade,mid,glint,flame]=product===jesterPack?["#021919","#f5b544","#fff3b8","#67ffe2"]:
       product===mirrorPack?["#171e47","#a6e1ff","#fafbff","#b994ff"]:
@@ -3473,19 +3609,26 @@
       <path d="M26 433L42 487L26 541L18 487ZM574 433L558 487L574 541L582 487Z" fill="url(#alloy)"/>`:""}
       <g fill="#fff8e7" stroke="#100b09" stroke-width="4" stroke-linejoin="round" paint-order="stroke"
          font-family="Georgia,serif" font-weight="bold" font-size="23">
-        <text x="76" y="782" textLength="130" lengthAdjust="spacingAndGlyphs"><tspan font-size="31">${product.items+1}</tspan> CARDS</text>
-        <text x="76" y="808" textLength="130" lengthAdjust="spacingAndGlyphs">PER PACK</text>
+        <text x="76" y="782" textLength="130" lengthAdjust="spacingAndGlyphs">${cow?"VAMPIRE FOIL":`<tspan font-size="31">${product.items+1}</tspan> CARDS`}</text>
+        <text x="76" y="808" textLength="130" lengthAdjust="spacingAndGlyphs">${cow?"5% PER PACK":"PER PACK"}</text>
         <text x="524" y="782" text-anchor="end" letter-spacing="1">${firstSet.edition.toUpperCase()}</text>
         <text x="524" y="808" text-anchor="end" letter-spacing="3">${firstSet.year}</text>
       </g>
       <path d="M53 868L114 837H486L547 868L486 899H114Z" fill="#0c0908" fill-opacity=".94" stroke="url(#alloy)" stroke-width="3"/>
       <path d="M75 868H115M485 868H525M126 893H474" stroke="${mid}" stroke-width="1.6"/>
-      <text x="302" y="880" text-anchor="middle" letter-spacing="4" font-family="Georgia,serif" font-weight="bold" font-size="${product===currencyPack?28:product.orb?34:30}" fill="${glint}">${product.name.toUpperCase()}</text>
+      <text x="302" y="880" text-anchor="middle" letter-spacing="4" font-family="Georgia,serif" font-weight="bold" font-size="${product===currencyPack?28:product.orb?34:30}" fill="${glint}">${cow?"CoW PACK":product.name.toUpperCase()}</text>
       <g id="back-etch" transform="translate(650 0)" font-family="Segoe UI,Arial,sans-serif"
          fill="url(#etched)" stroke="#100c0a" stroke-width="1.8" paint-order="stroke" stroke-linejoin="round">
         <text x="0" y="483" font-family="Georgia,serif" font-weight="bold" font-size="26" letter-spacing="1.4"
-              ${product.orb && product!==currencyPack?"":'textLength="226" lengthAdjust="spacingAndGlyphs"'}>${product.name.toUpperCase()}</text>
+              ${product.orb && product!==currencyPack?"":'textLength="226" lengthAdjust="spacingAndGlyphs"'}>${cow?"CoW PACK":product.name.toUpperCase()}</text>
         <path d="M0 503H226M0 795H226" stroke="${mid}" stroke-width="2" opacity=".76"/>
+        ${cow?`<text y="554" font-weight="bold" font-size="30" fill="#ffd7a6">Vampire foil</text>
+        <text y="604" font-size="27">5% per pack</text>
+        <text y="651" font-size="24">One roll. On a hit,</text>
+        <text y="687" font-size="24">the last card is</text>
+        <text y="723" font-size="24">a Vampire foil.</text>
+        <text y="828" font-size="21">Normal rates for</text>
+        <text y="857" font-size="21">all other draws.</text>`:`
         ${packContents(product).map((line,i)=>`<text x="0" y="${543+36*i}" font-size="${product===currencyPack?22:27}">${line}</text>`).join("")}
         <text x="0" y="637" fill="${mid}" font-weight="bold" font-size="21" letter-spacing="1.4">${packOddsTitle(product).toUpperCase()}</text>
         ${packOdds(product).map(([label,odds],i)=>`<g transform="translate(0 ${683+43*i})" font-size="${product.minDiv?20:product===currencyPack?22:25}">
@@ -3493,6 +3636,7 @@
           <text x="226" text-anchor="end" font-weight="bold" ${product.minDiv?'font-size="20"':i===2?'font-size="22"':""}>${odds}</text>
         </g>`).join("")}
         <text x="0" y="835" font-size="22" textLength="226" lengthAdjust="spacingAndGlyphs">${packDetail(product)}</text>
+        `}
       </g>
     </svg>`;
     return "data:image/svg+xml;charset=utf-8,"+encodeURIComponent(svg);
@@ -3573,11 +3717,50 @@
     }
     return plate;
   }
+  // Use the Standard print UVs so the logo, fold, sealed edges and nameplate
+  // align when swapping wrappers. The throne is at x=1382 in the wide panel.
+  async function cowFront(wrap,standard){
+    const urls=window.chrome?.webview
+      ? await webviewJson({type:"poe2-pack-art",preview:"cow"},5000,"CoW artwork unavailable")
+      : {panel:"art/unique-vault-cow-panel.webp",frame:"art/unique-vault-cow-frame.webp",crest:"art/unique-vault-cow-crest.webp"};
+    const [panel,frame,crest]=await Promise.all([urls.panel,urls.frame,urls.crest].map(async url=>{
+      const img=new Image();img.src=url;await img.decode();return img;
+    }));
+    const sheet=document.createElement("canvas");
+    sheet.width=1500;sheet.height=1125;
+    const ctx=sheet.getContext("2d");
+    ctx.scale(.6,.6);
+    ctx.fillStyle="#16050c";ctx.fillRect(0,0,2500,1875);
+    ctx.filter="brightness(1.34)";
+    ctx.drawImage(panel,980,20,804,732,515,0,1445,1316);
+    ctx.filter="none";
+    const shade=ctx.createLinearGradient(0,840,0,1430);
+    shade.addColorStop(0,"#10010700");shade.addColorStop(.8,"#100107");shade.addColorStop(1,"#16050c");
+    ctx.fillStyle=shade;ctx.fillRect(0,840,2500,1035);
+    // Trace the printed insignia on the original 2500 x 1875 cover.
+    ctx.save();
+    ctx.clip(new Path2D("M615 1110L783 1180L815 1133L835 1042L868 1001L913 991L940 910L839 837L1208 837L1234 808L1263 837L1629 837L1530 901L1557 986L1614 1007L1654 1138L1684 1170L1858 1110L1812 1203L1747 1272L1685 1320L1649 1405L1555 1460L1500 1466L1464 1599L1428 1574L1377 1628L1313 1621L1243 1750L1160 1632L1082 1638L1006 1584L965 1467L851 1440L785 1355L779 1315L688 1258Z"));
+    ctx.drawImage(standard,0,0,2500,1875);
+    ctx.restore();
+    // Nine-slice the frame so its corner jewels stay round in portrait.
+    const xs=[0,150,1770,1920],ys=[0,150,626,776],dx=[561,711,1764,1914],dy=[36,186,1689,1839];
+    ctx.filter="brightness(2.1)";
+    for(let i=0;i<3;i++)for(let j=0;j<3;j++){
+      if(i===1&&j===1)continue;
+      ctx.drawImage(frame,xs[i],ys[j],xs[i+1]-xs[i],ys[j+1]-ys[j],
+        dx[i],dy[j],dx[i+1]-dx[i],dy[j+1]-dy[j]);
+    }
+    ctx.drawImage(crest,904,37,667,120);
+    // The CSS version uses this same print if WebGL is disabled.
+    wrap.style.setProperty("--cow-front",'url("'+sheet.toDataURL("image/webp",.96)+'")');
+    return sheet;
+  }
   async function wrapperPrints(wrap,{src,film,product}) {
     const extra=new Image();
     extra.src=await src;
     const faces=product===jesterPack?loadJesterArt():loadWrapperImages(wrap);
     const [prints,marks]=await Promise.all([faces,film,extra.decode()]);
+    if(product===cowPack)return [await cowFront(wrap,prints[0]),prints[1],extra];
     return marks?[...prints,extra,marks.tile]:[...prints,extra];
   }
 
@@ -4153,15 +4336,29 @@ void main(){
     "grayscale(.85) brightness(1.26)");
   const mirrorInk=holoInk("mirror","#71c5ff","#8b70ff","#ecf8ff",neutralHolo.header);
   const lockInk=holoInk("lock","#56dcd6","#328ac8","#ecfffc",neutralHolo.header);
+  // Corrupted Foil blends the card's own foil with Vaal blood red: the
+  // shadows turn crimson, the highlights keep the faction colour. Vaal
+  // cards use a darker blood palette so they still differ from Holofoil.
+  function mixHex(a,b,t){
+    const p=h=>h.slice(1).match(/../g).map(x=>parseInt(x,16));
+    return "#"+p(a).map((v,i)=>Math.round(v*(1-t)+p(b)[i]*t).toString(16).padStart(2,"0")).join("");
+  }
+  function corruptInk(ink){
+    const id="corrupt-"+ink.id;
+    if(holoInks.has(id))return holoInks.get(id);
+    const vaal=holoInks.get("vaal");
+    if(ink===vaal)return holoInk(id,"#d8001c","#5c0414","#ffb04a",vaal.header);
+    return holoInk(id,mixHex(ink.base,vaal.base,.24),mixHex(ink.low,"#790519",.86),mixHex(ink.high,vaal.high,.12),ink.header);
+  }
   function holoPalette(item) {
     if(mirrorFoil(item))return item.art==="hinekoras-lock"?lockInk:mirrorInk;
     return holoInks.get(edition[item.id]?.faction) || holoByName.get(item.name) || neutralHolo;
   }
   function cardDescription(item,rank) {
     const d=edition[item.id],{mark,total}=serial(item,rank);
-    return [d.type,standards[d.faction],d.lore,(item===doubleResin?"67 Series ":"SSE ")+mark+" of "+total,firstSet.edition,firstSet.year].filter(Boolean).join(" · ");
+    return [d.type,standards[d.faction],d.lore,(rank===VAMPIRE?"VF ":item===doubleResin?"67 Series ":"SSE ")+mark+" of "+total,firstSet.edition,firstSet.year].filter(Boolean).join(" · ");
   }
-  function cardFoot(item,index) {
+  function cardFoot(item,index,markText) {
     const d=edition[item.id],title=standards[d.faction],{mark,total}=serial(item,index);
     const body=d.lore.split(/\n(?=[-–—]\s)/);
     let text=body.shift(),by=body.join(" ").replace(/^[-–—]\s*/,"");
@@ -4179,12 +4376,13 @@ void main(){
     const area=d.lore?'<span class="uv-verse">'+quote+'</span>'+(by?'<span class="uv-byline">— '+esc(by)+'</span>':''):
       '<span class="uv-collected-type">'+esc(d.type)+'</span>';
     const base=d.lore?d.type:d.category || item.type;
-    const series=item===doubleResin?"67 Series":mark.startsWith("S")?"Special Series":mirrorFoil(item)?"Mirror Foil":"SSE";
-    const faction=item===doubleResin?'<span>Promo</span>':title?'<span class="uv-ensign"></span><span>'+esc(title)+'</span>':'<span>'+esc(item.bonus?'Currency':finishes[index].name)+'</span>';
+    const series=index===VAMPIRE?"VF":item===doubleResin?"67 Series":mark.startsWith("S")?"Special Series":mirrorFoil(item)?"Mirror Foil":"SSE";
+    const faction=index===VAMPIRE?"Vampire foil":item===doubleResin?'<span>Promo</span>':title?'<span class="uv-ensign"></span><span>'+esc(finishes[index].id==="holo"?faceName(item,index):title)+'</span>':'<span>'+esc(item.bonus?'Currency':finishes[index].name)+'</span>';
     const model=artFor(item),alt=model.base && model.src===model.base;
-    return '<span class="uv-imprint" data-collector="'+mark+'" style="--script-size:'+fs+'cqw">' +
+    return '<span class="uv-imprint" data-collector="'+(index===VAMPIRE?"VF":"")+mark+'" style="--script-size:'+fs+'cqw">' +
       '<span class="uv-type-line">'+esc(base)+(alt?' · Base art':'')+'</span>'+
       '<span class="uv-flavour">'+area+'</span>'+
+      (markText?'<span class="uv-corruption">'+esc(markText)+'</span>':'')+
       '<span class="uv-credit"><span class="uv-affiliation">'+faction+'</span>'+
       '<span class="uv-printcode"><span class="uv-number"><span>'+series+'</span><b>'+mark+'</b><i>/</i>'+total+'</span>'+
       setImprint+'</span></span></span>';
@@ -4218,23 +4416,41 @@ void main(){
   // The Mirror series has an intrinsic foil. Store it as one currency,
   // so an old Mirror still stacks and neither card earns a foil multiplier.
   const faceRank=(item,rank)=>mirrorFoil(item)?2:rank;
-  const faceName=(item,rank)=>item===doubleResin?"Promo":mirrorFoil(item)?"Mirror foil":finishes[rank].name;
+  function faceName(item,rank){
+    if(item===doubleResin)return "Promo";
+    if(mirrorFoil(item))return "Mirror foil";
+    const finish=finishes[rank];
+    const faction=standards[edition[item.id]?.faction];
+    return finish.id==="holo" && faction?faction+" foil":finish.name;
+  }
   function matchesFinish(item,rank,group){
     if(!group)return true;
     if(group==="foil")return faceRank(item,rank)>0;
     return (mirrorFoil(item)?"mirror":finishes[rank].id)===group;
   }
-  function card(item,index,large=false) {
+  // Binder slots identify a finish, not a specific copy in a mixed stack.
+  function corruptionMark(item,index){
+    if(index===CORRUPT)return "Corrupted Foil";
+    const copies=snapshot?.counts.get(item.id)?.byFinish[index];
+    const marked=copies?.filter(corrupted).length;
+    return !marked?"":marked===copies.length?"Corrupted":marked+" of "+copies.length+" corrupted";
+  }
+  function card(item,index,large=false,markText=corruptionMark(item,index),base=holoPalette(item)) {
     index=faceRank(item,index);
-    const finish=finishes[index],ink=holoPalette(item);
-    const print=(item.bonus?' data-currency="true"':large&&edition[item.id].lore.length>80?" data-long-verse":"")+(index?' data-pattern="cosmos"':"")+
-      (mirrorFoil(item)?' data-look="mirror"':index===2?' data-look="ember"':"");
-    return '<span class="uv-card" data-print="'+finish.id+'" data-faction="'+ink.id+'"'+print+
+    // Corrupted Foils keep their faction (emblem, frame) but draw the foil
+    // in a palette blended with Vaal red.
+    const vaalFoil=index===CORRUPT;
+    if(index===VAMPIRE)base=bloodmoonInk;
+    const finish=finishes[index],ink=vaalFoil?corruptInk(base):base;
+    const print=(item.bonus?' data-currency="true"':large&&edition[item.id].lore.length>80?" data-long-verse":"")+(index===VAMPIRE?' data-pattern="bloodmoon"':index?' data-pattern="cosmos"':"")+
+      (mirrorFoil(item)?' data-look="mirror"':index===2?' data-look="ember"':vaalFoil?' data-look="corrupted"':"");
+    return '<span class="uv-card" data-print="'+finish.id+'" data-faction="'+base.id+'"'+(vaalFoil?' data-ink="'+ink.id+'"':"")+print+
       ' style="--ink:'+ink.base+';--ink-low:'+ink.low+';--ink-high:'+ink.high+';--ink-header:'+ink.header+'" aria-hidden="true">'+
       '<span class="uv-paper"></span><span class="uv-engrave">'+(index?'<canvas></canvas>':'')+'</span>'+
       '<span class="uv-subject">'+artwork(item,large)+'</span><span class="uv-prism"></span>'+
+      (vaalFoil?'<span class="uv-vaal-seal"></span>':'')+
       '<span class="uv-rim">'+(index===2?'<i></i><i></i><i></i><i></i>':'')+'</span><span class="uv-crown"><i class="uv-rule"></i><i class="uv-jewels"><b><i></i></b><b><i></i></b><b><i></i></b></i>'+titleFor(item.name)+'</span>'+
-      (item===doubleResin?'<span class="uv-series-67"></span>':'')+cardFoot(item,index)+'</span>';
+      (item===doubleResin?'<span class="uv-series-67"></span>':'')+cardFoot(item,index,markText)+'</span>';
   }
 
 
@@ -4252,9 +4468,9 @@ void main(){
       '<span class="uv-ground">'+ink+'</span>'+
       '<span class="uv-cover"></span><span class="uv-crown uv-lip"></span><span class="uv-crown uv-lip uv-heel"></span></span>';
   }
-  function twoSides(item,index) {
+  function twoSides(item,index,markText) {
     return '<span class="uv-holder" data-print="'+finishes[faceRank(item,index)].id+'" aria-hidden="true">'+
-      '<span class="uv-turn">'+card(item,index,true)+cardBack(false,item===doubleResin)+'<i class="uv-cut-ends"></i></span></span>';
+      '<span class="uv-turn">'+card(item,index,true,markText)+cardBack(false,item===doubleResin)+'<i class="uv-cut-ends"></i></span></span>';
   }
 
   // Only the outermost surface catches the moving light. The card keeps
@@ -4343,7 +4559,7 @@ void main(){
   // Reuse the four bundled rank faces. One background rule per orb keeps
   // large image URLs out of individual prices and long lists of sale offers.
   const pendingArt=new Set(), orbIcons=new Set();
-  let orbSheet;
+  let orbSheet,vaalDragImage;
   function registerOrb(item,src){
     if(orbIcons.has(item.art) || !src?.startsWith("data:image/webp;base64,") && !/^(?:\.\.\/poe2-items|card-art)\/[a-f0-9]{24}\.webp$/i.test(src))return;
     if(!orbSheet){
@@ -4355,6 +4571,24 @@ void main(){
     // custom property on every price makes bulk selection very expensive.
     const orb='[data-orb="'+item.art+'"]';
     orbSheet.insertRule('#unique-vault .uv-money'+orb+'::before,#unique-vault .uv-shop select'+orb+'{background-image:url("'+src+'")}');
+    if(item.art==="vaal"){
+      // Snapshot only the transparent artwork. Capturing the styled tray
+      // element can include the button background in WebView2's drag image.
+      const draw=image=>{
+        const canvas=document.createElement("canvas");
+        canvas.width=canvas.height=46;
+        canvas.getContext("2d").drawImage(image,0,0,46,46);
+        vaalDragImage=canvas;
+      };
+      // Use the same embedded bitmap as the foil press. A file: URL alone
+      // taints a canvas in WebView2, preventing transparent pixel readback.
+      const fallback=()=>{
+        const image=new Image();
+        image.onload=()=>draw(image);
+        image.src=src;
+      };
+      decode(src).then(image=>image?draw(image):fallback(),fallback);
+    }
     orbIcons.add(item.art);
   }
   function money(unit,value,style,icon=true){
@@ -4452,7 +4686,7 @@ void main(){
   }
   function showPrintPreview(host,item,rank,sleeved=false){
     printPreview=host;
-    host.innerHTML=card(item,rank,true);
+    host.innerHTML=card(item,rank,true,sleeved?corruptionMark(item,rank):"");
     if(sleeved)wearSleeve(host,printKey(item.id,rank));
     host.hidden=false;
     applyPrints(host);
@@ -4899,6 +5133,22 @@ void main(){
   vec3 over=contour*glaze*(.11+.43*band);
   vec3 face=ground+film*.78+.022*grain;
   float scatter=.89,swirlTone=0.;
+  // Vampire Foil only. Print the moving sky beneath the normal item and its shadow.
+  if(kind==5){
+    vec2 pos=vec2(uv.x,(uv.y-.15)/.517);
+    vec3 sky=texture(stars,pos).rgb;
+    // The reflection is already masked to the blood ink on the sky layer.
+    // Red windows and the moon must not light up with the blood.
+    face=mix(ground,sky,.82)+.34*film+.009*grain;
+    // Let the same moving light spread across the dark print. Keep the
+    // fine highlights on the raised artwork, with a softer pearl tint.
+    float softBand=gleam(sweep,.43);
+    vec3 pearl=mix(glaze,ivory,.64);
+    metal=mix(ink.rgb+pearl*(.055+.25*softBand)*glint,metal,.42);
+    over=contour*pearl*(.055+.19*softBand);
+    face+=.048*pearl*softBand;
+    scatter=0.;
+  }
   if(kind==2){
     vec2 q=p;
     float edgeFade=.26+.74*smoothstep(.054,.32,radius);
@@ -5006,6 +5256,23 @@ void main(){
     over=contour*mix(gold,silver,.52)*(.14+.24*highlight);
     scatter=0.;
   }
+  if(kind==4){
+    // Brushed Vaal lacquer under the item. The two tints follow the
+    // grain together, with a fine metallic edge at grazing angles.
+    float sheet=dot(p,vec2(.88,.48))+.76*travel;
+    float satin=gleam(sheet+.16,.19)+.46*gleam(sheet-.28,.081);
+    float brush=paperNoise(vec2(dot(p,vec2(31.,17.)),p.y*3.));
+    float edge=gleam(sheet+.24,.023)*(.24+.76*brush);
+    float faction=smoothstep(-.28,.41,p.x+.32*p.y);
+    vec3 crimson=mix(lowTint,vec3(.62,.006,.068),.78);
+    vec3 lacquer=mix(crimson,sourceTint,faction);
+    vec3 light=mix(vec3(1.,.24,.22),highTint,faction);
+    face=mix(vec3(.078,.002,.012),vec3(.018,.011,.025),faction)+lacquer*(.27+.10*brush+.19*satin);
+    face+=light*(.125*satin+.13*edge)+vec3(.19,.006,.021)*gleam(sheet-.05,.17)*(1.-faction);
+    metal=ink.rgb*(1.+.045*band)+highTint*(.07*band+.05*spec)*glint;
+    over=contour*sourceTint*(.06+.12*band);
+    scatter=0.;
+  }
   if(scatter>0.){
     float spiral=smoothstep(.81,.96,cut.b);
     float orbit=.57*lean.x-.52*lean.y;
@@ -5032,7 +5299,7 @@ void main(){
   }
   // A short travelling thread of light on the inside edge of the silver.
   // Keep it out of the artwork, with different timing on the two rails.
-  if(kind>=2 && abs(uv.x-.5)>.384){
+  if((kind==2 || kind==3) && abs(uv.x-.5)>.384){
     float rail=min(uv.x,1.-uv.x);
     float v=uv.y*1.5,side=step(.5,uv.x);
     float pulse=gleam(fract(fireTime*.27+.48*side+.21*lean.y)-.5,.115);
@@ -5062,7 +5329,7 @@ void main(){
   metal=min(metal,vec3(.80))+.196*(1.-exp(-peaks*5.1));
   if(kind!=3)face*=1.-.59*shadow;
   vec3 colour=mix(face,metal,ink.a)+over;
-  float shade=1.-smoothstep(.45,.85,radius)*.27;
+  float shade=kind==4?1.:1.-smoothstep(.45,.85,radius)*.27;
   pixel=vec4(clamp(colour*shade,0.,1.),1.);
 }`;
     const program=await foilProgram(gl,vertex,fragment);
@@ -5072,7 +5339,7 @@ void main(){
     const tints=["sourceTint","lowTint","highTint"].map(loc);
     gl.uniform1i(loc("art"),0);gl.uniform1i(loc("die"),1);
     const plateTexture=texture(cosmosPlate(),1),artworks=new Map(),panels=new Map();
-    let starMap;
+    let starMap,moonMap;
     gl.uniform1i(loc("stars"),2);
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D,plateTexture);
@@ -5155,6 +5422,10 @@ void main(){
     // The reflection is shared across comparison cards, but an item's
     // turning range belongs to its own hit area, even in the middle column.
     function relief(row){
+      if(row.moon){
+        gl.uniform3f(un.gesture,row.moon.x,row.moon.y,1);
+        return (cells+2)*(cells+2)*6;
+      }
       if(turning?.host.contains(row.layer) && !instantTurns()){
         row.x=turning.lean;row.y=0;row.depth=1;row.last=performance.now();
         gl.uniform3f(un.gesture,row.x,0,1);
@@ -5208,7 +5479,7 @@ void main(){
       const physical=cssWidth*Math.max(1,devicePixelRatio||1);
       // Animate only the selected card. Swatches receive a single exposure.
       const fire=!verso && index===2;
-      const moving=fire && !motion.matches;
+      const moving=(fire || index===VAMPIRE && !lowEffects()) && !motion.matches;
       let dt=0;
       if(fire){
         const time=performance.now();
@@ -5218,7 +5489,7 @@ void main(){
         row.firePrev=moving?time:0;
         gl.uniform1f(un.time,row.elapsed);
       }
-      if(!moving && !row.depth && focus?.row!==row && physical===row.physical && cssWidth===row.cssWidth &&
+      if(!row.moon && !moving && !row.depth && focus?.row!==row && physical===row.physical && cssWidth===row.cssWidth &&
         Math.abs(row.ax-ax)+Math.abs(row.ay-ay)<.0001 && plate.classList.contains(stamp))return;
       if(physical!==row.physical || cssWidth!==row.cssWidth)measureArt(row,cssWidth);
       row.ax=ax;row.ay=ay;row.physical=physical;
@@ -5241,7 +5512,32 @@ void main(){
         ax=ax*(1-row.depth)+row.x;
         ay=ay*(1-row.depth)+row.y;
       }
-      if(row.mirror){
+      if(index===VAMPIRE){
+        let sky;
+        if(row.moon){
+          sky=row.moon.canvas;
+          ax=row.moon.x;ay=row.moon.y;
+        }else{
+          // The regular foil light parks at (.25,-.14) on a static print.
+          // The blood is visible only while tilting it.
+          const held=focus?.row===row || row.depth || turning?.host.contains(layer) || pull?.panel.contains(layer);
+          const rotating=!instantTurns() && (held || view && (find("stage").contains(layer) || find("compare").contains(layer)));
+          const x=rotating?ax:0,y=rotating?ay:0;
+          if(!sharedBloodmoon.paint(x,y,moving?performance.now()*.001:0))return;
+          sky=sharedBloodmoon.canvas;
+          ax=x;ay=y;
+        }
+        gl.activeTexture(gl.TEXTURE2);
+        if(!moonMap){
+          moonMap=gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D,moonMap);
+          gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+          gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,900,690);
+        }
+        gl.bindTexture(gl.TEXTURE_2D,moonMap);
+        gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,sky);
+      }else if(row.mirror){
         gl.uniform1i(un.glass,row.ink===mirrorInk?1:0);
         const drop=row.drop,age=drop?(performance.now()-drop.start)*.001:-1;
         if(drop && (age>=1.12 || motion.matches))row.drop=null;
@@ -5257,9 +5553,11 @@ void main(){
         const steer=moving && (focus?.row===row || turning || opening || packRun?.phase==="cards");
         const sky=starfall.paint(row,dt,steer?ax:0,steer?ay:0);
         gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D,starMap);
         gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,sky);
       }
-      gl.uniform1i(un.kind,row.mirror?3:index);gl.uniform2f(un.lean,ax,ay);
+      // Shader kinds: 1 Holofoil, 2 gold, 3 Mirror, 4 Corrupted Foil, 5 Vampire Foil.
+      gl.uniform1i(un.kind,index===VAMPIRE?5:row.mirror?3:index===CORRUPT?4:index);gl.uniform2f(un.lean,ax,ay);
       const fit=row.rest+(row.raised-row.rest)*row.depth;
       const [cx,cy,bw,bh]=row.box;
       gl.uniform4f(un.artBox,cx+row.shift[0]*fit*iw,cy+row.shift[1]*fit*ih/1.5,bw,bh);
@@ -5273,13 +5571,14 @@ void main(){
       if(!rows || stopped || cardHidden() || !dialog.isConnected)return;
       for(const row of rows)if(row.verso===back)impression(row,ax,ay);
     }
+    const animated=row=>row.index===2 || row.index===VAMPIRE && !lowEffects();
     function active(){
       if(turning)return turning.panel;
       if(opening || shop)return null;
       if(!view){
         if(pull?.start!=null)return pull.panel;
         if(focus)return focus.host;
-        if(printPreview && panels.get(printPreview)?.some(row=>row.index===2 || row.depth))return printPreview;
+        if(printPreview && panels.get(printPreview)?.some(row=>animated(row) || row.depth))return printPreview;
         return [find("list"),find("owned")].find(host=>panels.get(host)?.some(row=>row.depth));
       }
       return find(view.comparing?"compare":"stage");
@@ -5307,7 +5606,7 @@ void main(){
       if(turning){
         draw(target,turning.lean,0,turning.rear);
         // Keep the foil alive while a card is held mid-turn.
-        if(view && !motion.matches && !turning.rear && panels.get(target).some(row=>row.index===2))wake();
+        if(view && !motion.matches && !turning.rear && panels.get(target).some(animated))wake();
         return;
       }
       if(!view){
@@ -5315,7 +5614,8 @@ void main(){
         // SP particles continue on their own clock throughout the fade.
         if(pull && target===pull.panel){
           const t=smooth(0,280,now-pull.start);
-          draw(target,pull.x+(.25-pull.x)*t,pull.y+(-.14-pull.y)*t,pull.back);
+          const vf=panels.get(target).some(r=>r.index===VAMPIRE);
+          draw(target,pull.x+((vf?0:.25)-pull.x)*t,pull.y+((vf?0:-.14)-pull.y)*t,pull.back);
           if(t<1)wake();else pull=null;
           return;
         }
@@ -5323,7 +5623,7 @@ void main(){
           if(focus?.row===row || row.depth || target===printPreview)impression(row,.25,-.14);
         }
         if(panels.get(target).some(r=>adjusting(r) ||
-          (!motion.matches && r.index===2 && (focus?.row===r || target===printPreview))))wake();
+          (!motion.matches && animated(r) && (focus?.row===r || target===printPreview))))wake();
         return;
       }
       const [tx,ty]=aim||[0,0];
@@ -5338,7 +5638,7 @@ void main(){
       draw(target,x,y);
       if(settling || (aim && !pivot))pose(target,x,y);
       else if(!aim && pivot)rest();
-      const live=panels.get(target).some(r=>!r.verso && ((r.index===2 && !motion.matches) || adjusting(r)));
+      const live=panels.get(target).some(r=>!r.verso && ((animated(r) && !motion.matches) || adjusting(r)));
       if(settling || (!view.back && live))wake();
     }
     function turn(panel,pose){
@@ -5371,7 +5671,9 @@ void main(){
       panels.set(container,rows);
       for(const row of rows){
         if(!row.src || row.bitmap)continue;
-        (row.verso?getLogo(row.layer):decode(row.src)).then(img=>{
+        const image=row.verso?getLogo(row.layer):decode(row.src);
+        const ready=row.index===VAMPIRE && !row.moon?Promise.all([image,sharedBloodmoon.ready]).then(([img])=>img):image;
+        ready.then(img=>{
           if(stopped||!img||rows!==panels.get(container))return;
           row.shift=row.verso?[0,0]:artCentre(row.src,img);
           row.bitmap=img;impression(row,.25,-.14);wake();
@@ -5402,7 +5704,7 @@ void main(){
       stopped=true;rest();cancelAnimationFrame(frame);events.abort();panels.clear();
       if(lose&&!gl.isContextLost())gl.getExtension("WEBGL_lose_context")?.loseContext();
     }
-    return {mount,clear,wake,draw,turn,dispose,prints:container=>panels.get(container),ember(host){if(cardHidden()||!dialog.isConnected)return;for(const r of panels.get(host)||[])if(r.index===2&&!r.verso)impression(r,r.ax??.25,r.ay??-.14);},reprint(){for(const [host,rows] of panels){for(const row of rows)impression(row,row.ax??x,row.ay??y);}},
+    return {mount,clear,wake,draw,turn,dispose,prints:container=>panels.get(container),ember(host){if(cardHidden()||!dialog.isConnected)return;for(const r of panels.get(host)||[])if(animated(r)&&!r.verso)impression(r,r.ax??.25,r.ay??-.14);},reprint(){for(const [host,rows] of panels){for(const row of rows)impression(row,row.ax??x,row.ay??y);}},
       ripple(panel,host,e){
         if(stopped || opening || motion.matches || gl.isContextLost() || cardHidden())return false;
         const row=panels.get(panel)?.find(r=>r.mirror && r.ink===mirrorInk && host.contains(r.plate));
@@ -5485,7 +5787,7 @@ void main(){
       if(verso){
         rows.push({plate,layer,ctx,index:0,ink:neutralHolo,verso:true,x:0,y:0,depth:0,src:"logo"});continue;
       }
-      const ink=holoInks.get(plate.dataset.faction) || neutralHolo;
+      const ink=holoInks.get(plate.dataset.ink || plate.dataset.faction) || neutralHolo;
       const index=finishes.findIndex(f=>f.id===id);
       plate.style.setProperty("--ink",ink.base);
       plate.style.setProperty("--ink-low",ink.low);
@@ -5497,7 +5799,16 @@ void main(){
         const {backdrop}=starfall??=makeStarfall();
         layer.width=backdrop.width;layer.height=layer.width*1.5;
         ctx.drawImage(backdrop,0,Math.round(.425*layer.height-backdrop.height/2));
-      }else{
+      }else if(index===VAMPIRE && !container.bloodmoon){
+        const moon=sharedBloodmoon??=makeBloodmoon();
+        moon.ready.then(()=>{
+          if(!layer.isConnected)return;
+          if(!press && moon.paint(0,0,0)){
+            layer.width=900;layer.height=690;
+            ctx.drawImage(moon.canvas,0,0);
+          }
+        }).catch(()=>{}); // The item remains readable if the sky cannot decode.
+      }else if(index!==CORRUPT && !container.bloodmoon){
         const tile=cosmosPlate();
         layer.width=tile.width;layer.height=tile.height;
         ctx.drawImage(tile,0,0);
@@ -5510,7 +5821,7 @@ void main(){
         ctx.fillStyle=dye;ctx.fillRect(0,0,tile.width,tile.height);
         ctx.restore();
       }
-      rows.push({plate,layer,ctx,index,ink,verso,mirror,x:0,y:0,depth:0,
+      rows.push({plate,layer,ctx,index,ink,verso,mirror,moon:container.bloodmoon,x:0,y:0,depth:0,
         src:plate.querySelector("img")?.getAttribute("src")});
     }
     if(rows.length && press===undefined)return queuePrints(container);
@@ -5543,6 +5854,7 @@ void main(){
   function burstColours(item,rank,strength){
     if(mirrorFoil(item))return cueTier(item)===4?["#4e98ff","#bdefff"]:["#15dec8","#bcfff3"];
     if(item.bonus)return strength===1 ? ["#ffefd4","#ffffff"] : ["#ff710c","#ffb542","#ffdc80"];
+    if(rank===VAMPIRE)return [bloodmoonInk.base,bloodmoonInk.high];
     if(rank===2)return ["#ff4824","#ffbb56"];
     if(rank===1){
       const ink=holoPalette(item);
@@ -5692,7 +6004,7 @@ void main(){
 
   function drawMagic(layer,rank,item) {
     const g=layer.getContext("2d"),rand=seeded(231*rank+127);
-    const special=finishes[rank].id==="gold",ink=holoPalette(item);
+    const special=finishes[rank].id==="gold",ink=rank===VAMPIRE?bloodmoonInk:holoPalette(item);
     const palette=rank ? [ink.base,ink.low,ink.high,"#fff2dc"] : ["#e08439","#ffd48b","#f7a248"];
     if(mirrorFoil(item))palette.splice(0,palette.length,"#b7eaff","#a198f4","#f2dbab","#ffffff");
     else if(special)palette.splice(0,palette.length,"#ff9067","#963128","#ff9067","#fff2dc");
@@ -5833,8 +6145,8 @@ void main(){
     scene.innerHTML=`<div class="uv-show-label">Trade reward</div>
       <div class="uv-theatre" aria-hidden="true">
         <canvas class="uv-magic"></canvas>
-        ${inputs.map(box=>`<div class="uv-offering">${card(pool.get(cardId(box.item)),savedFinish(box),true)}</div>`).join("")}
-        <div class="uv-forward">${twoSides(view.item,rank)}</div>
+        ${inputs.map(box=>`<div class="uv-offering">${card(pool.get(cardId(box.item)),savedFinish(box),true,corrupted(box)?"Corrupted":"")}</div>`).join("")}
+        <div class="uv-forward">${twoSides(view.item,rank,"")}</div>
         <div class="uv-pop"></div><div class="uv-award"></div>
       </div>
       <button type="button" data-v-skip class="uv-skip">Skip  ›</button>`;
@@ -5845,7 +6157,7 @@ void main(){
     applyPrints(scene);
     const paint=drawMagic(el("magic"),rank,view.item);
     const warmup=rank?drawMagic(el("magic"),0,view.item):paint;
-    const duration=[2.85,3.1,3.75][rank];
+    const duration=rank===VAMPIRE?3.1:[2.85,3.1,3.75][rank];
     const start=performance.now();
     let pause=0,hiddenAt=cardHidden()?start:null;
     function frame(now){
@@ -5960,6 +6272,167 @@ void main(){
       paintInspectPrice();
     });
   }
+  // The currency tray sits opposite the price. Drag the Vaal Orb onto the
+  // card, or click it to pick it up and click the card. Esc, a right click
+  // or a click anywhere else puts it back. Works on any Standard or
+  // Holofoil copy, the binder copy included.
+  function vaalState(){
+    const {item,index}=view,waiting=!cardCacheReady(),orbs=vaalOrbs(snapshot).total;
+    const targets=index<2?vaalTargets(item.id,index,snapshot.counts).length:0;
+    return {orbs,targets,waiting,ready:!waiting && orbs>0 && targets>0};
+  }
+  function paintForge(owned){
+    const host=find("forge"),{item,mode}=view;
+    const show=owned && view.index!==VAMPIRE && mode!=="earned" && mode!=="trade" && !packRun &&
+      !item.bonus && item!==doubleResin && pool.has(item.id) && !specialOnly.includes(item.id);
+    host.hidden=!show;
+    if(!show){holdOrb(false);return;}
+    if(!orbIcons.has("vaal"))currencyArt(currency("vaal"));
+    const {orbs,targets,waiting,ready}=vaalState();
+    if(!ready)holdOrb(false);
+    const orb=find("vaal"),note=find("forgenote"),pct=n=>Math.round(n*100)+"%";
+    orb.disabled=!ready;
+    orb.setAttribute("aria-pressed",String(!!view.holdingOrb));
+    orb.setAttribute("aria-label","Vaal Orb, "+orbs+" owned");
+    find("orbcount").textContent=orbs.toLocaleString("en-US");
+    note.textContent=waiting?"Wait for the first price check.":
+      !orbs?"Vaal Orbs drop in Currency Packs.":
+      view.index===CORRUPT?"Corrupted Foils can’t be changed.":
+      !targets?"This print is already corrupted.":
+      view.holdingOrb?"Click the card to corrupt it. Esc to cancel.":
+      "Drag onto the card, or click it then the card. "+pct(VAAL_ODDS.foil)+" Corrupted Foil · "+
+      pct(VAAL_ODDS.none)+" no change · "+pct(VAAL_ODDS.brick)+" destroyed.";
+  }
+  let orbCursor;
+  function moveOrbCursor(e){
+    if(!orbCursor)return;
+    orbCursor.style.left=e.clientX+"px";orbCursor.style.top=e.clientY+"px";
+  }
+  function dropOrbElsewhere(e){
+    if(!view?.holdingOrb)return;
+    if(e.type==="keydown"){
+      if(e.key!=="Escape")return;
+      e.preventDefault();e.stopPropagation();
+    }else if(e.type==="pointerdown"){
+      if(e.button===2 || !(find("stage").contains(e.target) || find("vaal").contains(e.target)))holdOrb(false);
+      return;
+    }else e.preventDefault();
+    holdOrb(false);
+  }
+  function holdOrb(on){
+    on=!!on && !!view;
+    if(!!view?.holdingOrb===on && (!on || orbCursor))return;
+    if(view)view.holdingOrb=on;
+    find("inspect").toggleAttribute("data-holding-orb",on);
+    find("stage").classList.toggle("uv-orb-target",on);
+    for(const [type,fn] of [["pointermove",moveOrbCursor],["pointerdown",dropOrbElsewhere],["keydown",dropOrbElsewhere],["contextmenu",dropOrbElsewhere]]){
+      if(on)document.addEventListener(type,fn,true);
+      else document.removeEventListener(type,fn,true);
+    }
+    if(on){
+      orbCursor=document.createElement("span");
+      orbCursor.className="uv-money uv-orb-cursor";
+      orbCursor.dataset.orb="vaal";
+      orbCursor.setAttribute("aria-hidden","true");
+      const r=find("vaal").getBoundingClientRect();
+      orbCursor.style.left=r.left+r.width/2+"px";orbCursor.style.top=r.top+r.height/2+"px";
+      dialog.appendChild(orbCursor);
+    }else{orbCursor?.remove();orbCursor=null;}
+    if(view && !find("forge").hidden)paintForge(true);
+  }
+  function bindOrbTray(){
+    const orb=find("vaal"),stage=find("stage");
+    // Capture a direct drag inside the WebView. Keep click-to-carry, keyboard
+    // activation and the native transparent drag image as alternate paths.
+    let grip,dragged=false;
+    orb.addEventListener("pointerdown",e=>{
+      if(!e.isPrimary || e.button!==0 || !view || !vaalState().ready)return;
+      dragged=false;
+      orb.setPointerCapture(e.pointerId);
+      grip={id:e.pointerId,x:e.clientX,y:e.clientY,owner:view};
+    });
+    orb.addEventListener("pointermove",e=>{
+      if(!grip || e.pointerId!==grip.id || grip.owner!==view)return;
+      if(!dragged && Math.hypot(e.clientX-grip.x,e.clientY-grip.y)>=4){
+        dragged=true;holdOrb(true);moveOrbCursor(e);
+      }
+    });
+    function release(e){
+      if(!grip || e.pointerId!==grip.id)return;
+      const apply=dragged && grip.owner===view && view?.holdingOrb && e.type==="pointerup" &&
+        stage.contains(document.elementFromPoint(e.clientX,e.clientY));
+      grip=null;
+      if(apply)useVaal();
+      else if(dragged)holdOrb(false);
+    }
+    for(const type of ["pointerup","pointercancel","lostpointercapture"])orb.addEventListener(type,release);
+    orb.onclick=e=>{
+      if(dragged && e.detail){dragged=false;return;}
+      if(view && vaalState().ready)holdOrb(!view.holdingOrb);
+    };
+    orb.addEventListener("dragstart",e=>{
+      if(grip || !view || !vaalState().ready || !vaalDragImage){e.preventDefault();return;}
+      holdOrb(false);
+      e.dataTransfer.setData("application/x-sse-orb","vaal");
+      e.dataTransfer.effectAllowed="move";
+      e.dataTransfer.setDragImage(vaalDragImage,vaalDragImage.width/2,vaalDragImage.height/2);
+    });
+    orb.addEventListener("dragend",()=>stage.classList.remove("uv-orb-target"));
+    const carrying=e=>e.dataTransfer?.types?.includes("application/x-sse-orb");
+    stage.addEventListener("dragover",e=>{
+      if(!carrying(e))return;
+      e.preventDefault();e.dataTransfer.dropEffect="move";
+      stage.classList.add("uv-orb-target");
+    });
+    stage.addEventListener("dragleave",()=>{if(!view?.holdingOrb)stage.classList.remove("uv-orb-target");});
+    stage.addEventListener("drop",e=>{
+      if(!carrying(e))return;
+      e.preventDefault();
+      stage.classList.remove("uv-orb-target");
+      useVaal();
+    });
+  }
+  function forgeResult(text,effect){
+    const out=find("forgeresult"),stage=find("stage");
+    out.textContent=text;
+    out.hidden=false;
+    out.dataset.effect=effect;
+    clearTimeout(view.forgeTimer);
+    view.forgeTimer=setTimeout(()=>{out.hidden=true;},5000);
+    clearTimeout(view.forgeEffect);
+    stage.removeAttribute("data-forging");
+    if(effect==="error")return;
+    const gone=effect==="brick" && !snapshot.counts.get(view.item.id)?.byFinish[view.index]?.length;
+    const animate=!effectsOff();
+    if(animate){
+      void stage.offsetWidth;
+      stage.dataset.forging=effect;
+    }
+    const owner=view,rank=view.index;
+    view.forgeEffect=setTimeout(()=>{
+      stage.removeAttribute("data-forging");
+      if(gone && owner===view && view.index===rank){
+        leaveItem();showToast(text);
+      }
+    },animate?950:0);
+  }
+  function useVaal(){
+    holdOrb(false);
+    if(!view || opening || find("forge").hidden || ui.view!=="cards" || activeGame()!=="poe2")return;
+    const id=view.item.id,rank=view.index;
+    if(!vaalState().ready || find("stage").dataset.forging==="brick")return;
+    press?.release();
+    let outcome;
+    try { outcome=vaalCopy(id,rank); }
+    catch { paintForge(true); forgeResult("Couldn’t save. Your card and orb are unchanged.","error"); return; }
+    if(outcome)view.back=false;
+    refresh(true);
+    if(!view || view.item.id!==id)return;
+    if(!outcome){ setFinish(rank); forgeResult("Your cards or orbs changed. Try again.","error"); return; }
+    setFinish(outcome==="foil"?CORRUPT:rank);
+    forgeResult(outcome==="foil"?"Corrupted · It became a Corrupted Foil!":
+      outcome==="none"?"Corrupted · Nothing happened.":"Corrupted · The card was destroyed.",outcome);
+  }
   function paintInspectPrice(){
     const {item,index}=view;
     const sell=find("sellprint"),check=find("checkunid"),price=find("printvalue");
@@ -5993,7 +6466,7 @@ void main(){
     const backNote=back && stage.querySelector(".uv-ok-hand")?"67 Pack · Skeletal OK hand":f.back;
     find("finish").title=back ? backNote : item.art==="mirror" && !reduced()?"Click the glass for ripples. Click the frame to turn the card.":
       mirrorFoil(item)?"Tilt the card to move the light across the cut glass.":f.note;
-    stage.setAttribute("aria-label",faceName(item,index)+" · "+label(item)+(back?" · Show front":" · Show back")+" · Drag or use arrow keys");
+    stage.setAttribute("aria-label",faceName(item,index)+" · "+label(item)+(index!==CORRUPT && stage.dataset.corruption?" · "+stage.dataset.corruption:"")+(back?" · Show front":" · Show back")+" · Drag or use arrow keys");
     stage.setAttribute("aria-description",back?backNote:cardDescription(item,index));
     stage.setAttribute("aria-pressed",String(back));
     press?.wake();
@@ -6053,7 +6526,14 @@ void main(){
     const result=original && (view.mode==="earned" || view.mode==="trade");
     const status=owned ? (result?"Collected":"Owned") : (result?"Sold":"Missing");
     const copies=count?.byFinish[index]?.length || 0;
-    find("finish").textContent=faceName(view.item,index)+" · "+status+(copies>1?" ×"+copies:"");
+    const finishName=faceName(view.item,index);
+    const ownership=" · "+status+(copies>1?" ×"+copies:"");
+    if(index===CORRUPT){
+      const red=document.createElement("span");
+      red.className="uv-corrupted-name";
+      red.textContent=finishName;
+      find("finish").replaceChildren(red,ownership);
+    }else find("finish").textContent=finishName+ownership;
     const choices=find("previews");
     const catalogueView=tray==="index" && view.mode==="inspect" && !view.item.bonus;
     let available=0;
@@ -6067,16 +6547,21 @@ void main(){
     choices.hidden=available<2;
     find("all").hidden=!count || count.byFinish.filter(copies=>copies?.length).length<2;
     find("sellprint").hidden=!owned || view.item===doubleResin;
+    const markText=result?"":corruptionMark(view.item,index);
+    if(markText && index!==CORRUPT)find("finish").textContent+=" · "+markText;
     inspectQuantity(key,copies);
     paintInspectPrice();
+    paintForge(owned);
     paintCardTabs(owned);
     paintWanted();
     const sleeve=owned?sleeveFor(key).id:"bare";
     const fit=sleeveFitFor(key),loader=loaderFor(key,fit);
-    const newCard=stage.firstElementChild?.dataset.print!==finish.id || stage.dataset.uvId!==view.item.id;
+    const newCard=stage.firstElementChild?.dataset.print!==finish.id || stage.dataset.uvId!==view.item.id ||
+      stage.dataset.corruption!==markText;
     if (newCard) {
       stage.dataset.uvId=view.item.id;
-      stage.innerHTML=twoSides(view.item,index);
+      stage.dataset.corruption=markText;
+      stage.innerHTML=twoSides(view.item,index,markText);
       applyPrints(stage);
     }
     // Changing plastic leaves the same card, canvas and visible side in place.
@@ -6136,6 +6621,11 @@ void main(){
   }
   function leaveItem() {
     if (!view) return;
+    holdOrb(false);
+    clearTimeout(view.forgeTimer);
+    clearTimeout(view.forgeEffect);
+    find("stage").removeAttribute("data-forging");
+    find("forgeresult").hidden=true;
     releaseSleeve();
     endOpening(false);
     hideHint();
@@ -6388,6 +6878,7 @@ void main(){
   }
   function closeShop() {
     if (!shop) return;
+    if(find("cow")?.open)find("cow").close();
     clearProduct();
     const panel=find(shop.swapping?"walletpanel":"shop");
     shop.saleObserver?.disconnect();
@@ -6431,8 +6922,8 @@ void main(){
   }
   function shopNote(text="") {
     const debt=shortfall(snapshot.funds);
-    find(shop?.swapping?"walletnote":"shopnote").textContent=debt ?
-      "Reversed sale · Cover "+amountText(debt,-snapshot.funds[debt]/SCALE,"needed")+" before buying packs." : text;
+    const warning=debt?"Shortfall of "+amountText(debt,-snapshot.funds[debt]/SCALE,"exact")+" · Other balances remain available.":"";
+    find(shop?.swapping?"walletnote":"shopnote").textContent=text || warning;
   }
   // One selection feeds the same checked exchange receipts for one or many balances.
   function paintExchange(){
@@ -6514,7 +7005,7 @@ void main(){
       $(".wx-count").textContent=rows.length+" selected";
       $(".wx-right h4").textContent=review?"Review exchange":"Exchange";
       const items=rows.map(line=>`<div class="wx-line">${coin(line.from)}<span>${name(line.from)}</span>
-        <b title="${full(line.debit)}">${review?full(line.debit):amount(line.debit)}</b></div>`).join("");
+        <b title="${full(line.debit)}">${amount(line.debit)}</b></div>`).join("");
       const adjust=canAdjust && !review?`<div class="wx-adjust">
         <span>${pair.spend} ${short(from)} ×</span>
         <button data-less ${model.count===1?"disabled":""} aria-label="Decrease amount">−</button>
@@ -6525,7 +7016,7 @@ void main(){
       side.innerHTML=`<div class="wx-pay"><h5>You give</h5><div class="wx-items">${items||'<p class="wx-none">Select balances on the left.</p>'}</div>${adjust}</div>
         <div class="wx-arrow" aria-hidden="true"><svg width="25" height="25" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.65" fill="none"><path d="M12 2v17m-6-6 6 6 6-6"/></svg></div>
         <div class="wx-result"><h5>You receive</h5><label title="${full(total)} ${short(to)}" class="wx-target ${review?"fixed":""}">${coin(to)}
-          <span><strong aria-live="polite">${review?full(total):amount(total)} ${short(to)}</strong><span>${name(to)}</span></span>
+          <span><strong aria-live="polite">${amount(total)} ${short(to)}</strong><span>${name(to)}</span></span>
           ${review?"":'<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="m4 7 6 6 6-6"/></svg><select aria-label="Receive currency">'+options+'</select>'}</label>
           <div class="wx-after"><span>New balance</span><b title="${full(after)}">${amount(after)} ${short(to)}</b></div>
         </div>
@@ -6704,6 +7195,7 @@ void main(){
   }
   function packCaption(p){
     if(p===booster)return p.size+" packs"+boxOffer();
+    if(p===cowPack)return "11 cards · 5% Vampire foil";
     if(p===mirrorPack)return "1 currency + 4 foils";
     if(p===currencyPack)return "11 draws · 2 boosted";
     if(p.foilSlot)return "Best of 3 · 2 foils";
@@ -6712,6 +7204,7 @@ void main(){
   function packDescription(p){
     if(p===jesterPack)return "The Double Resin (67 Series 1/1, cannot be sold) and one random Holofoil. Tilt the pack to move the skeleton.";
     if(p===booster)return boxMix+'<span data-box-offer></span>. Resets Monday at midnight.';
+    if(p===cowPack)return "1 currency + 10 items. One 5% roll per pack for a Vampire Foil on the final item (4.5× base value). Otherwise, Standard Pack rates.";
     if(p===mirrorPack)return "1 currency + 4 Holofoil or better. Each item starts at 5 Div before foil bonuses.";
     if(p===currencyPack)return "11 currency cards. The last 2 draws each keep the higher-value currency from two rolls.";
     if(p.foilSlot)return "1 currency + 10 items. Each item takes the best of three rolls. The last two are guaranteed foils. Only the last can be Special.";
@@ -6931,7 +7424,7 @@ void main(){
         owned?"In binder":snapshot.counts.has(id)?"Foil only":"Not owned";
       const action=paid?"✓ Claimed":!reward?"Unavailable":loose?"Turn in":owned?"Stash it first":"Need Standard copy";
       return `<article aria-label="${esc(item.name)}" class="${paid?"uv-paid":ready?"uv-ready":""}">
-        <div class="uv-wanted-card">${card(item,0)}${wantedBadge(item)}</div>
+        <div class="uv-wanted-card">${card(item,0,false,"")}${wantedBadge(item)}</div>
         <strong>${reward?money(reward.unit,reward.ticks/SCALE,"exact"):"—"}</strong>
         <span>${note}</span>
         <button type="button" class="uv-button ${ready?"uv-open":""}" data-wanted="${i}"
@@ -6950,6 +7443,7 @@ void main(){
     if(!shop.product && find("shop").open)find("shopinner").scrollTop=0;
     find("bank").innerHTML=money("exalted",snapshot.funds.exalted/SCALE,"balance")+find("wallet").innerHTML;
     find("shopwallet").hidden=selling;
+    find("odds").hidden=selling || bounties || !!confirm;
     if(shop.product)return shop.product.update();
     for(const id of shopModes)find(id).setAttribute("aria-pressed",String(mode===id));
     find("bounties").hidden=!bounties || !!confirm;
@@ -7242,8 +7736,290 @@ void main(){
     else {shopNote(message);find("buymode").focus({preventScroll:true});}
   }
   const shopModes=["buymode","bountymode","sellmode"];
+  // Use one print palette for the frame, gems, lettering and shader. The
+  // catalogue faction on the original item still drives its other finishes.
+  const bloodmoonInk=holoInk("bloodmoon","#f43132","#300414","#ffe6ad",holoInks.get("vaal").header);
+
+  function bloodmoonSky(){
+    const many=(n,f)=>Array.from({length:n},(_,i)=>f(i)).join('');
+    const fill=(color)=>'<rect width="300" height="230" fill="'+color+'"/>';
+    const fog=(id,bright,dark)=>'<radialGradient id="'+id+'"><stop stop-color="'+bright+'"/><stop offset="1" stop-color="'+dark+'" stop-opacity="0"/></radialGradient>';
+    const sky=(id,colors)=>'<linearGradient id="'+id+'" x2="0" y2="1">'+colors.map((c,i)=>'<stop offset="'+i/(colors.length-1)+'" stop-color="'+c+'"/>').join('')+'</linearGradient>';
+    const tr=(x,y,z,s,turn=0)=>'<g transform="translate('+x+' '+y+') rotate('+turn+') scale('+z+')">'+s+'</g>';
+
+    const defs=sky("window",["#fff4ae","#ff9430","#f71c0f"])+sky('twilight',['#170319','#840a2d','#ff4525','#3f0414'])+
+      sky('port',['#ff6439','#d01b33','#630820'])+fog('haze','#ffb033','#f02406');
+    const tower=(x,y,k,flag=false)=>tr(x,y,k,`
+      <path fill="#130917" d="M-14 157V51L-18 46L-13 43L-11 35L-8 39L-2 11L0 -7L2 11L8 39L11 35L13 43L18 46L14 51V157Z"/>
+      <path fill="#391022" d="M-13 154V51L0 55V154ZM-11 43L0 2V38Z"/>
+      <path stroke="#b34d43" stroke-width=".9" fill="none" d="M-14 154V51L-18 46L0 49L16 46M-10 41L0 0M-12 57L0 60L13 57M-13 85L0 88L13 85"/>
+      <path stroke="#110410" stroke-width="1.3" d="M0 -14V15M-4 -7H4"/>
+      ${flag?'<path d="M0 -11Q-9 -16 -15 -12T-32 -12L-20 -5L-24 -1Q-12 -9 0 -4" fill="#68071b" stroke="#ec583f" stroke-width=".8"/>':""}
+      ${many(3,j=>tr(-8+j*8,63+j%2*3,.94,`
+        <path d="M-3 17V4L0 -2L3 4V17Z" fill="#070611"/>
+        <path d="M-1.45 16V4L0 1L1.45 4V16Z" fill="url(#window)"/>
+        <path stroke="#571327" stroke-width="1" d="M-2 8H2"/>`))}
+      <path fill="#08050f" d="M-6 155V102L0 92L6 102V155Z"/>
+      <path fill="url(#window)" d="M-3 130V104L0 98L3 104V130Z"/>
+      <path stroke="#2d0b1a" d="M0 100V130M-4 109H4"/>
+      <path fill="#07050f" d="M-16 152V94L-13 83L-10 94V152ZM10 152V94L13 83L16 94V152Z"/>
+      <path fill="none" stroke="#e87656" stroke-width=".85" d="M-16 145V94L-13 83M10 145V94L13 83"/>
+    `);
+    const viaduct=many(10,i=>tr(10+i*32,145,1,`
+      <path d="M-16 65V-9H16V65H12V25Q12 14 0 6Q-12 14 -12 25V65Z" fill="#0b0610"/>
+      <path d="M-12 44V25Q-12 14 0 6Q12 14 12 25V44M-16 -7H16" stroke="#903138" stroke-width=".9" fill="none"/>
+      <path d="M-16 -9H16" stroke="#100611" stroke-width="6" stroke-dasharray="4 3"/>`));
+    const keep=fill('url(#twilight)')+
+      '<circle cx="68" cy="72" r="93" fill="url(#haze)"/><circle cx="68" cy="72" r="52" fill="url(#port)" stroke="#ffbf64" stroke-width="1.5"/><circle cx="68" cy="72" r="55" fill="none" stroke="#ff8867" stroke-width=".7"/>'+
+      many(8,i=>'<path d="M-15 '+(20+i*13)+'q51 -8 165 -1q-46 0 -110 4Z" fill="#3d03183a"/>')+
+      '<path fill="#4b1226" d="M0 116L37 127L61 105L80 123L98 102L147 160L182 114L203 128L242 91L300 65V230H0Z"/>'+
+      '<g opacity=".64">'+many(13,i=>tower(i*27,106-Math.sin(i*1.55)*24,.47))+'</g>'+
+      tower(7,70,.67)+tower(36,80,.77,true)+tower(55,98,.63)+tower(79,121,.46)+
+      tower(223,98,.77)+tower(238,72,.85)+tower(262,27,1.28,true)+tower(283,56,1)+tower(298,82,.64)+
+      '<path d="M0 144L28 133L66 150L115 176L184 162L222 136L286 128L300 124V240H0Z" fill="#75122a"/>'+
+      viaduct+tower(12,116,.6)+tower(57,121,.46)+tower(237,117,.59)+tower(287,110,.75)+
+      '<path d="M0 164Q68 185 116 213Q208 196 300 155V231H0Z" fill="#110815"/><path d="M0 203Q84 159 222 221L300 186V233H0Z" fill="#070714"/>';
+    // Keep the reflective ink separate so a level print shows only the sky.
+    const ruby=sky("blood",["#24000b","#9d001b","#41000a","#d80525","#53000c"]);
+    const drips=[[14,118,4],[24,60,2],[32,76,2.3],[127,56,2],[187,45,3],
+      [204,69,1.6],[247,74,2],[272,106,3.3],[280,57,1.8],[288,150,3]];
+    const blood=drips.map(([x,y,r])=>`<g transform="translate(${x} 0)">
+      <path d="M${-r*2.8} 0 Q${-r*.24} 20 ${-r*.31} ${y-12}
+        C${-r*.37} ${y-5} ${-r*2} ${y+2} 0 ${y+3}
+        C${r*2} ${y+2} ${r*.4} ${y-4} ${r*.25} ${y-12}
+        Q${r*.26} 15 ${r*2.8} 0Z" fill="url(#blood)" stroke="#28000a" stroke-width=".6"/>
+      <path d="M0 0L${-r*.45} ${y-6} M${-r*.42} ${y-3}l.25 3" fill="none" stroke="#ff7965" stroke-width=".7"/>
+    </g>`).join("");
+    const layer=(inks,paths)=>{
+      const img=new Image();
+      img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="690" viewBox="0 0 300 230"><defs>'+inks+'</defs>'+paths+'</svg>');
+      return img;
+    };
+    return {background:layer(defs,keep),dripMask:layer(ruby,blood)};
+  }
+
+  // The ink stays fixed on the print. Only narrow parts of it reflect at a
+  // given angle, with a second, fainter pass moving against the first.
+  function bloodmoonReflection(dripMask){
+    const layer=document.createElement("canvas");
+    layer.width=900;layer.height=690;
+    const c=layer.getContext("2d");
+    let lastX,lastY;
+    return (g,x,y)=>{
+      if(!dripMask.complete || !dripMask.naturalWidth)return;
+      const tilt=clamp01((Math.hypot(x,y)-.025)/.74);
+      if(!tilt)return;
+      if(x!==lastX || y!==lastY){
+        lastX=x;lastY=y;
+        // Same two angular components as the normal Holofoil reflection.
+        const orbit=.57*x-.52*y, travel=.33*x-.61*y;
+        c.clearRect(0,0,900,690);
+        function pass(angle,offset,period,opacity){
+          const dx=Math.cos(angle),dy=Math.sin(angle);
+          const start=offset-Math.floor(offset)-3;
+          const gradient=c.createLinearGradient(dx*start*period,dy*start*period,
+            dx*(start+7)*period,dy*(start+7)*period);
+          for(let i=0;i<7;i++){
+            for(const [stop,color] of [[.15,"#70001b00"],[.29,"#a704273b"],[.41,"#f33249a0"],
+              [.5,"#ff6964cd"],[.59,"#f33249a0"],[.71,"#a704273b"],[.85,"#70001b00"]]){
+              gradient.addColorStop((i+stop)/7,color);
+            }
+          }
+          c.globalAlpha=opacity;
+          c.fillStyle=gradient;c.fillRect(0,0,900,690);
+        }
+        pass(-.58,-orbit,530,.85);
+        pass(.46,.82*orbit+.42*travel,368,.47);
+        c.globalAlpha=1;
+        c.globalCompositeOperation="destination-in";
+        c.drawImage(dripMask,0,0);
+        c.globalCompositeOperation="source-over";
+      }
+      g.save();
+      g.globalCompositeOperation="screen";
+      g.globalAlpha=tilt*tilt*(3-2*tilt);
+      g.drawImage(layer,0,0);
+      g.restore();
+    };
+  }
+
+  // Stagger the wingbeats with glides and bank each silhouette through its own arc.
+  function flyBats(ctx,t) {
+    const paths=[
+      [68,60,44,11,.77,.54,-.56], [72,43,34,7,-.92,.34,.25],
+      [60,79,37,9,.89,.27,3.17], [215,42,38,10,.73,.47,-.2],
+      [224,58,28,8,-1.03,.26,2.8]
+    ];
+    paths.forEach(([cx,cy,rx,ry,speed,size,phase],i)=>{
+      const a=t*speed+phase, bank=Math.sin(a);
+      const flap=Math.sin(t*(15+i*.84)+i*2.7)*Math.min(1,1.1+Math.sin(a*3.1+i));
+      const tip=-10-14*flap, wrist=-8-5*flap;
+      ctx.save();
+      ctx.translate(cx+rx*bank,cy+ry*Math.sin(2*a+.8)+1.2*flap);
+      ctx.rotate(.32*bank+.09*Math.sin(a*3));
+      ctx.scale(size*(1-.36*bank*bank),size*(1+.15*Math.cos(a)));
+      ctx.fillStyle='#090512';ctx.strokeStyle='#ffac94';ctx.lineWidth=.7;
+      ctx.beginPath();
+      ctx.moveTo(-3,-3);ctx.lineTo(-3,-10);ctx.lineTo(0,-6);ctx.lineTo(3,-10);ctx.lineTo(3,-3);
+      ctx.quadraticCurveTo(14,wrist-5,30,tip);
+      ctx.quadraticCurveTo(24,tip+6,22,tip*.45+5);
+      ctx.quadraticCurveTo(16,wrist+5,11,wrist*.5+9);
+      ctx.quadraticCurveTo(4,1,0,13);
+      ctx.quadraticCurveTo(-4,1,-11,wrist*.5+9);
+      ctx.quadraticCurveTo(-16,wrist+5,-22,tip*.45+5);
+      ctx.quadraticCurveTo(-24,tip+6,-30,tip);
+      ctx.quadraticCurveTo(-14,wrist-5,-3,-3);
+      ctx.closePath();ctx.stroke();ctx.fill();ctx.restore();
+    });
+  }
+
+  // Use one scratch canvas for real prints. Each draw uploads it immediately,
+  // so a binder full of foils doesn't need a sky texture per card.
+  let sharedBloodmoon;
+  function makeBloodmoon(){
+    const {background,dripMask}=bloodmoonSky(), canvas=document.createElement("canvas");
+    const reflect=bloodmoonReflection(dripMask);
+    canvas.width=900;canvas.height=690;
+    const g=canvas.getContext("2d");
+    function paint(x,y,elapsed){
+      if(!background.complete || !background.naturalWidth)return;
+      g.drawImage(background,0,0);
+      // A ruby glaze under the bats and item, with a softer wet highlight
+      // on the lit side. The separate drip mask still only catches at an angle.
+      const offset=420*(.33*x-.61*y);
+      const gloss=g.createLinearGradient(-170-offset,0,850-offset,580);
+      gloss.addColorStop(0,"#8b001500");
+      gloss.addColorStop(.20,"#a8001511");
+      gloss.addColorStop(.36,"#e6002137");
+      gloss.addColorStop(.46,"#ff4a4941");
+      gloss.addColorStop(.51,"#ffae9239");
+      gloss.addColorStop(.60,"#ed0a253a");
+      gloss.addColorStop(.78,"#a0001913");
+      gloss.addColorStop(1,"#74000e00");
+      g.save();g.globalCompositeOperation="screen";
+      g.fillStyle=gloss;g.fillRect(0,0,canvas.width,canvas.height);g.restore();
+      g.save();g.scale(3,3);flyBats(g,elapsed);g.restore();
+      reflect(g,x,y);
+      return true;
+    }
+    return {canvas,paint,ready:Promise.all([background.decode(),dripMask.decode()])};
+  }
+
+  // The sample reuses a catalogue print without issuing a card or a pack.
+  function previewCow(){
+    if(activeGame()!=="poe2" || !shop || shop.mode!=="buymode" || !find("shop").open)return;
+    const panel=find("cow"), host=find("cowsample"), pack=find("cowpack");
+    if(panel.open)return;
+    const examples=["The_Flesh_Poppet","Atziris_Splendour"].map(collectible).filter(Boolean);
+    if(!examples.length)return;
+    const {canvas,paint,ready}=makeBloodmoon(),moon={canvas,x:0,y:0};
+    const flip=find("cowflip"),motion=find("cowmotion"),next=find("cownext");
+    const events=new AbortController(),options={signal:events.signal};
+    let animate=!reduced()&&!lowEffects(),elapsed=0,previous=0,frame=0,current=0;
+    let aimX=0,aimY=0,lastTilt=0;
+    function draw(){
+      if(!panel.open || cardHidden())return;
+      if(!press){
+        const target=host.querySelector("canvas");
+        if(target){
+          if(target.width!==900 || target.height!==690){target.width=900;target.height=690;}
+          target.getContext("2d").drawImage(canvas,0,0);
+        }
+      }else press.draw(host,moon.x,moon.y,false);
+    }
+    function wake(){
+      if(!frame && panel.open && !host.hidden && !cardHidden())frame=requestAnimationFrame(tick);
+    }
+    function tick(now){
+      frame=0;
+      if(!panel.open || host.hidden || cardHidden())return;
+      const turning=moon.x!==aimX || moon.y!==aimY;
+      if(turning){
+        // Ease even the first frame after idle. A pointer can enter at full tilt.
+        const dt=lastTilt?Math.min(32,now-lastTilt):12;
+        const step=1-Math.exp(-dt/66);
+        moon.x+=(aimX-moon.x)*step;moon.y+=(aimY-moon.y)*step;
+        if(Math.hypot(aimX-moon.x,aimY-moon.y)<.001){
+          moon.x=aimX;moon.y=aimY;lastTilt=0;
+        }else lastTilt=now;
+      }
+      const beat=animate && now-previous>=32;
+      if(beat){
+        if(previous)elapsed+=Math.min(.08,(now-previous)/1000);
+        previous=now;
+      }
+      if(beat || turning)paintMoon();
+      if(animate || moon.x!==aimX || moon.y!==aimY)wake();
+    }
+    function paintMoon(){
+      if(paint(moon.x,moon.y,elapsed))draw();
+    }
+    function run(){
+      cancelAnimationFrame(frame);frame=previous=lastTilt=0;
+      motion.textContent=animate?"Pause bats":"Animate bats";
+      if(!panel.open || host.hidden || cardHidden())return;
+      paintMoon();
+      if(animate || moon.x!==aimX || moon.y!==aimY)wake();
+    }
+    function sample(){
+      aimX=aimY=moon.x=moon.y=lastTilt=0;
+      resetTilt(host.querySelector(".uv-card"));
+      const item=examples[current],code="VF"+edition[item.id].mark;
+      host.innerHTML=card(item,VAMPIRE,true,"");
+      find("cowcaption").textContent="Bloodmoon Keep · "+item.name+" · "+code;
+      applyPrints(host);run();
+    }
+    function reset(){
+      aimX=aimY=0;resetTilt(host.querySelector(".uv-card"));
+      wake();
+    }
+    function lean(e){
+      if(instantTurns()||lowEffects())return;
+      const r=e.currentTarget.getBoundingClientRect();
+      aimX=2*(e.clientX-r.left)/r.width-1;aimY=2*(e.clientY-r.top)/r.height-1;
+      tilt(host,e);
+      wake();
+    }
+    host.bloodmoon=moon;
+    const center=find("cowcenter"),caption=find("cowcaption");
+    host.hidden=motion.hidden=next.hidden=caption.hidden=false;
+    center.textContent="Center pack";flip.textContent="Show back";
+    pack.innerHTML=`<div class="uv-ripper" tabindex="0" role="button" aria-pressed="false" aria-label="Turn CoW pack"
+      aria-description="One 5% roll per pack. On a hit, the last card is a Vampire foil. Normal rates for all other draws.">
+      <span class="uv-wrap-turn">${packFace(false)+packFace(true)}</span></div>`;
+    panel.showModal();
+    const wrap=pack.firstElementChild;
+    const film=fitWrapper(wrap,{phase:"sealed",product:cowPack});
+    turnWrapper(wrap,film,undefined,true);
+    const side=new MutationObserver(()=>{flip.textContent=wrap.classList.contains("show-back")?"Show front":"Show back";});
+    side.observe(wrap,{attributes:true,attributeFilter:["aria-pressed"]});
+    panel.addEventListener("close",()=>{
+      side.disconnect();film.dispose();pack.replaceChildren();
+      cancelAnimationFrame(frame);events.abort();press?.clear(host);
+      resetTilt(host.querySelector(".uv-card"));
+      pendingPrints?.delete(host);delete host.bloodmoon;host.replaceChildren();
+    },{once:true});
+    find("cowclose").addEventListener("click",()=>panel.close(),options);
+    flip.addEventListener("click",()=>wrap.click(),options);
+    center.addEventListener("click",()=>{
+      host.hidden=motion.hidden=next.hidden=caption.hidden=!host.hidden;
+      center.textContent=host.hidden?"Show foil":"Center pack";run();
+    },options);
+    host.addEventListener("pointermove",lean,options);
+    host.addEventListener("pointerleave",reset,options);
+    next.addEventListener("click",()=>{current=(current+1)%examples.length;sample();},options);
+    motion.addEventListener("click",()=>{animate=!animate;run();},options);
+    onCardVisibility(run,options);
+    window.addEventListener("resize",draw,options);
+    ready.then(()=>{if(!events.signal.aborted)paintMoon();}).catch(()=>{});
+    sample();
+  }
+
   function wireShop() {
+    find("cowopen").onclick=previewCow;
     find("shopopen").onclick=()=>openShop();
+    bindOrbTray();
     find("sellprint").onclick=()=>{if(view?.sellCount && view.item!==doubleResin)openShop({key:printKey(view.item.id,view.index),quantity:view.sellCount});};
     find("checkunid").onclick=checkPriceManually;
     find("shop").oncancel=e=>{e.preventDefault();backShop();};
@@ -7423,7 +8199,7 @@ void main(){
       if(!box)return `<span class="uv-socket" aria-hidden="true">${["I","II","III","IV","V"][i]}</span>`;
       const rank=savedFinish(box),item=pool.get(cardId(box.item));
       return `<button type="button" data-print="${finishes[rank].id}" class="uv-copy" data-uv-remove="${i}" ${review?"disabled":""}
-        aria-label="Remove ${esc(label(item))} · ${finishes[rank].name}">${tradeEntry({item,rank})}<span aria-hidden="true">${review?"✓":"×"}</span></button>`;
+        aria-label="Remove ${esc(label(item))} · ${faceName(item,rank)}">${tradeEntry({item,rank})}<span aria-hidden="true">${review?"✓":"×"}</span></button>`;
     }).join("");
     find("selected").textContent=review ? "Confirm these five" : "Selected · "+picks.length+" / "+TRADE_SIZE;
     find("reset").disabled=review || !picks.length;
@@ -8013,6 +8789,7 @@ void main(){
   // occupy two pockets and contribute one entry to the binder checklist.
   function binderCollection(book) {
     const counts=new Map();
+    const filedFoils=new Set();
     let currency=0,foils=0;
     for(const key of book.slots.values()){
       const {item,rank}=book.prints.get(key);
@@ -8024,20 +8801,22 @@ void main(){
       }
       (entry.byFinish[rank]??=[]).push(key);
       entry.best=Math.max(entry.best,rank);
-      if(faceRank(item,rank))foils++;
+      if(faceRank(item,rank)){
+        foils++;
+        if(foilIds.has(item.id))filedFoils.add(item.id);
+      }
     }
-    return {counts,unique:counts.size-currency,currency,foils};
+    return {counts,unique:counts.size-currency,currency,foils,foilCards:filedFoils.size};
   }
   let closedBook=false;
   const inDrawer=()=>tray==="cards" || tray==="index";
   function bookFront() {
-    const {counts,foils}=binder.collection;
-    const extra=foils+(foils===1?" foil":" foils");
+    const {counts,foilCards:foils}=binder.collection;
+    const extra=foils+" / "+foilIds.size+" foils";
     find("total").textContent=counts.size+" / "+catalogue.length;
     find("progress").value=counts.size;
     find("foils").textContent=extra;
     return `<div class="uv-bookface" data-v-bookface hidden>
-      <span class="uv-leather-back" aria-hidden="true"></span>
       <span class="uv-sewn" aria-hidden="true"></span>
       <span class="uv-ridge" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
       <span class="uv-caps" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
@@ -8048,7 +8827,8 @@ void main(){
         <span class="uv-front-title">Collection</span>
         <span class="uv-front-count">${counts.size} <span>/ ${catalogue.length}</span> <small>cards</small></span>
         <progress max="${catalogue.length}" value="${counts.size}" aria-label="Cards in binder"></progress>
-        <span class="uv-front-extra">${extra}</span>
+        <span class="uv-front-count" title="One per distinct card filed with any foil finish. Duplicate copies and extra finishes count once. Includes Mirror prints and paused catalog entries.">${foils} <span>/ ${foilIds.size}</span> <small>foils</small></span>
+        <progress max="${foilIds.size}" value="${foils}" aria-label="Distinct foil cards in binder"></progress>
       </button>
     </div>`;
   }
@@ -8170,7 +8950,6 @@ void main(){
     next.title=add?"Add a pair of pages":"Next binder pages";
     next.setAttribute("aria-label",next.title);
     find("stashall").disabled=!binder.slots.size;
-    paintBinderWorth();
     find("spread").title=matches ? matches.length+" matches · Clear filters to move cards" : binder.slots.size+" displayed in your binder";
     find("dupecount").textContent=binder.spares;
     list.className="uv-list uv-binder uv-book";
@@ -8178,6 +8957,7 @@ void main(){
     const edge=(dir,label)=>'<button type="button" class="uv-page-edge" data-turn="'+dir+'" aria-label="'+label+'" title="'+label+' · Drag or click"><svg viewBox="0 0 14 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" aria-hidden="true"><path d="m3 5 7 7-7 7"/></svg></button>';
     const edges=edge(-1,pageIndex?"Previous page":"Close cover")+(pageIndex<spreads-1?edge(1,"Next page"):"");
     find("sheets").innerHTML='<div class="uv-spread">'+leaf(first)+'<div class="uv-spine" aria-hidden="true"><i></i><i></i><i></i><i></i></div>'+leaf(first+4)+edges+'</div>'+bookFront();
+    paintBinderWorth();
     positionBook();
     for(const slot of list.querySelectorAll("[data-uv-id]")) wearSleeve(slot,binder.slots.get(Number(slot.dataset.pocket)));
     applyPrints(list);
@@ -8201,7 +8981,7 @@ void main(){
       // A Standard in the binder doesn't fill its missing Holofoil. Keep
       // retired prints available in All finishes and the physical stash.
       if(filtered && count && !count.byFinish.some((copies,i)=>
-          copies?.length && canPull(item,i) && matchesFinish(item,i,group)))count=null;
+          copies?.length && listable(item,i) && matchesFinish(item,i,group)))count=null;
       if(scope==="wanted" ? !wanted.has(item.id) : scope==="missing" ? count : scope!=="all" && !count)continue;
       if(query && ![item.name,item.base,item.type,item.variant,...item.mods,listingAliasText(item)].join(" ").toLowerCase().includes(query))continue;
       if(!count){
@@ -8212,7 +8992,7 @@ void main(){
       }
       for(let rank=finishes.length-1;rank>=0;rank--){
         const total=count.byFinish[rank]?.length;
-        if(!total || (filtered && !canPull(item,rank)))continue;
+        if(!total || (filtered && !listable(item,rank)))continue;
         const key=printKey(item.id,rank),slot=book.positions.get(key);
         const qty=total-(scope==="loose"?(book.locations.get(key)?.length||0):0);
         if(!qty)continue;
@@ -8394,7 +9174,7 @@ void main(){
       // Missing on the cover means absent from the book. A loose copy
       // can still be inspected and placed without granting a new card.
       const loose=index && !qty && snapshot.counts.get(item.id);
-      if(loose && (!group.value || (group.value==="foil" && loose.best)) && canPull(item,loose.best))rank=loose.best;
+      if(loose && (!group.value || (group.value==="foil" && loose.best)) && listable(item,loose.best))rank=loose.best;
       const looseCopy=loose?.byFinish?.[rank]?.length;
       const status=index?(qty?"Slot "+pocketNumber(slot):looseCopy?"In stash":"Missing"):
         faceName(item,rank)+" ×"+qty+(slot===undefined?", drag to binder":", extra copy");
@@ -8411,13 +9191,20 @@ void main(){
     }
     const noWishes=index && filter==="wanted" && !query && !wantedIds().size;
     grid.innerHTML=(grouped?lines:buttons).join("") || (noWishes?`<div class="uv-emptytray">${insignia}<b>Your wishlist is empty</b>
-      <p>Open any card and choose Add to wishlist.</p></div>`:"") || `<div class="uv-emptytray">${insignia}<b>${!index && !query?"Your stash is empty":"No matching cards"}</b>
-      <p>${!index && !query?"New cards go here until you place them.":"Try a different search."}</p>
-      ${index || query?'<button type="button" class="uv-button" data-v-resetstash>Clear filters</button>':""}</div>`;
+      <p>Open any card and choose Add to wishlist.</p></div>`:
+      !index && !query ? emptyCardStash() : `<div class="uv-emptytray">${insignia}<b>No matching cards</b>
+      <p>Try a different search.</p><button type="button" class="uv-button" data-v-resetstash>Clear filters</button></div>`);
     if(index){
       shown.forEach(({key},i)=>{if(key)wearSleeve(grid.children[i],key);});
       applyPrints(grid);
     }else if(rows.length)scrollStacks(grid,rows,grouped);
+  }
+  function emptyCardStash(){
+    const filed=binder.slots.size;
+    return `<div class="uv-emptytray">${insignia}<b>Your stash is empty</b>
+      <p>Open a pack to add cards here. To move one back, Ctrl-click a binder card, or clear binder filters and drag it into this panel.</p>
+      ${filed?'<button type="button" class="uv-button" data-v-reviewstash aria-haspopup="dialog">Send all to stash…</button>':""}
+      <button type="button" class="uv-button" data-v-findpacks aria-haspopup="dialog">${snapshot.sealed?"View packs and boxes":"Browse packs in shop"}</button></div>`;
   }
   function resetStash(scope){
     page=0;filter=scope;find("owned").scrollTop=0;
@@ -8581,9 +9368,10 @@ void main(){
       return;
     }
     const {opened,spent}=pullHistory();
-    const {packsOpened,cards,holo,special,best}=summarizePulls(opened);
+    const {packsOpened,cards,holo,special,vampire,best}=summarizePulls(opened);
     const div=worthMoney;
-    const older=opened.some(p=>p.cards.some(c=>c.estimated));
+    const usesToday=c=>c.estimated && c.value!=null;
+    const older=opened.some(p=>p.cards.some(usesToday));
     // The Packs opened tile already shows this; keep the header clear.
     find("journalsummary").textContent="";
     const spentText=payout(spent);
@@ -8592,20 +9380,21 @@ void main(){
       const top=pack.cards.reduce((a,b)=>(b.value??-1)>(a.value??-1)?b:a);
       const value=pack.cards.reduce((n,c)=>n+(c.value??0),0);
       const when=pack.at?new Date(pack.at).toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"}):"Earlier";
-      const guess=pack.cards.some(c=>c.estimated);
+      const guess=pack.cards.some(usesToday);
       return `<li${guess?' class="is-estimated" title="Older pack · some cards use today’s price"':""}>
         <b>${esc(pack.product?.name || "Single card")}</b><time>${esc(when)}</time>
         <em title="Pack total">${div(value||null)}</em>
         <span>Best · ${esc(top.item.name)}${top.rank?" · "+esc(faceName(top.item,top.rank)):""}</span>
-        <i title="Best drop">${div(top.value)}</i></li>`;
+        <i title="Best drop">${div(top.value)}</i>
+        ${guess?`<small class="uv-price-note">Includes today’s price${usesToday(top)?" · Best drop estimated":""}</small>`:""}</li>`;
     }).join("");
     body.innerHTML=`<dl class="uv-journal-stats">
         ${stat("Packs opened",packsOpened)}${stat("Cards pulled",cards)}
-        ${stat("Holofoils",holo)}${stat("Special Holofoils",special)}
+        ${stat("Holofoils",holo)}${stat("Special Holofoils",special)}${vampire?stat("Vampire Foils",vampire):""}
       </dl>
       <dl class="uv-journal-stats uv-journal-wide">
         ${stat("Spent on packs",spentText || "—")}
-        ${stat("Best pull",best?'<span class="uv-best-name">'+esc(best.item.name)+(best.rank?" · "+esc(faceName(best.item,best.rank)):"")+'</span>'+div(best.value):"—")}
+        ${stat("Best pull",best?'<span class="uv-best-name">'+esc(best.item.name)+(best.rank?" · "+esc(faceName(best.item,best.rank)):"")+'</span>'+div(best.value)+(usesToday(best)?'<small class="uv-price-note">Today’s price</small>':""):"—")}
       </dl>
       <p class="uv-journal-note">Prices from when each pack was opened.${older?" Older packs use today’s price for some cards.":""}</p>
       ${recent?'<h4>Recent packs</h4><ol class="uv-history">'+recent+'</ol>':'<p class="uv-journal-note">Open a pack to start your history.</p>'}`;
@@ -9406,6 +10195,8 @@ void main(){
         <div class="uv-total"><b data-v-total></b><span data-v-foils></span><progress aria-label="Cards in binder" data-v-progress max="${catalogue.length}"></progress></div>
       </header>
       <div class="uv-main uv-album" data-v-main>
+        <span class="uv-index-tab uv-index-worth" data-v-bookworth role="status" hidden></span>
+        ${winterBough("left")}${winterBough("right")}
         <div class="uv-banner">
           <div class="uv-pack-icon" data-v-packpile></div>
           <div class="uv-pack-info"><strong data-v-boxes></strong>
@@ -9502,7 +10293,6 @@ void main(){
             </div>
           </div>
           <div data-v-sheets></div>
-          <span class="uv-index-tab uv-index-worth" data-v-bookworth role="status"></span>
         </div>
         <div class="uv-stash-peek" data-v-peek aria-hidden="true" hidden></div>
         <aside class="uv-stash" id="uv-stash" aria-labelledby="uv-drawer-title" data-v-stash hidden>
@@ -9561,38 +10351,46 @@ void main(){
               ${rateArt(p)}
               <span>${p.name}<b data-rate-price></b></span></button>`).join("")}
           </div>
-          <div class="uv-rate-info" aria-live="polite">
-            <span data-v-ratecontents></span><strong data-v-ratefinish></strong>
+          <div class="uv-rate-info">
+            <span data-v-ratecontents></span>
+            <label data-v-ratecurrency hidden>Currency
+              <select data-v-rateunit>${units.map(u=>`<option value="${u}"${u==="divine"?" selected":""}>${esc(currency(u).name)}</option>`).join("")}</select>
+            </label>
           </div>
-          <div class="uv-rate-overview" data-v-rateoverview>
-            <strong data-v-ratetotal></strong>
-            <span data-v-oddsrule></span>
-            <strong data-v-highrate></strong>
-          </div>
-          <div class="uv-brackets">
-            <div data-v-bands></div><div data-v-divbands></div>
-          </div>
-          <div class="uv-brackets uv-rate-extra">
-            <div>
-              <details data-v-bonusroll><summary>+1 currency card · Separate bonus roll</summary>
-                <p class="uv-pack-rules">Standard, Exalt, Divine and Mirror each include one independent currency card. Item boosts and foil odds do not affect this roll.</p>
-                <div data-v-currencyodds></div>
-              </details>
+          <div class="uv-highlights" data-v-highlights aria-live="polite"></div>
+          <p class="uv-rate-note" data-v-ratefinish role="status"></p>
+          <details data-v-ratedetails>
+            <summary>Details · <span data-v-detailname></span></summary>
+            <p class="uv-pack-rules" data-v-drawnote></p>
+            <div class="uv-rate-overview" data-v-rateoverview>
+              <strong data-v-ratetotal></strong><span data-v-oddsrule></span><strong data-v-highrate></strong>
+            </div>
+            <div class="uv-brackets">
+              <div data-v-bands></div><div data-v-divbands></div>
+            </div>
+          </details>
+          <details data-v-bonusroll>
+            <summary>Bonus currency · One separate roll per pack</summary>
+            <p class="uv-pack-rules">Standard, Exalt, Divine and Mirror each include one independent currency card. Item boosts and foil odds do not affect this roll.</p>
+            <div data-v-currencyodds></div>
+          </details>
+          <details>
+            <summary>Compare foil rates by pack and slot</summary>
+              <table class="uv-pack-rates" aria-label="Item finish odds by pack">
+                <thead><tr><th>Item odds</th><th>Slot</th><th>Standard</th><th>Any foil</th><th>Special Holofoil</th></tr></thead>
+                <tbody data-v-packrates></tbody>
+              </table>
+              <p class="uv-pack-rules">Any foil includes Special and Vampire Foils. The first 9 Standard, CoW and Exalt items and the first 8 Divine items are non-foil. Specials have a separate pool and do not use regular item weights.</p>
+          </details>
+          <details>
+            <summary>Timed packs, duplicate trades and daily spin</summary>
               <dl class="uv-rate-summary">
                 <dt>Earn a pack</dt><dd>One roll every ${CARD_INTERVAL/60000} min with Cards enabled, including idle time. A pack is guaranteed within ${CARD_PACK_ODDS.length*CARD_INTERVAL/60000} min.</dd>
                 <dt>Roll chances</dt><dd>${CARD_PACK_ODDS.map(packPercent).join(" → ")}<br>Each miss raises the odds. A winning roll resets them.</dd>
                 <dt>Trade 5 spares</dt><dd>Value-based odds · ${TRADE_FOIL_CHANCE*100}% foil · Special <span data-v-tradesp></span></dd>
                 <dt>Daily spin</dt><dd>${wheelPrizes.map(p=>p.chance+"% "+p.name.replace(" Pack","")).join(" · ")}</dd>
               </dl>
-            </div>
-            <div>
-              <table class="uv-pack-rates" aria-label="Item finish odds by pack">
-                <thead><tr><th>Item odds</th><th>Slot</th><th>Standard</th><th>Any foil</th><th>Special Holofoil</th></tr></thead>
-                <tbody data-v-packrates></tbody>
-              </table>
-              <p class="uv-pack-rules">Any foil includes Special Holofoils. The first 9 Standard and Exalt items and the first 8 Divine items are non-foil. Specials have a separate pool and do not use regular item weights.</p>
-            </div>
-          </div>
+          </details>
           <p data-v-basis></p>
         </div>
       </section>
@@ -9705,7 +10503,7 @@ void main(){
         <footer><button class="uv-tool" type="button" data-v-stashrefund aria-haspopup="dialog" hidden>Refund offer</button>
           <span data-v-packfeedback role="status"></span>
           <button class="uv-tool" type="button" data-v-stashpeek hidden>Inspect inside</button>
-          <small>Click or drag the preview to turn it over.</small>
+          <small>Click or drag to turn over · Odds on the back</small>
         </footer>
         ${cardFrame}
       </dialog>
@@ -9744,6 +10542,15 @@ void main(){
                 <div data-v-sellquantity hidden></div>
                 <button type="button" class="uv-button" data-v-sellprint aria-describedby="uv-inspect-value" hidden>Sell now</button>
               </div>
+              <div class="uv-side-value uv-orb-tray" data-v-forge role="group" aria-label="Currency" hidden>
+                <span class="uv-value-label">Currency</span>
+                <button type="button" class="uv-orb" data-v-vaal draggable="true" aria-describedby="uv-orb-note">
+                  <span class="uv-money" data-orb="vaal" aria-hidden="true"></span>
+                  <span class="uv-orb-name">Vaal Orb</span><b data-v-orbcount>0</b>
+                </button>
+                <small id="uv-orb-note" data-v-forgenote></small>
+                <p class="uv-forge-result" data-v-forgeresult role="status" hidden></p>
+              </div>
             </div>
             <div class="uv-controls" data-v-printactions>
               <div class="uv-tabs uv-print-options" data-v-previews role="group" aria-label="Preview card finish" hidden>
@@ -9774,11 +10581,28 @@ void main(){
           </section>
         </div>
       </section>
+      <dialog data-v-cow aria-label="CoW pack preview">
+        <header><h3>CoW pack <small>Preview</small></h3>
+          <button type="button" class="uv-shopclose" data-v-cowclose aria-label="Close preview">×</button>
+        </header>
+        <div class="cow-display">
+          <div class="cow-pack" data-v-cowpack data-pack="cow"></div>
+          <div class="cow-sample" data-v-cowsample></div>
+        </div>
+        <div class="cow-controls">
+          <button type="button" class="uv-button" data-v-cowflip>Show back</button>
+          <button type="button" class="uv-button" data-v-cowcenter>Center pack</button>
+          <button type="button" class="uv-button" data-v-cownext>Change card</button>
+          <button type="button" class="uv-button" data-v-cowmotion>Pause bats</button>
+        </div>
+        <p data-v-cowcaption aria-live="polite"></p>
+      </dialog>
       <dialog class="uv-shop" data-v-shop aria-labelledby="uv-shop-heading">
         <header>
           <div><div class="uv-label">SSE · Card collection</div><h3 id="uv-shop-heading">Card shop</h3></div>
           <div class="uv-tabs" data-v-shopnav aria-label="Card shop">
             <button type="button" data-v-buymode>Packs</button>
+            <button type="button" data-v-odds>Drop rates</button>
             <button type="button" data-v-bountymode>Bounty Board</button>
             <button type="button" data-v-sellmode>Sell cards</button>
           </div>
@@ -9816,13 +10640,10 @@ void main(){
           </section>
           <section class="uv-product-view" data-v-product aria-label="Inspect pack" hidden></section>
           <div class="uv-shop-tools" data-v-shoptools>
+            <button type="button" class="uv-button uv-count-action" data-v-cowopen>CoW pack preview</button>
             <button type="button" class="uv-button uv-count-action" data-v-exchange>
               <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><rect x="7" y="3" width="10" height="13" rx="1"/><path d="M5 5 1 6l3 12 8-1M9 10h6m-2-2 2 2-2 2"/></svg>
               Trade duplicates <b data-v-dupecount></b>
-            </button>
-            <button type="button" class="uv-button uv-count-action" data-v-odds>
-              <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 17h16M4 14V9h2v5M9 14V3h2v11M14 14V6h2v8"/></svg>
-              Drop rates
             </button>
           </div>
           <div class="uv-sell" data-v-sell hidden>
@@ -9866,10 +10687,16 @@ void main(){
     wireBinder();
     wireShop();
     bindPriceCheck();
-    find("odds").onclick=()=>{closeShop();showRates(true);};
+    find("odds").onclick=()=>{
+      if(shop?.product)rateProduct=rateProducts.find(p=>p.id===shop.product.id);
+      closeShop();showRates(true);
+    };
+    find("rateunit").onchange=tierOdds;
     find("ratepacks").onclick=e=>{
       const button=e.target.closest("button[data-rate-pack]");
       if(!button)return;
+      if(button.getAttribute("aria-pressed")==="true")return;
+      for(const section of find("rates").querySelectorAll("details"))section.open=false;
       rateProduct=rateProducts.find(p=>p.id===button.dataset.ratePack);
       syncMarket();
       tierOdds();
@@ -9991,7 +10818,7 @@ void main(){
       selectCardTab(tab);
       tab.focus({preventScroll:true});
     };
-    bindTurn(find("stage"),{back:()=>!!view?.back,flip:flipCard,tap:true,glassPanel:find("stage"),rotate:angle=>turnCard(find("stage"),angle)});
+    bindTurn(find("stage"),{back:()=>!!view?.back,flip:flipCard,tap:true,applyOrb:useVaal,allow:()=>!view?.holdingOrb,glassPanel:find("stage"),rotate:angle=>turnCard(find("stage"),angle)});
     bindTurn(find("compare"),{
       back:()=>!!view?.back,flip:flipCard,
       rotate:angle=>turnCard(find("compare"),angle),
@@ -10025,7 +10852,10 @@ void main(){
     find("next").onclick=()=>{page++;paintOwned();};
     find("search").oninput=find("type").onchange=()=>{page=0;find("owned").scrollTop=0;paintOwned();};
     dialog.addEventListener("click",event=>{
+      if(event.target.matches(".uv-ornament"))return swingOrnament(event.target);
       if(event.target.closest("[data-v-resetstash]")){resetStash("all");paintOwned();return;}
+      if(event.target.closest("[data-v-reviewstash]")){find("stashall").click();return;}
+      if(event.target.closest("[data-v-findpacks]")){if(snapshot.sealed)unseal();else openShop();return;}
       const tab=event.target.closest("[data-uv-filter]");
       if(tab){
         filter=tab.dataset.uvFilter;
@@ -10135,7 +10965,8 @@ void main(){
       }
     }, true);
     function dismissLayer(event) {
-      if(find("refund").open){event.preventDefault();find("refund").close();}
+      if(find("cow").open){event.preventDefault();find("cow").close();}
+      else if(find("refund").open){event.preventDefault();find("refund").close();}
       else if(find("pricepanel").matches(":popover-open")){event.preventDefault();find("pricepanel").hidePopover();}
       else if(find("stashprompt").open){event.preventDefault();find("stashprompt").close();}
       else if(find("packpicker")?.open){event.preventDefault();backStash(find("packpicker"));}
@@ -10240,6 +11071,7 @@ void main(){
       }
       return;
     }
+    find("main").classList.toggle("uv-december",new Date().getMonth()===11);
     syncMarket();
     // Another consumer (e.g. a pack draw) may have rebuilt the table first.
     const changed=displayedMarket!==market;

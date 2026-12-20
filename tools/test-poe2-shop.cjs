@@ -71,9 +71,9 @@ const box=(finish,seed=32)=>({at:seed,uniqueBox:{item:"Temporalis",seed,finish,f
 const gold="Temporalis/gold",holo="Temporalis/holo";
 const quote=(key,n=1)=>t.quoteSale(new Map([[key,n]]),stock());
 const item=t.pool.get("Temporalis");
-assert.deepEqual(Array.from(t.packs,p=>p.price),[185,2,4,2,100,undefined]);
+assert.deepEqual(Array.from(t.packs,p=>p.price),[185,2,4,2,100,undefined,185]);
 assert.equal(t.packs[0].dailyPrice,100);
-assert.deepEqual(Array.from(t.offers,p=>p.unit),["exalted","divine","divine","divine","divine","divine"]);
+assert.deepEqual(Array.from(t.offers,p=>p.unit),["exalted","divine","divine","divine","divine","exalted","divine"]);
 // The 67 Pack has one durable free receipt, an exclusive promo and one normal Holofoil.
 {
   const prior=ctx.state, priorRate=t.market.exaltedPerDivine;
@@ -186,8 +186,9 @@ assert.deepEqual(Array.from(t.offers,p=>p.unit),["exalted","divine","divine","di
   assert.equal(grouped.match(/data-inspect-owned/g).length,2);
   assert.equal(grouped.match(/data-view-stack/g).length,1);
   const tileText=html=>html.replace(/<[^>]*>/g,"").trim();
-  assert.equal(tileText(choices),"");
-  assert.equal(tileText(grouped),"View stack");
+  assert.match(tileText(choices),/Currency Pack #02/);
+  assert.match(tileText(grouped),/Currency Pack×2/);
+  assert.doesNotMatch(grouped+choices,/uv-product-art|uv-shelf-art/);
   const repeat={product:t.currencyPack,sealed:rows[1].uniqueBox};
   assert.equal(t.nextPack(repeat,stock())?.id,"currency");
   assert.equal(t.nextPack({product:t.packs[0]},stock())?.id,undefined);
@@ -255,7 +256,7 @@ const currencyRows=()=>Array.from(t.currencies.values(),(item,i)=>({
   name:item.name,divine:item.art==="mirror"?575:item.art==="hinekoras-lock"?179:(i+1)/70
 }));
 // The front and the printed odds must stay in sync with sealed packs and cards.
-assert.deepEqual(Array.from(t.packs,p=>p.orb),[undefined,"exalted","divine","chaos","mirror",undefined]);
+assert.deepEqual(Array.from(t.packs,p=>p.orb),[undefined,"exalted","divine","chaos","mirror",undefined,undefined]);
 assert.equal(t.chanceText(.0999974),"10%");
 assert.equal(t.chanceText(.399948),"39.99%");
 assert.equal(t.chanceText(.0000026),"≈1 in 384,615");
@@ -490,7 +491,7 @@ assert.equal(stock().funds.chaos,0);
 // Fixed prices still work offline. Only the quoted unit can pay for an order.
 const beforeCover=JSON.stringify(ctx.state);
 delete ctx.prices;
-assert.deepEqual(Array.from(t.offers,p=>quotePack(p.id).cost),[100,2,4,2,100,13].map(n=>n*SCALE));
+assert.deepEqual(Array.from(t.offers,p=>quotePack(p.id).cost),[100,2,4,2,100,185,13].map(n=>n*SCALE));
 assert.equal(quotePack("celestial").needed,SCALE);
 assert(!t.buyPack("celestial",quotePack("standard")));
 assert(!t.buyPack("celestial",quotePack("celestial")));
@@ -548,6 +549,16 @@ for(const product of t.offers){
   }
 }
 assert.equal(paymentFor(t.packs[0],single("exalted",100*SCALE-1)).needed,1);
+for(const product of t.offers){
+  const paid=single(product.unit,500*SCALE);
+  paid.funds.vaal=-SCALE;
+  assert.equal(paymentFor(product,paid).needed,0);
+  paid.funds[product.unit]=-SCALE;
+  const bill=paymentFor(product,paid);
+  assert.equal(bill.needed,bill.cost+SCALE);
+  paid.funds[product.unit]=NaN;
+  assert(!paymentFor(product,paid));
+}
 ctx.prices=market();
 assert(!swap("divine","exalted",25000000));
 ctx.state.poe2Cards.exchanges.unshift({from:"divine",to:"exalted",debit:SCALE/4,credit:25*SCALE,at:Date.now()});
@@ -580,6 +591,25 @@ assert.equal(stock().funds.mirror,SCALE-mirrorDebit);
 ctx.state.logs=ctx.state.logs.filter(row=>row.uniqueBox.bonus.item!=="currency-mirror");
 assert.equal(stock().funds.mirror,-mirrorDebit);
 assert(!t.buyPack("standard",quotePack("standard")));
+// Reversed bonus sale leaves a real Mirror deficit. It cannot pay for
+// anything, but must not prevent spending independently earned Ex or Div.
+{
+  const prior=JSON.stringify(ctx.state),previousSave=saved;
+  ctx.state.logs.unshift({at:105,uniqueBox:{seed:364,item:"Blackbraid",sale:{divines:6,exaltedTicks:100*SCALE}}});
+  const standard=quotePack("standard");
+  assert.equal(standard?.needed,0,"unrelated shortfall must not block Standard checkout");
+  const oldExalt=quotePack("celestial");
+  assert(t.buyPack("standard",standard));
+  assert(!t.buyPack("celestial",oldExalt),"all balances still participate in stale quote checks");
+  assert(buyQuoted("celestial"));
+  assert(buyQuoted("eclipse"));
+  reload();
+  assert.equal(stock().funds.mirror,-mirrorDebit);
+  assert.equal(stock().funds.divine,0);
+  assert.equal(stock().funds.exalted,oldChange);
+  assert(!buyQuoted("eclipse"));
+  ctx.state=JSON.parse(prior);saved=previousSave;
+}
 ctx.state.activeGame="poe1";
 assert(!commitExchange(exchange));
 assert(!currencyRates().divine);
@@ -1433,7 +1463,7 @@ assert.equal(pick(1,"binder").last,1);
   assert.deepEqual(order("low"),[last,mid,first,missing]);
 
   const {mirrorPack,currencyPack}=t;
-  assert.deepEqual(Array.from(t.offers,p=>p.id),["standard","celestial","eclipse","currency","mirror","booster"]);
+  assert.deepEqual(Array.from(t.offers,p=>p.id),["standard","celestial","eclipse","currency","mirror","cow","booster"]);
   assert.deepEqual(Array.from(t.market.mirror.items.keys()).sort(),["Briarpatch","Greentusk","Loreweave"]);
   assert.deepEqual(Array.from(t.market.mirror.specials.keys()),["Headhunter"]);
   // Enumerate both draws independently. Equal prices keep the first card.
@@ -1472,6 +1502,26 @@ assert.equal(pick(1,"binder").last,1);
   assert.equal(t.itemTableFor(t.packs[2],0),normal);
   assert.match(t.rateSummary(t.packs[2]).join(" "),/Best of 3 on all 10 items.*9–10 guaranteed foils/);
   assert.match(t.rateSummary(t.packs[0],stock())[0],/100 Ex.*185 Ex/);
+  for(const p of t.packs){
+    const [,rule,rows]=t.rateSummary(p,stock());
+    if(p===t.currencyPack){assert.match(rule,/10–11/);continue;}
+    if(p===t.jesterPack){assert.match(rule,/No Special/);continue;}
+    if(p.id==="cow"){
+      assert.equal(rows[0][1],"5%");
+      assert.equal(rows[1][1],"14.5%");
+      assert.match(rule,/95%/);
+      continue;
+    }
+    const eligible=(p===t.mirrorPack?t.market.mirror:t.market).specials.size;
+    assert.equal(rows[0][1],t.ratePercent((p.holo+p.special)/100));
+    assert.equal(rows[1][1],t.ratePercent(t.finishPercent(p,2,eligible)/100));
+    assert.match(rows[1][2],p===t.mirrorPack?/Per item slot/:/Item 10 only/);
+  }
+  const [,rateMix,boxRates]=t.rateSummary(t.booster,stock());
+  assert.match(rateMix,/15 Standard/);
+  assert.equal(boxRates[0][2],"Per new box");
+  assert.equal(boxRates[0][1],t.ratePercent(1-t.packs.slice(0,3).reduce((n,p,i)=>
+    n*(1-t.finishPercent(p,2)/100)**(i?1:15),1)));
   for(const product of [t.packs[1],t.packs[2]]){
     const chances=[];
     for(const seed of [1,2345678900,4294967295]){
@@ -1874,7 +1924,8 @@ console.log("PASS currency chimes, quantities, pull receipts, value-weighted tra
       assert(sig.includes("<td>"+plain+"</td><td>"+foil+"</td>"),sig);
     }
     const eligible=pack===t.mirrorPack?t.market.mirror.specials.size:t.market.specials.size;
-    assert(Math.abs([0,1,2].reduce((n,r)=>n+t.finishPercent(pack,r,eligible),0)-100)<1e-10);
+    const ranks=pack.id==="cow"?[0,1,2,4]:[0,1,2];
+    assert(Math.abs(ranks.reduce((n,r)=>n+t.finishPercent(pack,r,eligible),0)-100)<1e-10);
   }
 }
 console.log("PASS daily wheel, bounty payouts, saved claims, pack odds and compact drop ranges.");
@@ -1958,3 +2009,59 @@ for(const [pack,oldChance,oldSeed] of [[t.packs[0],.1,425205000],[t.packs[1],2,2
   ctx.crypto.getRandomValues=random;
 }
 console.log("PASS SP reduction and pack refunds, including all 18 box balances, locks, replay, rollback and new purchase exclusions.");
+
+// A sealed CoW order records one independent finish roll per pack.
+{
+  const cow=t.packs.find(p=>p.id==="cow"),standard=t.packs[0];
+  ctx.prices=market();
+  ctx.state={activeGame:"poe2",poe2CardsEnabled:true,logs:[{at:1,uniqueBox:{item:"Blackbraid",seed:71,sale:{exalts:370}}}],poe2Cards:{packs:[]}};
+  t.syncMarket();
+  const boundary=Math.ceil(.05*2**32);
+  const sp=Math.ceil(standard.holo/100*2**32/5000)*5000;
+  for(const seed of [0,sp,0xffffffff]){
+    const chances=[],base=t.packCards(seed,standard,chances);
+    const odds=[],hit=t.packCards(seed,cow,odds,null,boundary-1);
+    assert.equal(hit.length,10);
+    assert.equal(hit.at(-1).finish,"vampire");
+    assert(!t.specialOnly.includes(hit.at(-1).item));
+    assert.deepEqual(hit.slice(0,9),base.slice(0,9));
+    assert.deepEqual(odds.slice(1,10),chances.slice(1,10));
+    const d=hit.at(-1).draw;
+    assert.equal(odds[10],.05*d.weight/d.total);
+    const miss=t.packCards(seed,cow,odds,null,boundary);
+    assert.deepEqual(miss,base);
+    assert(Math.abs(odds[10]-.95*chances[10])<1e-14);
+  }
+  const bill=t.paymentFor(cow,stock(),2);
+  assert.equal(bill.cost,370*SCALE);
+  ctx.state.activeGame="poe1";assert(!t.buyPack("cow",bill));ctx.state.activeGame="poe2";
+  const random=ctx.crypto.getRandomValues;
+  const rolls=[0,sp,0xffffffff,sp];
+  ctx.crypto.getRandomValues=a=>{a[0]=rolls.shift();return a};
+  try {assert(t.buyPack("cow",bill));}finally{ctx.crypto.getRandomValues=random;}
+  assert.equal(rolls.length,0);
+  reload();
+  assert.equal(stock().funds.exalted,0);
+  assert.equal(quotePack("standard").cost,100*SCALE);
+  assert.equal(stock().queue.get("cow").count,2);
+  const next=()=>stock().queue.get("cow").next;
+  const locked=next();locked.locked=true;assert(!t.collectPack(locked));delete locked.locked;
+  fail=true;assert.throws(()=>t.collectPack(next()),/full/);fail=false;
+  assert.equal(stock().sealed,2);
+  for(let i=0;i<2;i++){
+    const row=next(),roll=row.purchase.vampireRoll;
+    const pack=t.collectPack(row);
+    assert.equal(pack.length,11);assert(t.currencies.has(pack[0].item));
+    assert.equal(pack.at(-1).finish,roll===0?"vampire":"gold");
+    assert(!t.collectPack(row));
+    reload();
+  }
+  assert(!stock().sealed);
+  const vf=ctx.state.poe2Cards.packs.find(r=>r.uniqueBox.finish==="vampire").uniqueBox;
+  const item=t.pool.get(vf.item);
+  assert.equal(stock().counts.get(vf.item).byFinish[4][0],vf);
+  assert.equal(t.offerFor(item,4).ticks,t.offerFor(item,0).ticks*4.5);
+  assert(t.readBinder(stock().counts).prints.has(vf.item+"/vampire"));
+  assert.equal(t.paymentFor(cow,stock()).needed,185*SCALE);
+}
+console.log("PASS CoW payment, independent 5% threshold, Standard miss, Special tickets, locked and failed opens, replay, VF value and ownership.");

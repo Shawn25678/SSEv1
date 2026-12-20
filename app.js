@@ -4945,7 +4945,7 @@ function toDivine(value, primary) {
   return NaN;
 }
 
-function sparkFromLine(line) {
+function sparkFromLine(line, missingChange = 0) {
   const s = line?.sparkLine || line?.sparkline || {};
   let raw = s.data;
   if (typeof raw === "string") {
@@ -4956,7 +4956,21 @@ function sparkFromLine(line) {
   }
   const data = Array.isArray(raw) ? raw.map((v) => (v == null || v === "" ? null : Number(v))) : [];
   const change = Number(s.totalChange);
-  return { data, change: Number.isFinite(change) ? change : 0 };
+  return { data, change: s.totalChange != null && String(s.totalChange).trim() && Number.isFinite(change) ? change : missingChange };
+}
+
+function poe2QuoteInfo(line, item = false) {
+  const count = value => {
+    if (typeof value !== "number" && !(typeof value === "string" && value.trim())) return undefined;
+    return Number.isSafeInteger(+value) && +value >= 0 ? +value : undefined;
+  };
+  const listings = count(line.listingCount);
+  return {
+    listings,
+    sampleCount: count(line.sampleCount ?? line.count),
+    lowConfidence: line.lowConfidence === true || (item && listings < 5),
+    spark: sparkFromLine(line, null),
+  };
 }
 
 function sparkPoints(data) {
@@ -5042,7 +5056,12 @@ function historyValueIndexes(placed) {
 }
 
 function historySvg(points, unit, worth = false) {
-  const pts = historyPoints(points).sort((a, b) => b.x - a.x);
+  const poe2 = activeGame() === "poe2";
+  const series = poe2 && Array.isArray(points)
+    ? points.filter(p => p && p.daysAgo != null && p.value != null && String(p.value).trim() && String(p.daysAgo).trim())
+      .map(p => p.time == null ? { ...p, time: undefined } : p)
+    : points;
+  const pts = historyPoints(series).sort((a, b) => b.x - a.x);
   if (pts.length < 2) return "";
   const w = 420;
   const h = 120;
@@ -5083,7 +5102,13 @@ function historySvg(points, unit, worth = false) {
   const labels = historyLabelIndexes(placed.length).map((index) => placed[index]).filter((p) => p?.date);
   const times = labels.map((p) => `<span style="left:${p.pct.toFixed(2)}%">${esc(historyDayLabel(p.date))}</span>`).join("");
   const scale = ticks.map((value) => `<span>${esc(priceLabel(value))}</span>`).join("");
-  return `<div class="econ-chart-plot">
+  let caption = "";
+  if (poe2) {
+    const date = p => Number.isFinite(p.time) ? p.date.toLocaleString() : historyDayLabel(p.date);
+    const change = firstPrice > 0 ? (lastPrice / firstPrice - 1) * 100 : NaN;
+    caption = `<p class="poe2-chart-range">Chart · ${esc(date(placed[0]))} – ${esc(date(placed.at(-1)))} · ${pts.length} points${Number.isFinite(change) ? " · " + changeHtml(change) : ""}</p>`;
+  }
+  return `${caption}<div class="econ-chart-plot">
     <div class="econ-chart-y">${scale}</div>
     <div class="econ-chart-main">
       <div class="econ-chart-frame">
@@ -5142,11 +5167,10 @@ function ingestExchange(data, type) {
         divine,
         amount,
         unit,
-        listings: line.listingCount || 0,
+        ...poe2QuoteInfo(line),
         marketAt: Date.now(),
         icon,
         baseType: "",
-        spark: sparkFromLine(line),
         ninjaId: line.id,
         detailsId: meta?.detailsId || line.detailsId || "",
         kind: "exchange",
@@ -5234,14 +5258,12 @@ function ingestItems(data, type) {
         divine,
         amount,
         unit,
-        listings: line.listingCount || 0,
+        ...poe2QuoteInfo(line, true),
         marketAt,
-        lowConfidence: Number.isFinite(Number(line.listingCount)) && Number(line.listingCount) < 5,
         icon: ninjaIcon(line.icon || line.image),
         baseType: line.baseType || "",
         variant: line.variant || "",
         corrupted: !!line.corrupted,
-        spark: sparkFromLine(line),
         ninjaId: line.id,
         kind: "item",
         type,
@@ -5849,6 +5871,7 @@ function sparkLen(spark) {
 function mergeSpark(a, b) {
   if (!a) return b;
   if (!b) return a;
+  if (b.change === null) return b;
   const pick = sparkLen(b) > sparkLen(a) ? b : a;
   const change = Number.isFinite(Number(b?.change)) ? Number(b.change) : Number(a?.change);
   return {
@@ -5890,7 +5913,7 @@ function mergeTables(prev, next) {
 
 function compactSpark(spark, mode = "short") {
   const change = Number(spark?.change);
-  const compactChange = Number.isFinite(change) ? Number(change.toFixed(4)) : 0;
+  const compactChange = spark?.change != null && Number.isFinite(change) ? Number(change.toFixed(4)) : null;
   if (mode === "bare" || mode === "change") return { change: compactChange, data: [] };
   const data = Array.isArray(spark?.data) ? spark.data.slice(-14) : [];
   return {
@@ -5909,7 +5932,8 @@ function compactPriceTables(tables = prices.tables, sparkMode = "short") {
         divine: row.divine,
         amount: row.amount,
         unit: row.unit,
-        listings: row.listings || 0,
+        listings: row.listings,
+        sampleCount: row.sampleCount,
         baseType: row.baseType || "",
         variant: row.variant,
         marketAt: row.marketAt,
@@ -7379,8 +7403,24 @@ function appScaleValue() {
 
 function syncAppScale() {
   const scale = appScaleValue();
-  if (window.chrome?.webview) chrome.webview.postMessage({ type: "app-scale", scale });
-  else document.body.style.zoom = "1";
+  const poe2 = activeGame() === "poe2";
+  document.body.classList.toggle("poe2-companion", poe2);
+  if (window.chrome?.webview) chrome.webview.postMessage({ type: "app-scale", scale, ...(poe2 ? { poe2Zoom: poe2UiScale() } : {}) });
+  else document.body.style.zoom = poe2 ? String(poe2UiScale()) : "1";
+}
+
+function poe2UiScale(value = state.poe2UiScale) {
+  return Number.isFinite(value) ? Math.max(0.9, Math.min(1.25, Math.round(value * 20) / 20)) : 1;
+}
+
+function setPoe2UiScale(value) {
+  if (activeGame() !== "poe2" || !Number.isFinite(Number(value))) return;
+  const next = poe2UiScale(Number(value));
+  if (next === poe2UiScale()) return;
+  state.poe2UiScale = next;
+  save();
+  syncAppScale();
+  syncSizeSettings();
 }
 
 function setAppScale(value) {
@@ -7396,13 +7436,17 @@ function setAppScale(value) {
 }
 
 function uiSizeSettingHtml(kind, label, scale) {
-  const min = kind === "app" ? 0.7 : 0.75;
+  const min = kind === "app" ? 0.7 : kind === "poe2" ? 0.9 : 0.75;
   const max = kind === "app" ? 1.65 : 1.25;
   return `<div class="ui-size-row" data-ui-size-row="${kind}"><span>${label}</span><div class="ui-size-actions" role="group" aria-label="${label} size"><button type="button" class="btn ghost" data-ui-size="${kind}" data-size-value="${(scale - 0.05).toFixed(2)}" aria-label="Make ${label.toLowerCase()} smaller" ${scale <= min ? "disabled" : ""}>−</button><output aria-live="polite">${Math.round(scale * 100)}%</output><button type="button" class="btn ghost" data-ui-size="${kind}" data-size-value="${(scale + 0.05).toFixed(2)}" aria-label="Make ${label.toLowerCase()} bigger" ${scale >= max ? "disabled" : ""}>+</button><button type="button" class="btn ghost" data-ui-size="${kind}" data-size-value="1" ${scale === 1 ? "disabled" : ""}>Reset</button></div></div>`;
 }
 
 function syncSizeSettings() {
   document.querySelectorAll("[data-ui-size-row]").forEach((row) => {
+    if (row.dataset.uiSizeRow === "poe2") {
+      row.outerHTML = uiSizeSettingHtml("poe2", "Text and interface", poe2UiScale());
+      return;
+    }
     const app = row.dataset.uiSizeRow === "app";
     row.outerHTML = uiSizeSettingHtml(app ? "app" : "overlay", app ? "Main window" : "Trade popup", app ? appScaleValue() : overlayScaleValue());
   });
@@ -13288,11 +13332,14 @@ function econRows(type) {
 
 function rowLowConfidence(row) {
   if (row?.lowConfidence) return true;
-  const count = Number(row?.sampleCount);
+  const poe2 = activeGame() === "poe2";
+  const count = poe2 && row?.sampleCount == null ? NaN : Number(row?.sampleCount);
   if (Number.isFinite(count) && count < 5) return true;
-  if (activeGame() === "poe2" && row?.kind === "item") {
-    const listings = Number(row?.listings);
-    return Number.isFinite(listings) && listings < 5;
+  if (poe2 && row?.kind === "item" && row.listings != null) {
+    const listings = Number(row.listings);
+    // Older caches wrote zero even when the provider omitted listingCount.
+    // A genuine reported zero on a new row already sets lowConfidence at ingestion.
+    return Number.isFinite(listings) && listings > 0 && listings < 5;
   }
   return false;
 }
@@ -13368,9 +13415,19 @@ function econItemDetail(row, cat) {
   return "";
 }
 
+function poe2QuoteLabel(row) {
+  const info = ["poe.ninja"];
+  if (Number.isFinite(row.marketAt) && row.marketAt > 0) info.push("recorded " + new Date(row.marketAt).toLocaleString());
+  if (Number.isSafeInteger(row.sampleCount) && row.sampleCount >= 0) info.push(row.sampleCount + (row.sampleCount === 1 ? " sample" : " samples"));
+  // Older caches also used zero for an absent listing count.
+  if (row.listings > 0) info.push(row.listings.toLocaleString() + (row.listings === 1 ? " listing" : " listings"));
+  if (rowLowConfidence(row)) info.push("Low confidence");
+  return info.join(" · ");
+}
+
 function econRowHtml(row, type) {
   const cat = type || row.type || ui.econType;
-  const spark = row.spark || { data: [], change: 0 };
+  const spark = row.spark || { data: [], change: activeGame() === "poe2" ? null : 0 };
   const title = econItemTitle(row, cat);
   const detail = econItemDetail(row, cat);
   const open = ui.econChart && ui.econChart.name === row.name && String(ui.econChart.ninjaId) === String(row.ninjaId) && econItemTitle(ui.econChart, ui.econChart.type) === title;
@@ -13380,18 +13437,22 @@ function econRowHtml(row, type) {
   const priced = Number.isFinite(row.amount) || Number.isFinite(row.divine);
   const lowConfidence = rowLowConfidence(row);
   const art = gameIcon(row.icon);
-  return `<button class="econ-row${open ? " is-open" : ""}" type="button" aria-label="${esc(title + ', ' + extra)}" data-econ-open="${esc(row.name)}" data-econ-id="${esc(String(row.ninjaId ?? ""))}" data-econ-kind="${esc(row.kind || "")}" data-econ-type="${esc(cat)}">
+  const poe2 = activeGame() === "poe2";
+  const info = poe2 ? poe2QuoteLabel(row) : "";
+  const label = poe2 ? [title, detail, "7-day overview", info].filter(Boolean).join(", ") : title + ", " + extra;
+  return `<button class="econ-row${open ? " is-open" : ""}" type="button"${info ? ` title="${esc(info)}"` : ""} aria-label="${esc(label)}" data-econ-open="${esc(row.name)}" data-econ-id="${esc(String(row.ninjaId ?? ""))}" data-econ-kind="${esc(row.kind || "")}" data-econ-type="${esc(cat)}">
     <span class="econ-art" ${itemHoverAttr(title)}>${art ? `<img class="item-icon" src="${esc(art)}" alt="" draggable="false" onerror="this.remove()" />` : itemIconHtml(title, "", true)}</span>
     <span class="econ-copy">
       <span class="${econItemTypes().includes(cat) ? "unique-name" : "econ-name"}">${esc(title)}</span>${detail ? `<span class="econ-base">${esc(detail)}</span>` : ""}
     </span>
     ${sparkSvg(spark.data, spark.change)}
-    ${econTrendHtml(spark)}
+    ${poe2 ? `<span class="poe2-trend"><small>7d</small>${econTrendHtml(spark)}</span>` : econTrendHtml(spark)}
     <span class="econ-price"${lowConfidence ? ' title="Low confidence: few listings or a provider warning"' : ""}>${lowConfidence ? '<span class="muted" aria-label="Low confidence">≈ </span>' : ""}${priced ? rowValueHtml(row) : "—"}</span>
   </button>${open ? econChartHtml() : ""}`;
 }
 
 function econTrendHtml(spark) {
+  if (activeGame() === "poe2" && !Number.isFinite(spark.change)) return '<span class="chg flat" title="No reported 7-day change">—</span>';
   if (sparkPoints(spark.data).length < 2) {
     return '<span class="chg flat" title="Not enough data for a 7-day trend">—</span>';
   }
@@ -13447,27 +13508,28 @@ function cachedExchangeDetails(row) {
 function econChartHtml() {
   const row = ui.econChart;
   if (!row) return "";
-  const spark = row.spark || { data: [], change: 0 };
   const poe1 = activeGame() === "poe1";
+  const spark = row.spark || { data: [], change: poe1 ? 0 : null };
   const itemSeries = row.kind === "item" ? cachedItemHistory(row) : null;
   const exchangeDetails = row.kind === "exchange" ? cachedExchangeDetails(row) : null;
   const plot = itemSeries
     ? historySvg(itemSeries, row.unit || "exalted", true)
     : exchangeHistoryHtml(exchangeDetails, poe1);
-  const body = plot || `<div class="econ-chart-pending"></div>`;
+  const body = plot || (!poe1 && (itemSeries || exchangeDetails) ? '<p class="muted">Not enough price history.</p>' : `<div class="econ-chart-pending"></div>`);
   return `<div class="econ-chart" id="econ-chart">
     <div class="econ-chart-head">
       <div class="econ-chart-title" ${itemHoverAttr(row.name)}>
         ${itemIconHtml(row.name, "lg")}
         <div>
           <h3>${esc(econItemTitle(row, row.type))}</h3>
-          <p class="muted">${esc(econItemDetail(row, row.type) || econTypeLabel(row.type) || "")} · 7-day trend ${econTrendHtml(spark)}</p>
+          <p class="muted">${esc(econItemDetail(row, row.type) || econTypeLabel(row.type) || "")} · ${poe1 ? "7-day trend" : "7-day overview"} ${econTrendHtml(spark)}</p>
         </div>
       </div>
       <button class="btn ghost" data-econ-chart-close type="button">Close</button>
     </div>
+    ${poe1 ? "" : `<p class="poe2-guide">${esc(poe2QuoteLabel(row))}<br>The row uses poe.ninja’s 7-day overview. Each chart compares its first and last available prices. Different dates, samples or currency pairs can give a different percentage.</p>`}
     <div id="econ-chart-body">${body}</div>
-    ${row.kind === "item" ? itemHistoryNote(row) : ""}
+    ${poe1 && row.kind === "item" ? itemHistoryNote(row) : ""}
     <p class="muted">${esc(rowPriceLabel(row))}</p>
   </div>`;
 }
@@ -13521,7 +13583,12 @@ async function fillEconChart() {
   if (row.kind === "exchange" && (row.detailsId || (activeGame() === "poe1" && row.ninjaId))) {
     return fillExchangeChart(row);
   }
-  if (row.kind !== "item" || row.ninjaId == null || row.ninjaId === "") return;
+  const poe2 = activeGame() === "poe2";
+  const unavailable = '<p class="muted">Price history unavailable.</p>';
+  if (row.kind !== "item" || row.ninjaId == null || row.ninjaId === "") {
+    if (poe2) mount.innerHTML = unavailable;
+    return;
+  }
   const key = `${row.type}:${row.ninjaId}`;
   const unit = row.unit || "exalted";
   try {
@@ -13538,8 +13605,9 @@ async function fillEconChart() {
     if (ui.econChart !== row || !document.getElementById("econ-chart-body")) return;
     const plot = historySvg(bag.history[key], unit, true);
     if (plot) mount.innerHTML = plot;
+    else if (poe2) mount.innerHTML = unavailable;
   } catch {
-    /* keep the 7-day sparkline */
+    if (poe2 && ui.econChart === row) mount.innerHTML = unavailable;
   }
 }
 
@@ -13549,7 +13617,8 @@ function trendChange(row) {
 }
 
 function trendingLists() {
-  const rows = gatherEconRows().filter(row => sparkPoints(row.spark?.data).length >= 2);
+  const rows = gatherEconRows().filter(row => sparkPoints(row.spark?.data).length >= 2 &&
+    (activeGame() === "poe1" || Number.isFinite(row.spark.change)));
   const byAbs = (a, b) => Math.abs(trendChange(b)) - Math.abs(trendChange(a)) || a.name.localeCompare(b.name);
   const up = rows.filter((row) => trendChange(row) >= 0.05).sort(byAbs);
   const down = rows.filter((row) => trendChange(row) <= -0.05).sort(byAbs);
@@ -13614,7 +13683,7 @@ function renderEcon() {
         flat.length
           ? `<div class="econ-trend-flat">
               <h3>Unchanged · ${flat.length}</h3>
-              <p class="muted">Still listed — just no 7-day spark yet.</p>
+              <p class="muted">${activeGame() === "poe2" ? "Less than 0.05% change over 7 days." : "Still listed — just no 7-day spark yet."}</p>
               <div class="econ-list">${flat.map((row) => econRowHtml(row, row.type)).join("")}</div>
             </div>`
           : ""
@@ -13634,20 +13703,23 @@ function renderEcon() {
   }
   const searchHint = ui.econMode === "trend" ? "Search trending…" : ui.econAll ? "Search items…" : "Search this category…";
   const refreshLabel = activeGame() === "poe1" ? "Prices checked every 15 minutes. Click to refresh." : "Prices update hourly. Click to refresh.";
+  const poe2 = activeGame() === "poe2";
+  const recorded = poe2 ? (bag.cached ? "cached " : "checked ") : bag.cached ? "last recorded " : "";
+  const timestamp = bag.fetchedAt ? " · " + recorded + esc(poe2 ? new Date(bag.fetchedAt).toLocaleString() : formatWhen(bag.fetchedAt)) : "";
   return `
     <section class="econ">
       <article class="panel">
         <div class="econ-head">
           <div>
             <div class="econ-title-line"><p class="wealth-kicker">${activeGame() === "poe1" ? "PoE 1" : "PoE 2"}</p><h2>Economy</h2><button class="econ-update" type="button" data-check-prices title="${refreshLabel}" aria-label="${refreshLabel}"><span id="econ-live" class="econ-live-dot" aria-hidden="true"></span></button></div>
-            <p class="muted">${esc(bag.league || econLeagueName())}${bag.fetchedAt ? " · " + (bag.cached ? "last recorded " : "") + esc(activeGame() === "poe1" ? formatWhen(bag.fetchedAt) : formatHour(bag.fetchedAt)) : ""}${
+            <p class="muted">${esc(bag.league || econLeagueName())}${poe2 ? " · poe.ninja · 7-day overview" : ""}${timestamp}${
               bag.status === "loading" && haveEcon ? " · updating" : ""
             }</p>
           </div>
           <div class="econ-tools">
             ${modes}
             <input id="econ-search" type="search" placeholder="${esc(searchHint)}" value="${esc(ui.econSearch)}" />
-            <label title="${activeGame() === "poe1" ? "Include items poe.ninja marks low confidence, under five samples" : "Include items with under five listings"}"><input type="checkbox" data-econ-low-confidence ${ui.econShowLowConfidence ? "checked" : ""}> Show low confidence</label>
+            <label title="${activeGame() === "poe1" ? "Include items poe.ninja marks low confidence, under five samples" : "Include provider warnings and quotes with fewer than five samples or item listings"}"><input type="checkbox" data-econ-low-confidence ${ui.econShowLowConfidence ? "checked" : ""}> Show low confidence</label>
           </div>
         </div>
         <div class="filters econ-cats">${chips}</div>
@@ -16045,7 +16117,7 @@ function renderWealth() {
           ? `<span class="muted">${esc(draft.league)}</span>${poe1StashReadActions(draft)}`
           : `<button type="button" class="btn ghost" data-wealth-add ${draft.busy ? "disabled" : ""}>Add stash</button>
         <label for="wealth-account">Account</label>
-        <input id="wealth-account" data-wealth-account value="${esc(draft.account)}" maxlength="60" placeholder="Account#1234" ${draft.busy ? "disabled" : ""}>
+        <input id="wealth-account" data-wealth-account aria-describedby="wealth-lookup-note" value="${esc(draft.account)}" maxlength="60" placeholder="Account#1234" ${draft.busy ? "disabled" : ""}>
         <button type="button" class="btn gold" data-wealth-read-tab ${draft.busy ? "disabled" : ""}>${draft.busy ? "Reading…" : "Read tabs"}</button>`}
       </div>
       ${poe1 ? `${readStatus}<div class="wealth-market-status">
@@ -16054,7 +16126,7 @@ function renderWealth() {
         ${poe1Prices.error || poe1Prices.watchError ? '<span>Some prices could not be refreshed.</span>' : ""}
       </div>` : ""}
     </header>
-    ${poe1 ? "" : readStatus}
+    ${poe1 ? "" : `<p class="poe2-guide" id="wealth-lookup-note"><strong>Account lookup is a work in progress.</strong> Read tabs searches public trade listings in ${esc(draft.league)} and may return incomplete or empty results. Choose <b>Add stash</b> for the exact public tab name, then enter your account name including #number.</p>` + readStatus}
     ${slots.length || (poe1 ? draft.completeRead || points.length : allPoints.length) ? `<div class="wealth-summary">
       <article class="panel wealth-hero">
         <div class="wealth-panel-title"><h3>Value over time</h3><div class="wealth-history-controls">
@@ -16105,6 +16177,7 @@ function renderWealth() {
 }
 
 function renderWealthSetup() {
+  const poe2 = activeGame() === "poe2";
   const draft = wealthDraft();
   const index = Math.min(WEALTH_STASHES.length - 1, Math.max(0, Number(draft.setupAt) || 0));
   const stash = WEALTH_STASHES[index];
@@ -16117,14 +16190,15 @@ function renderWealthSetup() {
     </header>
     ${pick}
     <ol class="wealth-setup-steps">
-      <li><b>Make this stash tab public</b></li>
+      <li>${poe2 ? `In ${esc(draft.league)}, open the selected stash tab’s settings in PoE 2. ` : ""}<b>Make this stash tab public</b>${poe2 ? " only if you want its contents listed for trade." : ""}</li>
       <li>
-        <b>Use this exact tab name</b>
+        <b>Use this exact tab name</b>${poe2 ? " in game. The price in the name identifies this stash on the trade site." : ""}
         <div class="wealth-setup-name">
           <input readonly value="${esc(wealthTabName(stash))}" aria-label="Tab name">
           <button type="button" class="btn ghost" data-wealth-copy="${esc(stash.id)}" aria-label="Copy tab name">Copy</button>
         </div>
       </li>
+      ${poe2 ? `<li>Save the tab in game and change zones. Click <b>Add</b> here to include it in searches. Enter Account#1234 with your own name and number, then click <b>Read tabs</b>. Listings can take time to appear.</li>` : ""}
     </ol>
     <div class="wealth-setup-actions">
       <button type="button" class="btn ghost" data-wealth-setup-later>Cancel</button>
@@ -16871,7 +16945,7 @@ function renderSettings() {
               <option value="dark-matter"${state.mainWindowTheme === "dark-matter" ? " selected" : ""}>SSE Dark Matter</option>
             </select>
           </label>
-          ${activeGame() === "poe1" ? uiSizeSettingHtml("app", "Main window", appScaleValue()) : ""}
+          ${activeGame() === "poe1" ? uiSizeSettingHtml("app", "Main window", appScaleValue()) : uiSizeSettingHtml("poe2", "Text and interface", poe2UiScale())}
           ${uiSizeSettingHtml("overlay", "Trade popup", overlayScaleValue())}
         </div>
         ${tradePreviewButtonHtml()}
@@ -17788,6 +17862,7 @@ function onClick(event) {
     event.preventDefault();
     event.stopPropagation();
     if (uiSize.dataset.uiSize === "app") setAppScale(uiSize.dataset.sizeValue);
+    else if (uiSize.dataset.uiSize === "poe2") setPoe2UiScale(uiSize.dataset.sizeValue);
     else if (uiSize.dataset.uiSize === "overlay") setOverlayScale(uiSize.dataset.sizeValue);
     return;
   }

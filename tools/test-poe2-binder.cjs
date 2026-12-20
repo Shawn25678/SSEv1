@@ -169,6 +169,18 @@ assert.equal(place(1,holo),true);
 const index=test.binderCollection(book());
 assert.equal(index.unique,1);
 assert.equal(index.foils,1);
+// Same catalogue as the cover. Multiple foil finishes and duplicate slots
+// contribute once, and Mirror currency is a foil even at saved rank zero.
+{
+  const eligible=test.stashRows(book(),new Map(),"all","foil","","");
+  assert.equal(eligible.length,528);
+  const unique={id:"Facebreaker"},mirror={id:"currency-mirror",art:"mirror",bonus:true};
+  const prints=new Map([["a",{item:unique,rank:1}],["b",{item:unique,rank:3}],
+    ["m",{item:mirror,rank:0}],["c",{item:{id:"currency-chaos",art:"chaos",bonus:true},rank:0}]]);
+  const grouped=test.binderCollection({slots:new Map(["a","b","a","m","m","c"].map((key,i)=>[i,key])),prints});
+  assert.equal(grouped.counts.size,3);
+  assert.equal(grouped.foilCards,2);
+}
 assert.equal(index.counts.get("Temporalis").best,1);
 assert.equal(test.binderCollection({slots:new Map()}).unique,0);
 assert.equal(place(0,holo),true);
@@ -326,6 +338,7 @@ const multi=test.binderCollection(book());
 assert.equal(multi.counts.size,1);
 assert.equal(multi.counts.get("Temporalis").byFinish[1].length,3);
 assert.equal(multi.foils,3);
+assert.equal(multi.foilCards,1);
 const spend=[...ctx.state.logs.slice(1),...ctx.state.poe2Cards.packs.slice(-3)].map(row=>row.uniqueBox);
 assert(!test.tradeCopies(spend));
 assert(place(8,holo,4));

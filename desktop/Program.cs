@@ -452,9 +452,9 @@ sealed class TrackerWindow : Form
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
-    void SetCompanionWindowScale(double scale)
+    void SetCompanionWindowScale(double scale, double contentZoom)
     {
-        _web.ZoomFactor = 1;
+        _web.ZoomFactor = contentZoom;
         if (Math.Abs(_companionWindowScale - scale) < 0.001) return;
         _companionWindowScale = scale;
         PlaceCompanionWindow(recenter: false);
@@ -3958,6 +3958,27 @@ sealed class TrackerWindow : Form
 
     static string Poe2ItemsIndex() => Path.Combine(AppDataDir(), "poe2-items", "index.json");
 
+#if DEBUG || SSE_LOCAL_TEST
+    // Local testing only: SSE_DEV_VAAL_ORBS, or a dev-vaal-orbs.txt file
+    // beside a local build, grants a separate pool of Vaal Orbs for the Cards
+    // tab. Never in the wallet, and the installer never ships the file.
+    static int DevVaalOrbs()
+    {
+        var value = Environment.GetEnvironmentVariable("SSE_DEV_VAAL_ORBS");
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            try
+            {
+                var file = Path.Combine(AppContext.BaseDirectory, "dev-vaal-orbs.txt");
+                if (File.Exists(file)) value = File.ReadAllText(file);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        return int.TryParse(value?.Trim(), out var n) && n is > 0 and <= 100000 ? n : 0;
+    }
+
+#endif
     string CompanionStartupScript()
     {
         var startup = JsonSerializer.Serialize(new
@@ -3967,6 +3988,9 @@ sealed class TrackerWindow : Form
             standalone = BetaAccess,
             hasPoe2Items = File.Exists(Poe2ItemsIndex()),
             closeWithGame = _launcher?.CloseWithGame == true,
+#if DEBUG || SSE_LOCAL_TEST
+            devVaalOrbs = DevVaalOrbs(),
+#endif
         });
         return $"if (window === window.top) window.sseStartup = {startup};";
     }
@@ -4147,7 +4171,9 @@ sealed class TrackerWindow : Form
             if (type == "app-scale")
             {
                 var scale = root.TryGetProperty("scale", out var appScaleEl) && appScaleEl.ValueKind == JsonValueKind.Number && appScaleEl.TryGetDouble(out var appScale) && double.IsFinite(appScale) ? Math.Clamp(appScale, 0.7, 1.65) : 1;
-                BeginInvoke(() => SetCompanionWindowScale(scale));
+                var zoom = root.TryGetProperty("poe2Zoom", out var zoomEl) && zoomEl.ValueKind == JsonValueKind.Number &&
+                    zoomEl.TryGetDouble(out var requested) && double.IsFinite(requested) ? Math.Clamp(requested, 0.9, 1.25) : 1;
+                BeginInvoke(() => SetCompanionWindowScale(scale, zoom));
                 return;
             }
             if (type == "window-drag")
@@ -4384,7 +4410,7 @@ sealed class TrackerWindow : Form
             if (type == "poe2-pack-art")
             {
                 // WebView2 cannot always pass file:// images to a WebGL texture.
-                // Only serve these two embedded prints to the local dashboard.
+                // Only serve fixed embedded prints to the local dashboard.
                 if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var sourcePage)
                     || !sourcePage.IsFile || !SamePath(sourcePage.LocalPath, _indexPage)) return;
                 string WrapperImage(string name, string mime)
@@ -4394,6 +4420,16 @@ sealed class TrackerWindow : Form
                     using var buffer = new MemoryStream();
                     input.CopyTo(buffer);
                     return "data:image/" + mime + ";base64," + Convert.ToBase64String(buffer.GetBuffer(), 0, (int)buffer.Length);
+                }
+                if (root.TryGetProperty("preview", out var preview) && preview.ValueKind == JsonValueKind.String
+                    && preview.GetString() == "cow")
+                {
+                    Reply(id ?? "", true, 200, JsonSerializer.Serialize(new {
+                        panel = WrapperImage("unique-vault-cow-panel.webp", "webp"),
+                        frame = WrapperImage("unique-vault-cow-frame.webp", "webp"),
+                        crest = WrapperImage("unique-vault-cow-crest.webp", "webp")
+                    }));
+                    return;
                 }
                 Reply(id ?? "", true, 200, JsonSerializer.Serialize(new {
                     front = WrapperImage("unique-pack-front.webp", "webp"),
@@ -5240,7 +5276,7 @@ sealed class TrackerWindow : Form
             "item-header-unique-left.png", "item-header-unique-middle.png", "item-header-unique-right.png",
             "unique-reveal.png", "unique-pack-front.webp", "unique-pack-back.jpg",
             "unique-vault-standard.webp", "unique-vault-holo.webp", "unique-vault-gold.webp", "unique-vault-ember.webp",
-            "unique-vault-canvas.webp"];
+            "unique-vault-canvas.webp", "unique-vault-cow-panel.webp", "unique-vault-cow-frame.webp", "unique-vault-cow-crest.webp"];
         var artDir = Path.Combine(dir, "art");
         var asm = Assembly.GetExecutingAssembly();
         const string coinPrefix = "www.rank-coins.";

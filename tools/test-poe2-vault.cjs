@@ -14,7 +14,7 @@ vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),ctx);
 vm.runInContext(app.slice(app.indexOf("function ninjaUniqueType("),app.indexOf("function poe1UniqueTablesFor(")),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
   "loadCatalog(); dialog = {isConnected:true}; "+
-  "window.test = { setIndex(data){cardArt=data}, catalogue, instantTurns, inventory, reward, pool, finishes, tradeCopies, priceTable, bestItemTable, mirrorTable, card, holoPalette, lootColour, artFor, artCentre, packCards, collectPack };"), ctx);
+  "window.test = { setIndex(data){cardArt=data}, catalogue, instantTurns, inventory, reward, pool, finishes, tradeCopies, vaalCopy, vaalOrbs, finishBonus, priceTable, bestItemTable, mirrorTable, card, bloodmoonInk, faceName, holoPalette, lootColour, artFor, artCentre, packCards, collectPack };"), ctx);
 const { inventory, reward, pool, packCards, collectPack, artFor } = ctx.window.test;
 // Transparent margins and faint shadows should not pull the print off centre.
 {
@@ -31,7 +31,12 @@ const { inventory, reward, pool, packCards, collectPack, artFor } = ctx.window.t
   assert.deepEqual(shift("full"),[0,0]);
   delete ctx.document;
 }
+const {uniqueArt}=require("./import-poe2-data.cjs");
 const boots=pool.get("Briarpatch");
+const artRow=(art,alt=false)=>({name:"Briarpatch",is_alternate_art:alt,visual_identity:{dds_file:art}});
+const gemLink=new Map([["briarpatch","skill.dds"]]);
+assert.equal(uniqueArt([boots],[artRow("boots.dds"),artRow("alt.dds",true)],gemLink).get("@Briarpatch"),"boots.dds");
+assert(!uniqueArt([boots],[artRow("a.dds"),artRow("b.dds")],gemLink).has("@Briarpatch"));
 const asset=key=>"../poe2-items/"+key.repeat(24)+".webp";
 const localArt={"Titan Mitts":asset("1"),"Vow of Naoma":asset("2"),"Irradiated Tablet":asset("3")};
 ctx.poe2ItemArt=name=>localArt[name]||"";
@@ -134,9 +139,9 @@ for(const ticket of [950,965,989]) {
   assert.equal(reward(Math.ceil(seed/2),.05).finish,"holo");
 }
 assert.deepEqual(Array.from(ctx.window.test.finishes,({id,weight})=>[id,weight]),
-  [["standard",9000],["holo",991],["gold",9]]);
+  [["standard",9000],["holo",991],["gold",9],["corrupted",0],["vampire",0]]);
 assert.deepEqual(Array.from(ctx.window.test.finishes,f=>f.name),
-  ["Standard","Holofoil","Special Holofoil"]);
+  ["Standard","Holofoil","Special Holofoil","Corrupted Foil","Vampire Foil"]);
 assert.doesNotMatch(vault,/uv-tier|data-print="reverse"|Reverse Holo|Hyper Rare/);
 const oldCopies = [
   {uniqueBox:{seed:0,item:"Apron_of_Emiran",foil:true}},
@@ -186,7 +191,8 @@ for(const id of ["standard","holo","gold","ember"]){
 }
 assert.match(css,/uv-stone-reflection/);
 // The factionless 386 foil also needs the moving metal on all three labels.
-assert.match(css,/\[data-print="holo"\]\[data-faction="neutral"\] \.uv-credit\s*\{--metal-ink:/);
+assert.match(css,/\[data-print="holo"\]\[data-faction="neutral"\] \.uv-credit\s*\{--metal-ink:#9ec9fa/);
+assert.match(css,/\[data-print="corrupted"\]\[data-faction="neutral"\] \.uv-credit\s*\{--metal-ink:#d72421/);
 assert.match(css,/\[data-print="standard"\]\[data-faction="neutral"\] \.uv-credit\s*\{--metal-ink:/);
 assert.match(css,/--reflection:calc\(var\(--px\)[^;]*var\(--py\)/);
 assert.match(css,/\.uv-affiliation>span:last-child,\.uv-number,\.uv-setline\)\s*\{[^}]*var\(--reflection\)[^}]*background-clip:text/);
@@ -324,14 +330,32 @@ for(const [name,id,base] of [
   const ink=holoPalette(item);
   assert.equal(ink.id,id);assert.equal(ink.base,base);
   assert.equal(ink.dyes.length,3);
+  const vampire=card(item,1,true,"",ctx.window.test.bloodmoonInk);
+  assert.ok(vampire.includes('data-faction="bloodmoon"'),name);
+  assert.ok(vampire.includes('--ink:#f43132;--ink-low:#300414;--ink-high:#ffe6ad'),name);
+  assert.equal(holoPalette(item),ink);
   assert.equal(lootColour(item,1),id==="neutral"?ink.low:ink.base);
   assert.notEqual(lootColour(item,2),lootColour(item,1));
   for(const [rank,finish] of ctx.window.test.finishes.entries()){
     const face=card(item,rank);
     assert.ok(face.includes('data-print="'+finish.id+'"'));
+    if(finish.id==="vampire"){
+      assert.ok(face.includes('data-faction="bloodmoon"') && face.includes('data-pattern="bloodmoon"'));
+      assert.ok(face.includes('<span>VF</span><b>'+prints[item.id].mark+'</b><i>/</i>528'));
+      assert.ok(face.includes("Vampire foil") && !face.includes("uv-vaal-seal"));
+      continue;
+    }
     assert.equal(face.includes('data-pattern="cosmos"'),rank>0);
+    const faction=id[0].toUpperCase()+id.slice(1);
+    const named=finish.id==="holo" && id!=="neutral";
+    assert.equal(ctx.window.test.faceName(item,rank),named?faction+" foil":finish.name);
+    if(id!=="neutral")assert.ok(face.includes('class="uv-ensign"></span><span>'+faction+(named?" foil":"")+'</span>'));
+    // Corrupted Foils always use the Vaal palette and carry the Vaal seal.
     assert.ok(face.includes('data-faction="'+ink.id+'"'));
+    if(finish.id==="corrupted")assert.ok(face.includes('data-ink="corrupt-'+ink.id+'"'));
     assert.equal(face.includes('data-look="ember"'),rank===2);
+    assert.equal(face.includes('uv-vaal-seal'),finish.id==="corrupted");
+    assert.equal(face.includes('class="uv-corruption">Corrupted Foil'),finish.id==="corrupted");
     assert.ok(face.includes('uv-jewels')&&face.includes('uv-imprint'));
     assert.equal(face.includes("<canvas>"),rank>0);
   }
@@ -727,3 +751,83 @@ for (const part of ["unique-vault-data.js","unique-vault-logic.js","unique-vault
   if (fs.existsSync("desktop/ExileLedger.csproj")) assert.ok(fs.readFileSync("desktop/ExileLedger.csproj","utf8").includes("www."+part));
 }
 console.log("PoE 2 collection passed. "+pool.size+" distinct entries, one currency and ten items per pack, last-card odds, pack rollback, cross-pack trades, stable rolls, live market tiers, weighted duplicates, 95/5 trades, edition protection, rollback, 3 finishes, faction Cosmos and Ember, legacy and retired foils, earned openings only, undo, persistence, game isolation and packaging.");
+
+// Vaal Orb. Costs one orb (a held Vaal Orb card first, then the wallet),
+// works on any Standard or Holofoil copy, and the saved seed decides:
+// Corrupted Foil, no change or destroyed. Packs never pull Corrupted Foil.
+{
+  const {vaalCopy,vaalOrbs,finishes,finishBonus}=ctx.window.test;
+  const {vaalOutcome,VAAL_ODDS,rollFinish}=ctx.window.SSECardLogic;
+  const CORRUPT=finishes.findIndex(f=>f.id==="corrupted");
+  assert.equal(CORRUPT,3);
+  assert.equal(finishBonus[CORRUPT],3);
+  for(let s=0;s<20000;s+=7)assert.notEqual(rollFinish(s*214748).id,"corrupted");
+  assert.equal(VAAL_ODDS.foil+VAAL_ODDS.none+VAAL_ODDS.brick,1);
+  const seedFor=want=>{for(let s=1;;s++)if(vaalOutcome(s)===want)return s;};
+  const seen={foil:0,none:0,brick:0};
+  for(let s=0;s<20000;s++)seen[vaalOutcome(s)]++;
+  for(const k of Object.keys(seen))assert.ok(Math.abs(seen[k]/20000-VAAL_ODDS[k])<.02,k);
+  assert.equal(vaalOutcome(-1),null);
+  const card="Facebreaker";
+  let n=500;
+  const copy=(finish="standard")=>({drops:[],uniqueBox:{seed:n++,item:card,foil:finish!=="standard",finish}});
+  const orbCard=()=>({drops:[],uniqueBox:{seed:n++,item:"currency-vaal",foil:false,finish:"standard",purchase:{type:"currency"}}});
+  const inv=()=>inventory(ctx.state.logs);
+  const at=r=>inv().counts.get(card)?.byFinish[r]?.length||0;
+  ctx.save=()=>{};
+  for(const outcome of ["foil","none","brick"]){
+    // Even a single copy can be corrupted.
+    ctx.state.logs=[copy(),orbCard()];
+    ctx.crypto={getRandomValues:a=>{a[0]=seedFor(outcome);return a;},randomUUID:()=>"r"};
+    assert.equal(vaalOrbs(inv()).total,1);
+    assert.equal(vaalCopy(card,0),outcome);
+    for(const reload of [0,1]){
+      if(reload)ctx.state.logs=JSON.parse(JSON.stringify(ctx.state.logs));
+      assert.equal(vaalOrbs(inv()).total,0);
+      assert.equal(inv().counts.has("currency-vaal"),false);
+      if(outcome==="foil"){
+        assert.equal(at(0),0);assert.equal(at(CORRUPT),1);
+        assert.equal(inv().counts.get(card).byFinish[CORRUPT][0].corrupted,true);
+      }else if(outcome==="none"){
+        assert.equal(at(0),1);assert.ok(inv().counts.get(card).byFinish[0][0].vaal);
+      }else assert.equal(inv().counts.has(card),false);
+    }
+    // No orb left, and a corrupted copy can't be corrupted again.
+    assert.equal(vaalCopy(card,0),undefined);
+  }
+  // Holofoil copies work too. With no Vaal Orb card the wallet pays.
+  ctx.state.logs=[copy("holo"),orbCard()];
+  ctx.state.logs[1].uniqueBox.sale={unit:"vaal",amount:1};
+  assert.equal(inv().funds.vaal,1e8);
+  ctx.crypto.getRandomValues=a=>{a[0]=seedFor("foil");return a;};
+  assert.equal(vaalCopy(card,1),"foil");
+  assert.equal(inv().funds.vaal,0);
+  assert.equal(at(1),0);assert.equal(at(CORRUPT),1);
+  // Special Holofoils, Corrupted Foils and currency cards are refused.
+  assert.equal(vaalCopy(card,CORRUPT),undefined);
+  ctx.state.logs=[copy("gold"),orbCard()];
+  assert.equal(vaalCopy(card,2),undefined);
+  // A local test pool pays last, never touches the wallet, and survives reloads.
+  ctx.state.logs=[copy(),copy()];
+  ctx.window.sseStartup={devVaalOrbs:2};
+  assert.equal(vaalOrbs(inv()).total,2);
+  ctx.crypto.getRandomValues=a=>{a[0]=seedFor("none");return a;};
+  assert.equal(vaalCopy(card,0),"none");
+  ctx.state.logs=JSON.parse(JSON.stringify(ctx.state.logs));
+  assert.equal(vaalOrbs(inv()).dev,1);
+  assert.equal(inv().funds.vaal,0);
+  for(const bad of [0,-5,1.5,"9",100001])assert.equal(vaalOrbs((ctx.window.sseStartup={devVaalOrbs:bad},inv())).dev,0);
+  delete ctx.window.sseStartup;
+  // No orbs, the wrong game, or a failed save change nothing.
+  ctx.state.logs=[copy()];
+  assert.equal(vaalCopy(card,0),undefined);
+  ctx.state.logs=[copy(),orbCard()];
+  const before=JSON.stringify(ctx.state.logs);
+  ctx.state.activeGame="poe1";
+  assert.equal(vaalCopy(card,0),undefined);
+  ctx.state.activeGame="poe2";
+  ctx.save=()=>{throw Error("quota")};
+  assert.throws(()=>vaalCopy(card,0),/quota/);
+  assert.equal(JSON.stringify(ctx.state.logs),before);
+  ctx.save=()=>{};
+}

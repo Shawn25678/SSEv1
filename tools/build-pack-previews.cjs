@@ -7,7 +7,7 @@ const { chromium } = require("playwright");
 const root = path.resolve(__dirname, "..");
 const bundle = path.join(root, "desktop", "obj", "card-media");
 const load = name => fs.readFileSync(path.join(root, name));
-const packs = ["standard", "celestial", "eclipse", "currency", "mirror", "jester"];
+const packs = ["standard", "celestial", "eclipse", "currency", "mirror", "jester", "cow"];
 
 async function build() {
   const browser = await chromium.launch({channel:process.env.SSE_PRINT_BROWSER || "msedge",headless:true,
@@ -20,14 +20,15 @@ async function build() {
     }
     await page.addScriptTag({path:path.join(bundle,"currency-pack.js")});
     const art = (file,mime) => "data:image/"+mime+";base64,"+load("art/unique-pack-"+file).toString("base64");
+    const cow=name=>"data:image/webp;base64,"+load("art/unique-vault-cow-"+name+".webp").toString("base64");
     await page.evaluate(images=>{
       window.loadPoe2Script=()=>Promise.resolve();
       window.chrome.webview={};
-      window.webviewJson=({type})=>{
+      window.webviewJson=({type,preview})=>{
         if(type!=="poe2-pack-art")throw Error("Unexpected artwork request");
-        return images;
+        return preview==="cow"?images.cow:images;
       };
-    },{front:art("front.webp","webp"),back:art("back.jpg","jpeg")});
+    },{front:art("front.webp","webp"),back:art("back.jpg","jpeg"),cow:{panel:cow("panel"),frame:cow("frame"),crest:cow("crest")}});
 
     // Use the exact wrapper renderer in an isolated document. No test API is
     // exported by the application and no user data is read by this process.
@@ -46,7 +47,7 @@ async function build() {
         if(product.orb && !faces[3])throw Error("Missing film for "+id);
         if((id==="currency"||id==="mirror") && (await plate.src)===plate.plain)throw Error("Missing emblem for "+id);
         const work=document.createElement("canvas");
-        const renderer=foilSleeve(work);
+        const renderer=await foilSleeve(work);
         if(!renderer)throw Error("The pack renderer needs WebGL 2");
         const {draw}=renderer;
         renderer.print(faces,product);
@@ -79,9 +80,9 @@ async function build() {
       record(id,data.face,id==="jester"?1632:544,832);
       if(data.marks)record(id+"-marks",data.marks,200,324);
     }
-    if(images.size!==10)throw Error("Incomplete wrapper set");
+    if(images.size!==11)throw Error("Incomplete wrapper set");
     for(const [name,bytes] of images)fs.writeFileSync(path.join(bundle,name),bytes);
-    console.log("Prepared 6 pack fronts, including 3 poses for the 67 Pack, and 4 foil patterns.");
+    console.log("Prepared 7 pack fronts, including 3 poses for the 67 Pack, and 4 foil patterns.");
   } finally {await browser.close();}
 }
 if(require.main===module)build().catch(e=>{console.error(e);process.exitCode=1;});

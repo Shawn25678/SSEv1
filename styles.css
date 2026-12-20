@@ -7148,6 +7148,19 @@ body.top-navigation.dark-matter {
 .ui-size-actions .btn { min-width: 34px; padding: 6px 9px; }
 .ui-size-actions output { min-width: 48px; text-align: center; color: var(--gold-2); font-variant-numeric: tabular-nums; }
 
+body.poe2-companion .shell :is(.muted, .econ-base, .econ-chart-time, .econ-chart-y, .wealth-read label) {
+  color: color-mix(in srgb, var(--ink) 55%, var(--muted));
+}
+body.poe2-companion .econ .chg.up { color: #b0db91; }
+body.poe2-companion .econ .chg.down { color: #ff9a87; }
+body.poe2-companion .poe2-trend { display: grid; justify-items: end; line-height: 1.2; }
+body.poe2-companion .poe2-trend small { color: var(--gold-2); font-size: 12px; }
+body.poe2-companion :is(.poe2-guide, .poe2-chart-range) { margin: 6px 0; font-size: .88rem; line-height: 1.5; }
+body.poe2-companion :is(.poe2-guide strong, .poe2-chart-range) { color: var(--gold-2); }
+@media (max-width: 860px) {
+  body.poe2-companion .econ-row .poe2-trend { grid-area: chg; display: flex; align-items: baseline; gap: 5px; justify-self: end; }
+}
+
 
 .settings-primary { display: grid; gap: 16px; align-content: start; min-width: 0; }
 .wealth-view { display: grid; gap: 14px; }

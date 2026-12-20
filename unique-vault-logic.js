@@ -9,7 +9,11 @@
   const finishes = [
     {id:"standard", weight:9000, name:"Standard", note:"Original colours on matte stock with a copper frame.", back:mirrorNote},
     {id:"holo", weight:991, name:"Holofoil", note:"Cosmos · A field of foil specks and spirals reflects the item’s colours.", back:mirrorNote},
-    {id:"gold", weight:9, name:"Special Holofoil", note:"Ember · Sparks rise through red lacquer. Tilt the card to catch the light in the rubies.", back:mirrorNote}
+    {id:"gold", weight:9, name:"Special Holofoil", note:"Ember · Sparks rise through red lacquer. Tilt the card to catch the light in the rubies.", back:mirrorNote},
+    // Never pulled from a pack. Only a Vaal Orb can make one.
+    {id:"corrupted", weight:0, name:"Corrupted Foil", note:"Vaal · Blood-red foil under the seal of the Vaal. Made only with a Vaal Orb.", back:mirrorNote},
+    // No tickets in the standard finish or trade tables.
+    {id:"vampire", weight:0, name:"Vampire Foil", note:"Bloodmoon · Exclusive to the final card of the CoW pack.", back:mirrorNote}
   ];
   const foils=finishes.slice(1);
   const FOIL_CHANCE=foils.reduce((n,f)=>n+f.weight,0)/10000;
@@ -119,6 +123,15 @@
     return date.getTime();
   }
 
+  // A Vaal Orb on a Standard or Holofoil copy: 15% Corrupted Foil,
+  // 60% no change, 25% destroyed. The saved seed decides, so a reload can never reroll it.
+  const VAAL_ODDS=Object.freeze({foil:.15,none:.60,brick:.25});
+  function vaalOutcome(seed){
+    if(!Number.isSafeInteger(seed) || seed<0)return null;
+    const t=mixSeed(seed>>>0 ^ 0x5a17c0de)/4294967296;
+    return t<VAAL_ODDS.foil?"foil":t<VAAL_ODDS.foil+VAAL_ODDS.none?"none":"brick";
+  }
+
   // A set is every card of one item type. A paused card counts only once it
   // is owned, so every set can still be completed.
   function collectionSets(items,owns,paused=new Set()){
@@ -136,21 +149,22 @@
   // Totals for opened receipts. Each card is {item,rank,value}; value may be
   // null when unpriced. Currency bonus cards never count as foils.
   function summarizePulls(opened){
-    let cards=0,holo=0,special=0,total=0,best=null,estimated=0;
+    let cards=0,holo=0,special=0,vampire=0,total=0,best=null,estimated=0;
     for(const pack of opened)for(const c of pack.cards){
       cards++;
       if(!c.item.bonus && c.rank===1)holo++;
       if(!c.item.bonus && c.rank===2)special++;
+      if(finishes[c.rank]?.id==="vampire")vampire++;
       if(c.value!=null){
         if(c.estimated)estimated++;
         total+=c.value;
         if(!best || c.value>best.value)best=c;
       }
     }
-    return {packsOpened:opened.filter(p=>p.product).length,cards,holo,special,total,best,estimated};
+    return {packsOpened:opened.filter(p=>p.product).length,cards,holo,special,vampire,total,best,estimated};
   }
 
   window.SSECardLogic=Object.freeze({finishes,foils,FOIL_CHANCE,rollFinish,savedFinish,bands,tierWeights,
     UNKNOWN_WEIGHT,PRICE_LIFETIME,exaltSteps,divineSteps,priceRanges,occupiedRanges,bestRollWeights,ratePercent,
-    bountyDay,mixSeed,nextMonday,collectionSets,summarizePulls});
+    bountyDay,mixSeed,nextMonday,collectionSets,summarizePulls,VAAL_ODDS,vaalOutcome});
 })();
