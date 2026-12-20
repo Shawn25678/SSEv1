@@ -476,6 +476,7 @@ static class ReleaseArt
                 await Eval("pick('[data-v-cancelstash]').click();pick('[data-v-findpacks]').click()");
                 await Wait("pick('[data-v-shop]').open && pick('[data-v-stock] .uv-product-art')?.clientWidth");
                 await Capture("shop");
+                await Wait("!document.getAnimations().some(a=>a.playState==='running' && /^tester-(gold-|tab-ripple|sigil-shimmer)/.test(a.animationName))");
                 await Eval("window.cowBefore=collectionSnapshot();pick('[data-v-cowopen]').click()");
                 await Eval("""
                     window.cowSerial=mark=>{
@@ -505,6 +506,7 @@ static class ReleaseArt
                 await Wait("cowName().color==='rgb(255, 64, 61)' && cowName().backgroundClip.includes('text')");
                 await Wait("pick('[data-v-cowpack] .uv-ripper').style.getPropertyValue('--cow-front')");
                 if (expectWebGL) await Wait("pick('[data-v-cowpack] .has-sleeve')");
+                if (expectWebGL) await Wait("!pick('[data-v-cowpack]').getAnimations({subtree:true}).some(a=>a.animationName==='uv-foilcatch')");
                 await Capture("bloodmoon");
                 await Eval("""
                     window.frameTimes=[];
@@ -679,11 +681,14 @@ static class ReleaseArt
                 await Eval("""
                     const randomCow=crypto.getRandomValues;
                     try {
-                      crypto.getRandomValues=a=>{a[0]=8947;return a};
+                      // A 6% roll hits the new 8% threshold but missed at 5%.
+                      const rolls=[Math.floor(.06*2**32),8947];
+                      crypto.getRandomValues=a=>{a[0]=rolls.shift();return a};
                       pick('[data-v-commitshop]').click();
                     }finally{crypto.getRandomValues=randomCow}
                     """);
                 await Wait("state.poe2Cards.packs[0].uniqueBox.purchase.type==='cow' && state.poe2Cards.packs[0].uniqueBox.purchase.cost===18500000000");
+                await Wait("state.poe2Cards.packs[0].uniqueBox.purchase.vampireRoll===Math.floor(.06*2**32)");
                 await Eval("pick('[data-v-shopclose]').click();pick('[data-stack-open]').click()");
                 await Wait("pick('[data-v-packpicker]').open && !pick('[data-v-stashtear]').disabled && pick('[data-v-packmodel] .uv-ripper').style.getPropertyValue('--cow-front')");
                 await Capture("cow-stash");

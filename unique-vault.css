@@ -1,4 +1,11 @@
 /* Loaded on first use in the PoE 2 Cards tab. */
+/* The tester trim otherwise repaints through every translucent Cards dialog
+   at the display refresh rate. Resume it automatically on leaving Cards. */
+:root.tester-unlocked body.view-cards:has(#unique-vault) {
+  & .win-chrome::after, & .win-gold-confetti i, & .win-sigil::after, & .menu-ripple::after {
+    animation-play-state: paused;
+  }
+}
 #unique-vault[data-paused] *,#unique-vault[data-paused] *::before,#unique-vault[data-paused] *::after {
   animation-play-state:paused !important;
 }
@@ -768,7 +775,7 @@
 #unique-vault .uv-pack-pick:is(:focus-visible,:hover) .uv-pack-thumb {transform:translateY(-4px);filter:brightness(1.14);}
 
 @media(prefers-reduced-motion:no-preference){
-  #unique-vault .uv-ripper:not(.torn) .uv-wrapper-art::after {animation:uv-foilcatch 4s ease-in-out infinite alternate;background-size:100% 100%,100% 100%,220% 100%;}
+  #unique-vault .uv-ripper:not(.torn,.has-sleeve) .uv-wrapper-art::after {animation:uv-foilcatch 4s ease-in-out infinite alternate;background-size:100% 100%,100% 100%,220% 100%;}
   #unique-vault .torn .uv-rip-cap {animation:uv-flyoff .39s ease-in forwards;}
   #unique-vault .torn .uv-wrapper-art {animation:uv-slipoff .42s cubic-bezier(.58,.03,.8,.7) forwards;}
   #unique-vault .torn .uv-rip-glint {animation:uv-split .36s ease-out forwards;}

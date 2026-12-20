@@ -510,7 +510,7 @@
     const foil=ratePercent((100-finishPercent(p,0))/100);
     const special=ratePercent(finishPercent(p,2,eligible)/100);
     const contents=p.items+" items + 1 bonus currency per pack";
-    if(p===cowPack)return [contents,"Items 1–9 are Standard. On a miss (95%), the final item uses Standard Pack rates. Any foil includes Vampire and Special.",[
+    if(p===cowPack)return [contents,`Items 1–9 are Standard. On a miss (${100-p.vampire}%), the final item uses Standard Pack rates. Any foil includes Vampire and Special.`,[
       ["Vampire Foil",ratePercent(p.vampire/100),"One roll per pack · final card only"],
       ["Any foil",foil,"Final card · Special "+special]
     ]];
@@ -626,7 +626,7 @@
   // Currency's first card uses slot 0. Its last two draws are cards 10 and 11.
   const currencyPack={id:"currency",name:"Currency Pack",orb:"chaos",unit:"divine",price:2,items:10,bestSlots:[9,10]};
   const jesterPack={id:"jester",name:"67 Pack",items:1,holo:100,special:0};
-  const cowPack={id:"cow",name:"CoW pack",unit:"exalted",price:185,items:10,vampire:5,
+  const cowPack={id:"cow",name:"CoW pack",unit:"exalted",price:185,items:10,vampire:8,
     holo:foils[0].weight/100,special:foils[1].weight/100};
   const packs=[
     {id:"standard",name:"Standard Pack",unit:"exalted",price:185,dailyPrice:100,items:10,holo:foils[0].weight/100,special:foils[1].weight/100},
@@ -698,7 +698,7 @@
     return rank===2?special:rank===1?p.holo+p.special-special:100-(p.holo+p.special);
   }
   function packRateRow(p){
-    const slot=p===cowPack?"Final item · 5% Vampire":p===mirrorPack?"Each of "+p.items:p===jesterPack?"1 item":"Final item";
+    const slot=p===cowPack?`Final item · ${p.vampire}% Vampire`:p===mirrorPack?"Each of "+p.items:p===jesterPack?"1 item":"Final item";
     const eligible=(p===mirrorPack?market.mirror:market).specials.size;
     const note=packUnavailable(p);
     const cells=note?'<td colspan="3">'+esc(note)+'</td>':[
@@ -3161,7 +3161,7 @@
     return `<span class="uv-value-quote" title="${description}">
       <span class="uv-value-label">${isVampire?"This Vampire Foil":rolls>1?"Best of "+rolls:"Pull chance"}</span>${percent}
       <span class="uv-pull-ratio">${ratio}</span>
-      ${isVampire?'<span class="uv-pull-ratio">Any Vampire Foil · 5% per pack</span>':""}</span>`;
+      ${isVampire?`<span class="uv-pull-ratio">Any Vampire Foil · ${cowPack.vampire}% per pack</span>`:""}</span>`;
   }
   function showPackCard(run,index) {
     if(packRun!==run || run.phase==="summary")return;
@@ -3610,7 +3610,7 @@
       <g fill="#fff8e7" stroke="#100b09" stroke-width="4" stroke-linejoin="round" paint-order="stroke"
          font-family="Georgia,serif" font-weight="bold" font-size="23">
         <text x="76" y="782" textLength="130" lengthAdjust="spacingAndGlyphs">${cow?"VAMPIRE FOIL":`<tspan font-size="31">${product.items+1}</tspan> CARDS`}</text>
-        <text x="76" y="808" textLength="130" lengthAdjust="spacingAndGlyphs">${cow?"5% PER PACK":"PER PACK"}</text>
+        <text x="76" y="808" textLength="130" lengthAdjust="spacingAndGlyphs">${cow?product.vampire+"% PER PACK":"PER PACK"}</text>
         <text x="524" y="782" text-anchor="end" letter-spacing="1">${firstSet.edition.toUpperCase()}</text>
         <text x="524" y="808" text-anchor="end" letter-spacing="3">${firstSet.year}</text>
       </g>
@@ -3623,7 +3623,7 @@
               ${product.orb && product!==currencyPack?"":'textLength="226" lengthAdjust="spacingAndGlyphs"'}>${cow?"CoW PACK":product.name.toUpperCase()}</text>
         <path d="M0 503H226M0 795H226" stroke="${mid}" stroke-width="2" opacity=".76"/>
         ${cow?`<text y="554" font-weight="bold" font-size="30" fill="#ffd7a6">Vampire foil</text>
-        <text y="604" font-size="27">5% per pack</text>
+        <text y="604" font-size="27">${product.vampire}% per pack</text>
         <text y="651" font-size="24">One roll. On a hit,</text>
         <text y="687" font-size="24">the last card is</text>
         <text y="723" font-size="24">a Vampire foil.</text>
@@ -7195,7 +7195,7 @@ void main(){
   }
   function packCaption(p){
     if(p===booster)return p.size+" packs"+boxOffer();
-    if(p===cowPack)return "11 cards · 5% Vampire foil";
+    if(p===cowPack)return `11 cards · ${p.vampire}% Vampire foil`;
     if(p===mirrorPack)return "1 currency + 4 foils";
     if(p===currencyPack)return "11 draws · 2 boosted";
     if(p.foilSlot)return "Best of 3 · 2 foils";
@@ -7204,7 +7204,7 @@ void main(){
   function packDescription(p){
     if(p===jesterPack)return "The Double Resin (67 Series 1/1, cannot be sold) and one random Holofoil. Tilt the pack to move the skeleton.";
     if(p===booster)return boxMix+'<span data-box-offer></span>. Resets Monday at midnight.';
-    if(p===cowPack)return "1 currency + 10 items. One 5% roll per pack for a Vampire Foil on the final item (4.5× base value). Otherwise, Standard Pack rates.";
+    if(p===cowPack)return `1 currency + 10 items. One ${p.vampire}% roll per pack for a Vampire Foil on the final item (4.5× base value). Otherwise, Standard Pack rates.`;
     if(p===mirrorPack)return "1 currency + 4 Holofoil or better. Each item starts at 5 Div before foil bonuses.";
     if(p===currencyPack)return "11 currency cards. The last 2 draws each keep the higher-value currency from two rolls.";
     if(p.foilSlot)return "1 currency + 10 items. Each item takes the best of three rolls. The last two are guaranteed foils. Only the last can be Special.";
@@ -7917,7 +7917,7 @@ void main(){
     const flip=find("cowflip"),motion=find("cowmotion"),next=find("cownext");
     const events=new AbortController(),options={signal:events.signal};
     let animate=!reduced()&&!lowEffects(),elapsed=0,previous=0,frame=0,current=0;
-    let aimX=0,aimY=0,lastTilt=0;
+    let aimX=0,aimY=0,lastTilt=0,batTimer=0;
     function draw(){
       if(!panel.open || cardHidden())return;
       if(!press){
@@ -7929,6 +7929,7 @@ void main(){
       }else press.draw(host,moon.x,moon.y,false);
     }
     function wake(){
+      clearTimeout(batTimer);
       if(!frame && panel.open && !host.hidden && !cardHidden())frame=requestAnimationFrame(tick);
     }
     function tick(now){
@@ -7950,12 +7951,16 @@ void main(){
         previous=now;
       }
       if(beat || turning)paintMoon();
-      if(animate || moon.x!==aimX || moon.y!==aimY)wake();
+      // A stationary sky needs only the next bat frame. Pointer input can
+      // wake immediately, even on displays much faster than the animation.
+      if(moon.x!==aimX || moon.y!==aimY)wake();
+      else if(animate)batTimer=setTimeout(wake,Math.max(0,previous+28-performance.now()));
     }
     function paintMoon(){
       if(paint(moon.x,moon.y,elapsed))draw();
     }
     function run(){
+      clearTimeout(batTimer);
       cancelAnimationFrame(frame);frame=previous=lastTilt=0;
       motion.textContent=animate?"Pause bats":"Animate bats";
       if(!panel.open || host.hidden || cardHidden())return;
@@ -7986,7 +7991,7 @@ void main(){
     host.hidden=motion.hidden=next.hidden=caption.hidden=false;
     center.textContent="Center pack";flip.textContent="Show back";
     pack.innerHTML=`<div class="uv-ripper" tabindex="0" role="button" aria-pressed="false" aria-label="Turn CoW pack"
-      aria-description="One 5% roll per pack. On a hit, the last card is a Vampire foil. Normal rates for all other draws.">
+      aria-description="One ${cowPack.vampire}% roll per pack. On a hit, the last card is a Vampire foil. Normal rates for all other draws.">
       <span class="uv-wrap-turn">${packFace(false)+packFace(true)}</span></div>`;
     panel.showModal();
     const wrap=pack.firstElementChild;
@@ -7996,6 +8001,7 @@ void main(){
     side.observe(wrap,{attributes:true,attributeFilter:["aria-pressed"]});
     panel.addEventListener("close",()=>{
       side.disconnect();film.dispose();pack.replaceChildren();
+      clearTimeout(batTimer);
       cancelAnimationFrame(frame);events.abort();press?.clear(host);
       resetTilt(host.querySelector(".uv-card"));
       pendingPrints?.delete(host);delete host.bloodmoon;host.replaceChildren();

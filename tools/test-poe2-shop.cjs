@@ -21,7 +21,7 @@ const start=app.indexOf("function activeGame()");
 vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),ctx);
 vm.runInContext(app.slice(app.indexOf("function ninjaUniqueType("),app.indexOf("function poe1UniqueTablesFor(")),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
- "loadCatalog();window.shop={payout,chanceText,ratePercent,bestCurrencyOdds,pct,wheelPrizes,wheelSlices,spinIndex,claimSpin,dailyPrize,dailyBounties,bountyDay,quoteBounty,occupiedRanges,packRateRow,rateSummary,itemTableFor,rangeChance,refundOffers,acceptRefund,redeemReward,finishPercent,tablePrint,observeRows,holdPack,serial,jesterPack,claimJesterPack,shopProducts,doubleResin,dropInfo,canPull,nextPack,highDrop,burstStrength,burstColours,cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,stashTiles,stashEntries,stashStacks,pileWrappers,get market(){return market}};"),ctx);
+ "loadCatalog();window.shop={payout,chanceText,ratePercent,bestCurrencyOdds,pct,wheelPrizes,wheelSlices,spinIndex,claimSpin,dailyPrize,dailyBounties,bountyDay,quoteBounty,occupiedRanges,packRateRow,rateSummary,itemTableFor,rangeChance,refundOffers,acceptRefund,redeemReward,finishPercent,tablePrint,observeRows,holdPack,serial,jesterPack,claimJesterPack,shopProducts,doubleResin,dropInfo,canPull,nextPack,highDrop,burstStrength,burstColours,cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,packCaption,packDescription,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,stashTiles,stashEntries,stashStacks,pileWrappers,get market(){return market}};"),ctx);
 const t=ctx.window.shop;
 // Drawing the shelf must work with just Image, without creating a canvas or WebGL context.
 {
@@ -1507,9 +1507,16 @@ assert.equal(pick(1,"binder").last,1);
     if(p===t.currencyPack){assert.match(rule,/10–11/);continue;}
     if(p===t.jesterPack){assert.match(rule,/No Special/);continue;}
     if(p.id==="cow"){
-      assert.equal(rows[0][1],"5%");
-      assert.equal(rows[1][1],"14.5%");
-      assert.match(rule,/95%/);
+      assert.equal(rows[0][1],"8%");
+      assert.equal(rows[1][1],"17.2%");
+      assert.match(rule,/92%/);
+      assert.match(t.packRateRow(p),/Final item · 8% Vampire/);
+      assert.equal(t.packOdds(p)[0][1],"8%");
+      assert.match(t.packCaption(p),/8% Vampire foil/);
+      assert.match(t.packDescription(p),/One 8% roll per pack/);
+      const wrapper=decodeURIComponent(t.foilPlate(p));
+      assert.match(wrapper,/>8% PER PACK</);
+      assert.match(wrapper,/>8% per pack</);
       continue;
     }
     const eligible=(p===t.mirrorPack?t.market.mirror:t.market).specials.size;
@@ -2016,7 +2023,7 @@ console.log("PASS SP reduction and pack refunds, including all 18 box balances, 
   ctx.prices=market();
   ctx.state={activeGame:"poe2",poe2CardsEnabled:true,logs:[{at:1,uniqueBox:{item:"Blackbraid",seed:71,sale:{exalts:370}}}],poe2Cards:{packs:[]}};
   t.syncMarket();
-  const boundary=Math.ceil(.05*2**32);
+  const boundary=Math.ceil(.08*2**32);
   const sp=Math.ceil(standard.holo/100*2**32/5000)*5000;
   for(const seed of [0,sp,0xffffffff]){
     const chances=[],base=t.packCards(seed,standard,chances);
@@ -2027,10 +2034,10 @@ console.log("PASS SP reduction and pack refunds, including all 18 box balances, 
     assert.deepEqual(hit.slice(0,9),base.slice(0,9));
     assert.deepEqual(odds.slice(1,10),chances.slice(1,10));
     const d=hit.at(-1).draw;
-    assert.equal(odds[10],.05*d.weight/d.total);
+    assert.equal(odds[10],.08*d.weight/d.total);
     const miss=t.packCards(seed,cow,odds,null,boundary);
     assert.deepEqual(miss,base);
-    assert(Math.abs(odds[10]-.95*chances[10])<1e-14);
+    assert(Math.abs(odds[10]-.92*chances[10])<1e-14);
   }
   const bill=t.paymentFor(cow,stock(),2);
   assert.equal(bill.cost,370*SCALE);
@@ -2064,4 +2071,4 @@ console.log("PASS SP reduction and pack refunds, including all 18 box balances, 
   assert(t.readBinder(stock().counts).prints.has(vf.item+"/vampire"));
   assert.equal(t.paymentFor(cow,stock()).needed,185*SCALE);
 }
-console.log("PASS CoW payment, independent 5% threshold, Standard miss, Special tickets, locked and failed opens, replay, VF value and ownership.");
+console.log("PASS CoW payment, independent 8% threshold, Standard miss, Special tickets, locked and failed opens, replay, VF value and ownership.");
