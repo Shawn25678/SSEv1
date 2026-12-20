@@ -29,11 +29,17 @@ const t=ctx.window.shop;
   const expected=new Set();
   for(const product of t.packs){
     const vars=new Map(),images=[];
-    t.tablePrint({style:{setProperty:(k,v)=>vars.set(k,v)},appendChild:im=>images.push(im),closest:()=>null},product);
+    const node={classList:{contains:()=>false},style:{setProperty:(k,v)=>vars.set(k,v)},appendChild:im=>images.push(im),closest:()=>null};
+    t.tablePrint(node,product);
     assert.equal(images.length,1);
     const path="rank-coins/shop-"+product.id;
     assert.equal(images[0].src,path+".png");
     assert.equal(images[0].decoding,"async");
+    // A live wrapper must start with the exact shelf print, even before
+    // WebGL or the dynamic reverse is available.
+    t.tablePrint({...node,classList:{contains:c=>c==="uv-foil-front"}},product);
+    assert.equal(images[1].src,images[0].src);
+    assert.equal(images[1].decoding,"sync");
     expected.add(product.id);
     if(product.orb){
       assert.equal(vars.get("--marks"),'url("'+path+'-marks.png")');

@@ -202,6 +202,28 @@ static class ReleaseArt
                     }
                     throw new TimeoutException("Missing release content: " + condition);
                 }
+                async Task OpenFromStash(string product)
+                {
+                    // A screenshot taken after the GPU finishes misses a flash of
+                    // unprinted art. Sample the very first opening frame instead.
+                    await Wait($"pick('[data-v-packmodel] .uv-foil-front .uv-table-print')?.naturalWidth && pick('[data-v-packmodel] .uv-table-print').src.endsWith('/shop-{product}.png')");
+                    await Eval("""
+                        window.firstWrapper=null;
+                        pick('[data-v-stashtear]').click();
+                        requestAnimationFrame(()=>{
+                          const wrap=pick('[data-v-ripper]');
+                          const face=wrap?.querySelector('.uv-foil-front .uv-table-print');
+                          const mesh=wrap?.querySelector('.uv-sleeve');
+                          const drawn=wrap?.classList.contains('has-sleeve') ? mesh?.width && mesh?.height :
+                            face && getComputedStyle(face).visibility==='visible' && face.getBoundingClientRect().width>0;
+                          window.firstWrapper=drawn && face?.complete && face.naturalWidth ? face.src.split('/').pop() : 'missing';
+                        });
+                        """);
+                    await Wait("window.firstWrapper");
+                    if (await Eval("firstWrapper") != JsonSerializer.Serialize($"shop-{product}.png"))
+                        throw new InvalidDataException($"Wrong or late first wrapper frame for {product}.");
+                    Console.WriteLine($"PASS {product} first opening frame.");
+                }
                 web.Navigate(new Uri(index).AbsoluteUri);
                 await Wait("document.querySelector('[data-v-latch]')");
                 await Wait("document.body.classList.contains('cards-only') && [...document.querySelectorAll('.menu-nav [data-view]')].every(el=>['cards','settings'].includes(el.dataset.view))");
@@ -263,7 +285,7 @@ static class ReleaseArt
                 await Wait("pick('[data-v-packmodel] .show-back')");
                 await Task.Delay(500);
                 await Capture("stash-odds");
-                await Eval("pick('[data-v-stashtear]').click()");
+                await OpenFromStash("standard");
                 await Wait("pick('[data-v-tear]') && !pick('[data-v-tear]').disabled");
                 await Eval("pick('[data-v-tear]').click()");
                 await Wait("readyArt('.uv-pull:not(.departing)')");
@@ -503,7 +525,16 @@ static class ReleaseArt
                 await Wait("pick('[data-v-shop]').open && pick('[data-v-stock] .uv-product-art')?.clientWidth");
                 await Capture("shop");
                 await Wait("!document.getAnimations().some(a=>a.playState==='running' && /^tester-(gold-|tab-ripple|sigil-shimmer)/.test(a.animationName))");
-                await Eval("window.cowBefore=collectionSnapshot();pick('[data-v-cowopen]').click()");
+                await Wait("!pick('[data-v-shopnav] [data-v-odds]') && pick('[data-v-shoptools] [data-v-odds]').textContent==='Drop rates'");
+                await Eval("window.cowBefore=collectionSnapshot();pick('[data-v-odds]').click()");
+                await Wait("!pick('[data-v-rates]').hidden && document.querySelectorAll('[data-rate-pack]').length===8");
+                await Eval("pick('[data-v-return]').click()");
+                await Wait("pick('[data-v-shop]').open && pick('[data-inspect-pack=cow]')");
+                await Eval("pick('[data-inspect-pack=cow]').click();pick('[data-v-productrates]').click()");
+                await Wait("!pick('[data-v-rates]').hidden && pick('[data-rate-pack=cow]').getAttribute('aria-pressed')==='true'");
+                await Eval("pick('[data-v-return]').click()");
+                await Wait("pick('[data-v-shop]').open && pick('[data-inspect-pack=cow]')");
+                await Eval("pick('[data-inspect-pack=cow]').click();pick('[data-v-cowopen]').click()");
                 await Eval("""
                     window.cowSerial=mark=>{
                       const number=pick('[data-v-cowsample] .uv-number');
@@ -530,7 +561,7 @@ static class ReleaseArt
                     """);
                 await Wait("cowImage()!==cowStill");
                 await Wait("cowName().color==='rgb(255, 64, 61)' && cowName().backgroundClip.includes('text')");
-                await Wait("pick('[data-v-cowpack] .uv-ripper').style.getPropertyValue('--cow-front')");
+                await Wait("pick('[data-v-cowpack] .uv-foil-front .uv-table-print')?.naturalWidth===544");
                 if (expectWebGL) await Wait("pick('[data-v-cowpack] .has-sleeve')");
                 if (expectWebGL) await Wait("!pick('[data-v-cowpack]').getAnimations({subtree:true}).some(a=>a.animationName==='uv-foilcatch')");
                 await Capture("bloodmoon");
@@ -637,7 +668,7 @@ static class ReleaseArt
                 await Capture("binder-turn");
                 await Eval("hinge.forEach(a=>a.finish())");
                 await Wait("!pick('[data-v-bookface]').hidden && !pick('.uv-lid')");
-                await Wait("pick('[data-v-bookface] progress:last-child').max===528 && pick('[data-v-bookface] progress:last-child').value===7");
+                await Wait("pick('[data-v-bookface] .uv-emboss') && !pick('[data-v-bookface] progress, [data-v-index]')");
                 await Wait("worthAtFoot() && !pick('.uv-leather-back')");
                 await Capture("binder-closed");
                 await Eval("""
@@ -716,9 +747,9 @@ static class ReleaseArt
                 await Wait("state.poe2Cards.packs[0].uniqueBox.purchase.type==='cow' && state.poe2Cards.packs[0].uniqueBox.purchase.cost===18500000000");
                 await Wait("state.poe2Cards.packs[0].uniqueBox.purchase.vampireRoll===Math.floor(.06*2**32)");
                 await Eval("pick('[data-v-shopclose]').click();pick('[data-stack-open]').click()");
-                await Wait("pick('[data-v-packpicker]').open && !pick('[data-v-stashtear]').disabled && pick('[data-v-packmodel] .uv-ripper').style.getPropertyValue('--cow-front')");
+                await Wait("pick('[data-v-packpicker]').open && !pick('[data-v-stashtear]').disabled && pick('[data-v-packmodel] .uv-foil-front .uv-table-print')?.naturalWidth===544");
                 await Capture("cow-stash");
-                await Eval("pick('[data-v-stashtear]').click()");
+                await OpenFromStash("cow");
                 await Wait("pick('[data-v-tear]') && !pick('[data-v-tear]').disabled");
                 await Eval("pick('[data-v-tear]').click()");
                 await Wait("readyArt('.uv-pull:not(.departing)')");
@@ -799,6 +830,75 @@ static class ReleaseArt
                     }
                     Console.WriteLine("PASS binder hover on both corner gems of Ezomyte Peak, Bristleboar and Periphery.");
                 }
+                await Eval("""
+                    state.poe2Cards.slots={0:"Adonias_Ego/standard"};
+                    state.poe2Cards.packs=[false,true].map((corrupted,i)=>({
+                      at:i+1,uniqueBox:{seed:91+i,item:"Adonias_Ego",finish:"standard",corrupted}
+                    }));
+                    SSEVault.refresh(true);
+                    """);
+                await Wait("pick('[data-pocket=\"0\"] .uv-corruption')?.textContent==='Corrupted'");
+                await Eval("inspectSlot(0)");
+                await Wait("readyArt('[data-v-stage]') && pick('[data-v-stage] .uv-corruption')?.textContent==='Corrupted' && pick('[data-v-finish]').textContent==='Standard · Owned ×2 · Corrupted'");
+                await Capture("mixed-corruption");
+                Console.WriteLine("PASS mixed corruption label and separate ownership count.");
+                await Eval("""
+                    pick('[data-v-back]').click();
+                    state.poe2Cards.slots={0:'Adonias_Ego/holo',2:'Periphery/standard'};
+                    state.poe2Cards.packs=[
+                      ['Adonias_Ego','holo'],['Adonias_Ego','vampire'],['Adonias_Ego','vampire'],
+                      ['Periphery','standard'],['Periphery','vampire'],['Ezomyte_Peak','vampire']
+                    ].map(([item,finish],i)=>({at:i+1,uniqueBox:{seed:101+i,item,finish,foil:finish!=='standard'}}));
+                    SSEVault.refresh(true);
+                    pick('[data-v-journal]').click();
+                    pick('[data-journal-tab=sets]').click();
+                    """);
+                await Wait("['Wands','Bows','Helmets'].every(type=>pick('[data-journal-set='+type+'] progress')?.value===1)");
+                await Eval("pick('[data-journal-tab=collection]').click()");
+                await Wait("""
+                    pick('.uv-j-overall progress')?.value===3 && pick('.uv-j-overall progress').max===561 &&
+                    document.querySelectorAll('[data-journal-foil]').length===5 &&
+                    [...document.querySelectorAll('[data-journal-foil] img')].every(i=>i.naturalWidth)
+                    """);
+                await Task.Delay(220);
+                await Capture("journal-collection");
+                foreach(var (finish,rank,owned,total) in new[]{
+                    ("vampire",4,3,501),("holo",1,1,513),("corrupted",3,0,513),("gold",2,0,13),("mirror",0,0,2)})
+                {
+                    await Wait($"pick('[data-journal-foil={finish}] progress')?.value==={owned} && pick('[data-journal-foil={finish}] progress').max==={total}");
+                    await Eval($"pick('[data-journal-foil={finish}]').click()");
+                    await Wait($"pick('[data-v-stashgroup]').value==='{finish}' && pick('[data-v-stashcount]').textContent==='{total-owned} missing' && pick('.uv-missing-row')?.dataset.rank==='{rank}'");
+                    if(finish=="vampire"){
+                        await Wait("!pick('.uv-missing-row[data-uv-id=Adonias_Ego]') && [...document.querySelectorAll('.uv-missing-row img')].every(i=>i.naturalWidth)");
+                        await Task.Delay(300);
+                        await Capture("missing-vampires");
+                        await Eval("pick('[data-v-next]').click()");
+                        await Wait("pick('[data-v-range]').textContent.startsWith('9–')");
+                        await Eval("pick('[data-v-search]').value='VF025';pick('[data-v-search]').dispatchEvent(new Event('input'))");
+                        await Wait("pick('.uv-missing-row')?.dataset.uvId==='Atziris_Splendour' && document.querySelectorAll('.uv-missing-row').length===1");
+                    }
+                    await Eval("pick('.uv-missing-row').click()");
+                    await Wait($"pick('[data-v-finish]').textContent.includes('Missing') && pick('[data-v-stage] .uv-card') && !pick('[data-v-inspect]').hidden");
+                    await Eval("pick('[data-v-back]').click();pick('[data-v-journal]').click()");
+                    await Wait("!pick('[data-v-journalpanel]').hidden && pick('[data-journal-foil]')");
+                }
+                await Eval("pick('[data-journal-browse]').click()");
+                await Wait("!pick('[data-v-stash]').hidden && pick('[data-v-stashgroup]').value==='' && pick('[data-uv-filter=all]').getAttribute('aria-pressed')==='true'");
+                await Eval("pick('[data-v-stashclose]').click();pick('[data-v-deck]').click()");
+                await Wait("pick('[data-file=place] b').textContent==='3' && pick('[data-file=upgrade]').disabled");
+                await Eval("pick('[data-file=place]').click()");
+                await Wait("""
+                    pick('[data-file=place]').disabled && pick('[data-file=upgrade]').disabled &&
+                    state.poe2Cards.slots[0]==='Adonias_Ego/holo' && state.poe2Cards.slots[2]==='Periphery/standard' &&
+                    Object.values(state.poe2Cards.slots).filter(k=>k.endsWith('/vampire')).length===3
+                    """);
+                await Eval("pick('[data-v-stashclose]').click()");
+                await Wait("readyArt('[data-pocket=\"1\"]') && readyArt('[data-pocket=\"4\"]')");
+                await Capture("vampire-pockets");
+                await Eval("pick('[data-v-latch]').click()");
+                await Wait("!pick('[data-v-bookface]').hidden && !pick('.uv-lid')");
+                await Capture("vampire-cover");
+                Console.WriteLine("PASS Vampire Foil auto-place, clean binder, Journal sets and five missing foil lists with inspection.");
                 var orb = Path.Combine(cache, map["currency-divine"] + ".webp");
                 if (args[2] != "fallback") File.Move(scream, Path.Combine(stage,"absent.webp"));
                 File.WriteAllBytes(orb, new byte[new FileInfo(orb).Length]);

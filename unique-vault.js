@@ -37,6 +37,8 @@
   const doubleResin={id:"The_Double_Resin",name:"The Double Resin",base:"Twin Amber Amulet",
     type:"Amulets",exalts:67,mods:["67 Series 1/1 · Exclusive to the 67 Pack","Collector value · 67 Exalted Orbs","Cannot be sold or traded"]};
   const VAMPIRE=finishes.findIndex(f=>f.id==="vampire");
+  // Vampire is a separate collectible alongside the regular finish ladder.
+  const hasUpgrade=count=>count?.byFinish.some((copies,rank)=>rank>0 && rank!==VAMPIRE && copies?.length);
   const canPull=(item,rank)=>item.bonus || item===doubleResin?rank===0:
     specialOnly.includes(item.id)?rank===2:rank===0 || rank===1 || rank===VAMPIRE && !pausedDrops.has(item.id);
   const oldVoices=new Set(["Voices_2_sockets","Voices_3_sockets","Voices_4_sockets"]);
@@ -46,6 +48,9 @@
   const TRADE_SIZE = 5, TRADE_FOIL_CHANCE = .05;
   // Corrupted Foil is never pulled. A Vaal Orb makes it from a Standard or Holofoil copy.
   const CORRUPT = finishes.findIndex(f=>f.id==="corrupted");
+  // A Corrupted Foil can be made from a regular item, never from a
+  // Special-only item, currency or promo. Keep these out of pack rolls.
+  const checklistFinish=(item,rank)=>rank===CORRUPT?canPull(item,1):canPull(item,rank);
   const corrupted=box=>!!(box?.vaal || box?.corrupted);
   // Prints a player can own and file, including Corrupted Foils.
   const listable=(item,rank)=>canPull(item,rank) || rank===CORRUPT && !item.bonus && item!==doubleResin;
@@ -299,7 +304,7 @@
     if(slot>=0)return {mark:"S"+String(slot+1).padStart(2,"0"),total:specialOnly.length};
     return {mark:edition[item.id].mark,total:item.bonus?currencies.size-mirrorSeries.size:issueSize};
   }
-  let edition,issueSize,catalogue,foilIds;
+  let edition,issueSize,catalogue,foilIds,vampireIds,foilSeries;
   function loadCatalog() {
     edition={...window.SSECardEdition};
     // Keep the printed numbers and binder capacity after retiring 467/468.
@@ -314,6 +319,18 @@
     // stored as rank zero and catalogued cards whose drops are paused.
     foilIds=new Set(catalogue.filter(item=>finishes.some((_,rank)=>
       canPull(item,rank) && matchesFinish(item,rank,"foil"))).map(item=>item.id));
+    vampireIds=new Set(catalogue.filter(item=>canPull(item,VAMPIRE)).map(item=>item.id));
+    foilSeries=[
+      ["holo","Holofoils","Ezomyte_Peak"],
+      ["vampire","Vampire Foils","Atziris_Splendour"],
+      ["corrupted","Corrupted Foils","Ervigs_Cane"],
+      ["gold","Special Holofoils","Headhunter"],
+      ["mirror","Mirror Foils","currency-mirror"]
+    ].map(([id,name,example])=>{
+      const rank=id==="mirror"?0:finishes.findIndex(f=>f.id===id);
+      const items=catalogue.filter(item=>checklistFinish(item,rank) && matchesFinish(item,rank,id));
+      return {id,name,example,rank,items};
+    });
     syncMarket();
   }
 
@@ -3461,7 +3478,7 @@
 
   // The two supplied prints are read from local resources only. The HTML
   // preview embeds the same images in its stylesheet for offline use.
-  let wrapperImages;
+  let wrapperImages,cowSheet;
   async function loadWrapperImages(wrap) {
     if(wrapperImages)return wrapperImages;
     const load=async()=>{
@@ -3541,6 +3558,8 @@
       const src="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(sheet);
       dialog.style.setProperty("--jester-strip",'url("'+src+'")');
       dialog.style.setProperty("--jester-hand",'url("'+art.back+'")');
+      // The first 67 card uses a separate paired SVG. Decode it while sealed.
+      if(window.SSEResin)decode(resinPrint()).catch(()=>{});
       return Promise.all([src,art.back].map(async url=>{
         const img=new Image();img.src=url;await img.decode();return img;
       }));
@@ -3725,7 +3744,7 @@
   }
   // Use the Standard print UVs so the logo, fold, sealed edges and nameplate
   // align when swapping wrappers. The throne is at x=1382 in the wide panel.
-  async function cowFront(wrap,standard){
+  async function cowFront(standard){
     const urls=window.chrome?.webview
       ? await webviewJson({type:"poe2-pack-art",preview:"cow"},5000,"CoW artwork unavailable")
       : {panel:"art/unique-vault-cow-panel.webp",frame:"art/unique-vault-cow-frame.webp",crest:"art/unique-vault-cow-crest.webp"};
@@ -3757,16 +3776,29 @@
         dx[i],dy[j],dx[i+1]-dx[i],dy[j+1]-dy[j]);
     }
     ctx.drawImage(crest,904,37,667,120);
-    // The CSS version uses this same print if WebGL is disabled.
-    wrap.style.setProperty("--cow-front",'url("'+sheet.toDataURL("image/webp",.96)+'")');
     return sheet;
   }
-  async function wrapperPrints(wrap,{src,film,product}) {
-    const extra=new Image();
-    extra.src=await src;
+  async function wrapperPrints(wrap,plate) {
+    const {src,film,product}=plate;
+    // Keep the same texture identities on the trip from stash to opening.
+    // The back is specific to the plate (including its current odds).
+    plate.label??=src.then(async url=>{
+      const image=new Image();
+      image.src=url;
+      await image.decode();
+      return image;
+    }).catch(error=>{plate.label=null;throw error;});
     const faces=product===jesterPack?loadJesterArt():loadWrapperImages(wrap);
-    const [prints,marks]=await Promise.all([faces,film,extra.decode()]);
-    if(product===cowPack)return [await cowFront(wrap,prints[0]),prints[1],extra];
+    const [prints,marks,extra]=await Promise.all([faces,film,plate.label]);
+    if(product===cowPack){
+      // The shop print covers CSS rendering. Never encode the 1500px
+      // canvas to a data URL on the UI thread just to show a sealed pack.
+      const pending=cowSheet??=cowFront(prints[0]).catch(error=>{
+        if(cowSheet===pending)cowSheet=null;
+        throw error;
+      });
+      return [await pending,prints[1],extra];
+    }
     return marks?[...prints,extra,marks.tile]:[...prints,extra];
   }
 
@@ -4066,14 +4098,14 @@ void main(){
   }
 
 
-  // Small pack views use the original foil renderer's preprinted fronts.
+  // Small pack views and the first frame of a sealed pack use preprinted fronts.
   // Only a pack being turned or opened needs a live mesh and full-size art.
   function tablePrint(node,product,exposed=false){
     const src="rank-coins/shop-"+product.id;
     const face=new Image();
     face.className="uv-table-print";
     face.alt="";
-    face.decoding=exposed?"sync":"async";
+    face.decoding=exposed || node.classList.contains("uv-foil-front")?"sync":"async";
     if(product.orb)node.style.setProperty("--marks",'url("'+src+'-marks.png")');
     face.onerror=()=>{
       // Unpackaged previews can still build the wrapper with CSS.
@@ -4127,6 +4159,17 @@ void main(){
     return pending;
   }
   function fitWrapper(wrap,run) {
+    // Show the finished shelf print immediately, including on a quick tear
+    // or without WebGL. Keep the separate reverse with its live odds.
+    tablePrint(wrap.querySelector(".uv-foil-front"),run.product);
+    // The preprint already has a slight tilt. CSS uses the opposite sign
+    // from the mesh for the remaining perspective rotation.
+    function aimPrint(u,v){
+      if(instantTurns())return;
+      wrap.style.setProperty("--yaw",(6-u*27.5).toFixed(2)+"deg");
+      wrap.style.setProperty("--pitch",(-2+v*13).toFixed(2)+"deg");
+    }
+    aimPrint(0,0);
     let frame=0,previous=0,draw=null,observer=null,exited=false;
     let hand=null,x=0,y=0,a=-.17,b=.054,progress=0,amount=0,side=1,exitAt=null;
     let film;
@@ -4163,7 +4206,13 @@ void main(){
       }
       film=draw=null;
     }
-    wrapperPrints(wrap,preparePlate(run.product)).then(async images=>{
+    const plate=preparePlate(run.product);
+    const cold=!spareFilm || spareFilm.gl.isContextLost();
+    // Let the browser paint the complete flat wrapper before requesting a
+    // first GPU context, which can wait on WebView's startup graphics work.
+    const painted=cold ? new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))) : null;
+    wrapperPrints(wrap,plate).then(async images=>{
+      if(painted)await painted;
       if(exited || !wrap.isConnected || run.phase!=="sealed")return;
       // Fast switches between previews can share one in-flight compilation.
       if(!spareFilm || spareFilm.gl.isContextLost())await prepareFilm();
@@ -4183,11 +4232,16 @@ void main(){
         catch{return image;}
       }));
       try{
-        if(exited || !wrap.isConnected || run.phase!=="sealed")return dispose();
+        if(exited || !wrap.isConnected || run.phase!=="sealed" || wrap.matches(".tearing,[data-turning]"))return dispose();
         film.print(ready,run.product,images);
         draw=film.draw;
         wrap.appendChild(canvas);
-        observer=new ResizeObserver(wake);observer.observe(wrap);wake();
+        // A reused canvas may still contain a different pack. Draw before
+        // yielding to the browser so that frame can never be presented.
+        // Start on the side the user is looking at, even after a quick flip.
+        a=(hand??Number(wrap.classList.contains("show-back")))*Math.PI+(instantTurns()?0:-.17+.48*x);
+        move(performance.now());
+        observer=new ResizeObserver(wake);observer.observe(wrap);
       }finally{ready.forEach((img,i)=>{if(img!==images[i])img.close();});}
     }).catch(dispose);
     return {wake,dispose,
@@ -4196,8 +4250,7 @@ void main(){
         x=u;y=v;
         if(!draw){
           if(run.product===jesterPack)wrap.style.setProperty("--jester-pose",u<.1?"0%":u<.47?"50%":"100%");
-          wrap.style.setProperty("--yaw",(-9+u*25).toFixed(2)+"deg");
-          wrap.style.setProperty("--pitch",(3-v*10).toFixed(2)+"deg");
+          aimPrint(u,v);
         }
         wake();
       },
@@ -4438,8 +4491,7 @@ void main(){
   function corruptionMark(item,index){
     if(index===CORRUPT)return "Corrupted Foil";
     const copies=snapshot?.counts.get(item.id)?.byFinish[index];
-    const marked=copies?.filter(corrupted).length;
-    return !marked?"":marked===copies.length?"Corrupted":marked+" of "+copies.length+" corrupted";
+    return copies?.some(corrupted)?"Corrupted":"";
   }
   function card(item,index,large=false,markText=corruptionMark(item,index),base=holoPalette(item)) {
     index=faceRank(item,index);
@@ -6546,7 +6598,7 @@ void main(){
     for(const option of choices.children){
       const rank=Number(option.dataset.previewRank);
       // Retired finishes can still be inspected by their owners.
-      option.hidden=!catalogueView || (!canPull(view.item,rank) && !count?.byFinish[rank]?.length);
+      option.hidden=!catalogueView || (!checklistFinish(view.item,rank) && !count?.byFinish[rank]?.length);
       option.setAttribute("aria-pressed",String(index===rank));
       if(!option.hidden)available++;
     }
@@ -7308,10 +7360,12 @@ void main(){
       </div>
       <div class="uv-product-info">
         <button type="button" class="uv-back" data-v-productback>Back to packs</button>
+        <button type="button" class="uv-button" data-v-productrates>Drop rates</button>
         <h4>${p.name}</h4>
         ${p===jesterPack?'<strong>Free · One per collection</strong>':quantityControl(p,quantity)}
         <p>${packDescription(p)}</p>
         ${box?'<button type="button" class="uv-button" data-v-lookinside>Inspect inside</button>':""}
+        ${p===cowPack?'<button type="button" class="uv-button" data-v-cowopen>Preview Vampire foils</button>':""}
         <button type="button" class="uv-button uv-open" data-v-productbuy></button>
         <small data-v-orderhint role="status"></small>
         <div class="uv-browse-packs">
@@ -7341,6 +7395,12 @@ void main(){
       buy.onclick=()=>reviewShop(p.id,bill?.quantity);
     });
     find("productback").onclick=backShop;
+    find("productrates").onclick=openDropRates;
+    if(p===cowPack)find("cowopen").onclick=()=>{
+      // Release the inspect canvas before the foil preview takes it over.
+      backShop();
+      previewCow();
+    };
     find("productprev").onclick=()=>inspectProduct(products[(index+products.length-1)%products.length]);
     find("productnext").onclick=()=>inspectProduct(products[(index+1)%products.length]);
     find("shopinner").scrollTop=0;
@@ -7449,7 +7509,6 @@ void main(){
     if(!shop.product && find("shop").open)find("shopinner").scrollTop=0;
     find("bank").innerHTML=money("exalted",snapshot.funds.exalted/SCALE,"balance")+find("wallet").innerHTML;
     find("shopwallet").hidden=selling;
-    find("odds").hidden=selling || bounties || !!confirm;
     if(shop.product)return shop.product.update();
     for(const id of shopModes)find(id).setAttribute("aria-pressed",String(mode===id));
     find("bounties").hidden=!bounties || !!confirm;
@@ -7495,7 +7554,7 @@ void main(){
     const book=readBinder(snapshot.counts);
     shop.rows=Array.from(book.prints).filter(([,row])=>row.item!==doubleResin).map(([key,{item,rank}])=>{
       const owned=snapshot.counts.get(item.id),count=owned.byFinish[rank].length;
-      return {key,item,rank,count,hasFoil:owned.best>0,slot:book.positions.get(key),filed:book.locations.get(key)?.length||0,...offerFor(item,rank)};
+      return {key,item,rank,count,hasFoil:hasUpgrade(owned),slot:book.positions.get(key),filed:book.locations.get(key)?.length||0,...offerFor(item,rank)};
     }).sort((a,b)=>b.amount-a.amount || a.item.name.localeCompare(b.item.name));
     const byKey=new Map(shop.rows.map(row=>[row.key,row]));
     for(const [key,n] of shop.cart) {
@@ -7508,7 +7567,7 @@ void main(){
   function saleLimit({count,filed,rank,hasFoil},group) {
     if(group==="stash")return count-filed;
     if(group==="binder")return filed;
-    // A foil covers the Standard copy. Preserve each foil finish and all filed copies.
+    // Only an upgrade covers Standard. Keep every foil finish and all filed copies.
     if(group==="spare")return count-Math.max(rank===0 && hasFoil?0:1,filed);
     return count;
   }
@@ -7628,7 +7687,7 @@ void main(){
     find("clearsale").disabled=!qty;
     find("checksale").disabled=!qty || tooLarge;
     shopNote(last?"Last copy of "+last+(last===1?" finish":" finishes")+" selected. Review before selling.":
-      group==="stash"?"Cards in binder pockets stay in your binder.":"Select spares keeps filed cards and one of each foil. A foil covers the Standard copy.");
+      group==="stash"?"Cards in binder pockets stay in your binder.":"Select spares keeps filed cards and one of each foil. Only non-Vampire foils cover Standard.");
   }
   function walletChanges(credits,style="balance"){
     return walletOrder.map(u=>{
@@ -8028,8 +8087,13 @@ void main(){
     sample();
   }
 
+  function openDropRates(){
+    if(shop?.product)rateProduct=rateProducts.find(p=>p.id===shop.product.id);
+    closeShop();
+    showRates(true);
+  }
   function wireShop() {
-    find("cowopen").onclick=previewCow;
+    find("odds").onclick=openDropRates;
     find("shopopen").onclick=()=>openShop();
     bindOrbTray();
     find("sellprint").onclick=()=>{if(view?.sellCount && view.item!==doubleResin)openShop({key:printKey(view.item.id,view.index),quantity:view.sellCount});};
@@ -8797,11 +8861,20 @@ void main(){
         draggable="false" aria-label="Slot ${n}, ${esc(label(item))}, ${faceName(item,rank)}, ${sleeveLabel(key)}">
         ${card(item,rank)}${tag}${wantedBadge(item)}</button>`;
     }).join("")+'</div>';
+  // Regular foils share a slot in the checklist. The independent Vampire
+  // print contributes a second slot, even when both have the same item ID.
+  function foilProgress(counts){
+    let owned=0;
+    for(const [id,count] of counts){
+      if(foilIds.has(id) && (hasUpgrade(count) || mirrorFoil(collectible(id))))owned++;
+      if(vampireIds.has(id) && count.byFinish[VAMPIRE]?.length)owned++;
+    }
+    return {owned,total:foilIds.size+vampireIds.size};
+  }
   // Count only real, verified placements. Two finishes of the same unique
   // occupy two pockets and contribute one entry to the binder checklist.
   function binderCollection(book) {
     const counts=new Map();
-    const filedFoils=new Set();
     let currency=0,foils=0;
     for(const key of book.slots.values()){
       const {item,rank}=book.prints.get(key);
@@ -8813,18 +8886,16 @@ void main(){
       }
       (entry.byFinish[rank]??=[]).push(key);
       entry.best=Math.max(entry.best,rank);
-      if(faceRank(item,rank)){
-        foils++;
-        if(foilIds.has(item.id))filedFoils.add(item.id);
-      }
+      if(faceRank(item,rank))foils++;
     }
-    return {counts,unique:counts.size-currency,currency,foils,foilCards:filedFoils.size};
+    const {owned:foilCards,total:foilTotal}=foilProgress(counts);
+    return {counts,unique:counts.size-currency,currency,foils,foilCards,foilTotal};
   }
   let closedBook=false;
   const inDrawer=()=>tray==="cards" || tray==="index";
   function bookFront() {
-    const {counts,foilCards:foils}=binder.collection;
-    const extra=foils+" / "+foilIds.size+" foils";
+    const {counts,foilCards:foils,foilTotal}=binder.collection;
+    const extra=foils+" / "+foilTotal+" foils";
     find("total").textContent=counts.size+" / "+catalogue.length;
     find("progress").value=counts.size;
     find("foils").textContent=extra;
@@ -8834,13 +8905,6 @@ void main(){
       <span class="uv-caps" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
       <button type="button" data-v-unfold aria-label="Open binder" title="Drag the cover left or click to open">
         <span class="uv-emboss" aria-hidden="true"></span>
-      </button>
-      <button type="button" data-v-index aria-expanded="${tray==="index"}" aria-controls="uv-stash" title="Check your binder collection">
-        <span class="uv-front-title">Collection</span>
-        <span class="uv-front-count">${counts.size} <span>/ ${catalogue.length}</span> <small>cards</small></span>
-        <progress max="${catalogue.length}" value="${counts.size}" aria-label="Cards in binder"></progress>
-        <span class="uv-front-count" title="One per distinct card filed with any foil finish. Duplicate copies and extra finishes count once. Includes Mirror prints and paused catalog entries.">${foils} <span>/ ${foilIds.size}</span> <small>foils</small></span>
-        <progress max="${foilIds.size}" value="${foils}" aria-label="Distinct foil cards in binder"></progress>
       </button>
     </div>`;
   }
@@ -8983,9 +9047,11 @@ void main(){
     showSupplies();
     binderMessage(!closedBook && binder.filtered?.length===0?"No matching cards in the binder.":"");
   }
-  // Collection counts filed copies. The stash contains the remaining copies.
+  const collectionNumber=(item,rank)=>(rank===VAMPIRE?"VF":"")+serial(item,rank).mark;
+  // Use the same catalogue eligibility for the Journal and its missing list.
   function stashRows(book,counts,scope,group,type,query) {
     const rows=[],wanted=scope==="wanted"?wantedIds():null;
+    const series=query && scope!=="loose" && foilSeries.find(s=>s.id===group);
     const filtered=scope!=="loose" && !!group && group!=="placed" && group!=="spares";
     for(const item of catalogue){
       if(type && type!==item.type)continue;
@@ -8995,10 +9061,11 @@ void main(){
       if(filtered && count && !count.byFinish.some((copies,i)=>
           copies?.length && listable(item,i) && matchesFinish(item,i,group)))count=null;
       if(scope==="wanted" ? !wanted.has(item.id) : scope==="missing" ? count : scope!=="all" && !count)continue;
-      if(query && ![item.name,item.base,item.type,item.variant,...item.mods,listingAliasText(item)].join(" ").toLowerCase().includes(query))continue;
+      if(query && ![item.name,item.base,item.type,item.variant,...item.mods,listingAliasText(item)].join(" ").toLowerCase().includes(query) &&
+          !(series && collectionNumber(item,series.rank).toLowerCase().includes(query)))continue;
       if(!count){
         // Pick a real finish before adding a missing card to the catalogue.
-        const rank=finishes.findIndex((_,i)=>canPull(item,i) && matchesFinish(item,i,group));
+        const rank=finishes.findIndex((_,i)=>checklistFinish(item,i) && matchesFinish(item,i,group));
         if(rank>=0)rows.push({item,rank,qty:0});
         continue;
       }
@@ -9015,23 +9082,28 @@ void main(){
     if(filtered && group==="gold")rows.sort((a,b)=>specialOnly.indexOf(a.item.id)-specialOnly.indexOf(b.item.id));
     return rows;
   }
-  // The loose rows include every matching page, in catalogue order with the
-  // best finish first. A binder entry is one card ID, independent of finish.
+  // Rows are grouped by print, highest rank first. A Vampire gets its own
+  // pocket and never participates in the regular Standard-to-foil upgrade.
   function stashPlan(book,rows){
     const plan={place:new Map(),upgrade:new Map()},seen=new Set();
     const filed=(book.collection??binderCollection(book)).counts,limit=slotLimit();
     let slot=0;
     for(const {item,rank,key} of rows){
-      if(seen.has(item.id))continue;
-      seen.add(item.id);
       const current=filed.get(item.id);
-      if(!current){
-        while(slot<limit && book.slots.has(slot))slot++;
-        if(slot<limit)plan.place.set(slot++,key);
-      }else if(current.best===0 && rank>0){
-        // Even if several Standards were filed by hand, only swap the first.
-        plan.upgrade.set(book.positions.get(printKey(item.id,0)),key);
+      if(rank===VAMPIRE){
+        if(book.positions.has(key))continue;
+      }else{
+        if(seen.has(item.id))continue;
+        seen.add(item.id);
+        if(hasUpgrade(current))continue;
+        if(current?.byFinish[0]?.length){
+          // Even with several Standards filed by hand, swap only the first.
+          if(rank>0)plan.upgrade.set(book.positions.get(printKey(item.id,0)),key);
+          continue;
+        }
       }
+      while(slot<limit && book.slots.has(slot))slot++;
+      if(slot<limit)plan.place.set(slot++,key);
     }
     return plan;
   }
@@ -9146,14 +9218,16 @@ void main(){
     if(!inDrawer())return;
     hideHint();
     const index=tray==="index",group=find("stashgroup"),query=stashQuery();
+    // Only the In binder tab is limited to filed cards. A loose copy also
+    // satisfies the Journal checklist, but only for that exact finish.
     const rows=index?
-      stashRows(binder,binder.collection.counts,filter,group.value,find("type").value,query):
+      stashRows(binder,filter==="owned"?binder.collection.counts:snapshot.counts,filter,group.value,find("type").value,query):
       stashRows(binder,snapshot.counts,"loose","","",query);
     const actions=find("filing");
     actions.hidden=index;
     if(!index){
       const plan=stashPlan(binder,rows);
-      // Sorting is visual only. Auto-place always prefers the best finish.
+      // Sorting is visual only. Plan before changing the finish order.
       orderStacks(rows,stashSort,stashOrder);
       for(const button of actions.children){
         const count=plan[button.dataset.file].size;
@@ -9161,9 +9235,11 @@ void main(){
         button.querySelector("b").textContent=count;
       }
     }
+    const missingSeries=index && filter==="missing" && foilSeries.find(s=>s.id===group.value);
     let shown=rows;
     if(index){
-      const size=9;
+      find("stashcount").textContent=rows.length+(filter==="missing"?" missing":filter==="owned"?" filed":" matches");
+      const size=missingSeries?8:9;
       page=Math.max(0,Math.min(page,Math.ceil(rows.length/size)-1));
       const start=page*size;
       shown=rows.slice(start,start+size);
@@ -9181,16 +9257,20 @@ void main(){
     // Replacing the stacks in one pass preserves the native scroll position.
     // Sort, search and drawer changes reset it before editing the grid.
     clearStacks();
+    grid.classList.toggle("uv-missing-list",!!missingSeries && !!rows.length);
+    find("search").placeholder=missingSeries?"Find a card or number…":"Find a card…";
     const grouped=!index && shown.length>15 && typeof IntersectionObserver!=="undefined";
     const buttons=shown.map(({item,rank,qty,key,slot},i)=>{
-      // Missing on the cover means absent from the book. A loose copy
-      // can still be inspected and placed without granting a new card.
-      const loose=index && !qty && snapshot.counts.get(item.id);
-      if(loose && (!group.value || (group.value==="foil" && loose.best)) && listable(item,loose.best))rank=loose.best;
-      const looseCopy=loose?.byFinish?.[rank]?.length;
-      const status=index?(qty?"Slot "+pocketNumber(slot):looseCopy?"In stash":"Missing"):
+      if(missingSeries){
+        const src=artFor(item).src;
+        return `<button type="button" class="uv-missing-row" data-uv-id="${esc(item.id)}" data-rank="${rank}"
+            aria-label="${esc(label(item))}, missing ${esc(faceName(item,rank))}, ${collectionNumber(item,rank)}">
+          <span>${src?`<img src="${esc(src)}" alt="" draggable="false">`:""}</span>
+          <span>${esc(item.name)}</span><small>${collectionNumber(item,rank)}</small></button>`;
+      }
+      const status=index?(slot!==undefined?"Slot "+pocketNumber(slot):qty?"In stash":"Missing"):
         faceName(item,rank)+" ×"+qty+(slot===undefined?", drag to binder":", extra copy");
-      const badge=index && (qty || looseCopy)?`<span class="uv-stashed">${qty?bookIcon+" "+pocketNumber(slot):"Stash"}</span>`:"";
+      const badge=index && qty?`<span class="uv-stashed">${slot!==undefined?bookIcon+" "+pocketNumber(slot):"Stash"}</span>`:"";
       return `<button type="button" draggable="false" class="uv-slot ${qty?faceRank(item,rank)?"is-foil":"is-owned":""}" data-uv-id="${esc(item.id)}" data-rank="${rank}"
         ${!index?`data-stack-index="${i}" data-print-key="${esc(key)}"`:""} aria-label="${esc(label(item)+", "+status+(isWanted(item)?", on wishlist":""))}">${index?
           card(item,rank)+badge+wantedBadge(item)+(qty>1?`<span class="uv-stack">×${qty}</span>`:""):""}</button>`;
@@ -9202,7 +9282,10 @@ void main(){
       lines.push('<div class="uv-stack-line">'+buttons.slice(i,i+3).join("")+'</div>');
     }
     const noWishes=index && filter==="wanted" && !query && !wantedIds().size;
-    grid.innerHTML=(grouped?lines:buttons).join("") || (noWishes?`<div class="uv-emptytray">${insignia}<b>Your wishlist is empty</b>
+    const complete=!query && !find("type").value && missingSeries;
+    grid.innerHTML=(grouped?lines:buttons).join("") || (complete?`<div class="uv-emptytray">${insignia}<b>${complete.name} complete</b>
+      <p>You own all ${complete.items.length} cards in this finish.</p><button type="button" class="uv-button" data-uv-filter="all">View all</button></div>`:
+      noWishes?`<div class="uv-emptytray">${insignia}<b>Your wishlist is empty</b>
       <p>Open any card and choose Add to wishlist.</p></div>`:
       !index && !query ? emptyCardStash() : `<div class="uv-emptytray">${insignia}<b>No matching cards</b>
       <p>Try a different search.</p><button type="button" class="uv-button" data-v-resetstash>Clear filters</button></div>`);
@@ -9222,17 +9305,17 @@ void main(){
     page=0;filter=scope;find("owned").scrollTop=0;
     find("search").value=find("type").value=find("stashgroup").value="";
   }
-  function openStash(index=false){
+  function openStash(){
     if(turn || dragging || find("main").hidden)return;
-    if(!index && closedBook)toggleBook();
-    resetStash(index && binder.slots.size?"owned":"all");
-    changeTray(index?"index":"cards");
+    if(closedBook)toggleBook();
+    resetStash("all");
+    changeTray("cards");
     find("search").focus({preventScroll:true});
   }
   function closeStash(){
     if(turn || dragging)return;
     changeTray("box");
-    find(closedBook?"index":"deck").focus({preventScroll:true});
+    find(closedBook?"unfold":"deck").focus({preventScroll:true});
   }
   let rewardFeed,rewardRequest,redeeming,nextRewardCheck=0,rewardBoundary=Infinity;
   const rewardNow=feed=>feed.now+(performance.now()-feed.received);
@@ -9317,9 +9400,35 @@ void main(){
       button.querySelector(":scope > em").textContent=have?"Claimed":ready?"Claim":hoursLabel(Math.ceil(s.minutes-elapsed))+" left";
     });
   }
-  // Journal: item-slot sets and pull history. Both are read-only views of
-  // the saved receipts. Nothing here grants cards, credit or packs.
-  let journalTab="sets";
+  // Journal totals include filed and loose cards, once per item and finish.
+  let journalTab="collection";
+  function journalFoils(counts){
+    return foilSeries.map(({id,name,example,rank,items})=>({
+      id,name,example,total:items.length,
+      owned:items.reduce((sum,item)=>sum+Number(!!counts.get(item.id)?.byFinish[rank]?.length),0)
+    }));
+  }
+  function journalCollection(counts){
+    const meter=(owned,total)=>`<progress max="${total}" value="${owned}" aria-hidden="true"></progress>`;
+    const amount=(owned,total)=>`<span class="uv-j-count"><b>${owned}</b> / ${total}</span>`;
+    return `<div class="uv-j-overall">
+        <div><strong>All cards</strong>${amount(counts.size,catalogue.length)}</div>
+        ${meter(counts.size,catalogue.length)}
+        <p>Each card counts once, in any finish.</p>
+      </div>
+      <div class="uv-j-divider">Foil collection</div>
+      ${journalFoils(counts).map(({id,name,example,total,owned})=>{
+        const src=artFor(collectible(example)).src;
+        const action=owned===total?"View collection":"View "+(total-owned)+" missing";
+        return `<button type="button" data-journal-foil="${id}" aria-label="${name}, ${owned} of ${total}. ${action}" title="${action}">
+          <span class="uv-j-print">${src?`<img alt="" src="${esc(src)}" draggable="false">`:""}</span>
+          <span class="uv-j-details"><span><strong>${name}</strong>${amount(owned,total)}</span>${meter(owned,total)}</span>
+          <span class="uv-j-go" aria-hidden="true">${owned===total?"✓":"›"}</span>
+        </button>`;
+      }).join("")}
+      <p>Includes your binder and stash. Each finish counts once per card.</p>
+      <button type="button" class="uv-button" data-journal-browse>Browse collection &nbsp;›</button>`;
+  }
   function closeJournal(){
     changeTray("box");
     find("journal").focus({preventScroll:true});
@@ -9327,12 +9436,16 @@ void main(){
   // A set is every collectible card of one item type. A paused card only
   // counts once it is owned, so a set can always be completed.
   const collectionSets=counts=>setsFor(pool.values(),id=>counts.has(id),pausedDrops);
-  function openSet(type){
+  function openCollection(type="",finish=""){
     if(turn || dragging || find("main").hidden)return;
     if(closedBook)toggleBook();
-    resetStash("all");
+    const series=foilSeries.find(s=>s.id===finish);
+    const missing=series?.items.some(item=>!snapshot.counts.get(item.id)?.byFinish[series.rank]?.length);
+    resetStash(missing?"missing":"all");
     find("type").value=type;
+    find("stashgroup").value=finish;
     changeTray("index");
+    find("search").focus({preventScroll:true});
   }
   // Every opened receipt, newest first. Old single-card rewards count as one card.
   function pullHistory(){
@@ -9365,10 +9478,16 @@ void main(){
     const body=find("journalbody");
     for(const tab of find("journalpanel").querySelectorAll("[data-journal-tab]"))
       tab.setAttribute("aria-pressed",String(tab.dataset.journalTab===journalTab));
+    body.classList.toggle("uv-j-collection",journalTab==="collection");
+    if(journalTab==="collection"){
+      find("journalsummary").textContent="";
+      body.innerHTML=journalCollection(snapshot.counts);
+      return;
+    }
     if(journalTab==="sets"){
       const sets=collectionSets(snapshot.counts),done=sets.filter(s=>s.owned===s.total).length;
       find("journalsummary").textContent=done+" / "+sets.length+" sets complete";
-      body.innerHTML='<p class="uv-journal-note">Collect every card of an item type to complete its set. Any finish counts. Choose a set to see its cards.</p>'+
+      body.innerHTML='<p class="uv-journal-note">Each item counts once in any finish, in your binder or stash. Choose a set to see its cards.</p>'+
         '<div class="uv-sets">'+sets.map(s=>{
           const complete=s.owned===s.total;
           return `<button type="button" class="uv-set${complete?" is-complete":""}" data-journal-set="${esc(s.type)}"
@@ -9453,13 +9572,12 @@ void main(){
     bindSleeves();
     find("latch").onclick=toggleBook;
     find("list").addEventListener("click",e=>{
-      if(e.target.closest("[data-v-index]"))tray==="index"?closeStash():openStash(true);
-      else if(e.target.closest("[data-v-unfold]"))toggleBook();
+      if(e.target.closest("[data-v-unfold]"))toggleBook();
     });
     find("stashclose").onclick=closeStash;
     for(const button of find("stashsort").children)button.onclick=()=>toggleStashOrder(button.dataset.sort);
     for(const button of find("filing").children)button.onclick=()=>arrangeStash(button.dataset.file);
-    find("stashgroup").onchange=()=>{page=0;paintOwned();};
+    find("stashgroup").onchange=()=>{page=0;find("owned").scrollTop=0;paintOwned();};
     find("booksearch").oninput=()=>filterBinder();
     find("bookprice").onchange=find("bookfinish").onchange=()=>filterBinder();
     find("bookclear").onclick=()=>{filterBinder(true);find("bookprice").focus({preventScroll:true});};
@@ -9511,11 +9629,15 @@ void main(){
       const tab=event.target.closest("[data-journal-tab]");
       if(tab){
         journalTab=tab.dataset.journalTab;
+        find("journalbody").scrollTop=0;
         paintJournal();
         return;
       }
       const set=event.target.closest("[data-journal-set]");
-      if(set)openSet(set.dataset.journalSet);
+      if(set)return openCollection(set.dataset.journalSet);
+      const foil=event.target.closest("[data-journal-foil]");
+      if(foil)return openCollection("",foil.dataset.journalFoil);
+      if(event.target.closest("[data-journal-browse]"))openCollection();
     });
     const code=find("welcomecode"),note=find("welcomenote");
     code.oninput=()=>{note.textContent="";code.removeAttribute("aria-invalid");};
@@ -9736,7 +9858,7 @@ void main(){
       panel.style.left=left+"px";
       panel.style.top=top+"px";
       panel.style.width=width+"px";
-      panel.style.maxHeight=Math.max(260,host.height-top-12)+"px";
+      panel.style.maxHeight=Math.max(260,host.height-top-(name==="journalpanel"?32:12))+"px";
     }
   }
   const wideTable=()=>typeof matchMedia!=="function" || matchMedia("(min-width:651px)").matches;
@@ -9749,7 +9871,6 @@ void main(){
     find("stashnav").hidden=!index;
     find("checktabs").hidden=find("type").hidden=find("stashgroup").hidden=!index;
     find("stashsort").hidden=index;
-    find("index").setAttribute("aria-expanded",String(index));
     const rewards=tray==="rewards",journal=tray==="journal";
     // On wide windows Rewards and Journal drop down under their buttons over
     // the table, so the binder does not shrink or move.
@@ -10264,7 +10385,8 @@ void main(){
             <span data-v-journalsummary></span><button type="button" data-v-journalclose aria-label="Close journal">×</button>
           </div>
           <div class="uv-tabs uv-stash-tabs" role="group" aria-label="Journal section">
-            <button type="button" data-journal-tab="sets" aria-pressed="true">Sets</button>
+            <button type="button" data-journal-tab="collection" aria-pressed="true">Collection</button>
+            <button type="button" data-journal-tab="sets" aria-pressed="false">Sets</button>
             <button type="button" data-journal-tab="history" aria-pressed="false">Pull history</button>
           </div>
           <div class="uv-journal-body" data-v-journalbody></div>
@@ -10329,11 +10451,11 @@ void main(){
             </div>
             <div class="uv-filing" data-v-filing role="group" aria-label="Organise matching cards in the stash">
               <button type="button" class="uv-button uv-count-action" data-file="place"
-                title="Fill empty binder pockets with the best copy of each missing card in your search results.">
+                title="File the best regular copy and a separate Vampire Foil for each matching card. Only empty pockets are filled.">
                 ${bookIcon} Auto-place <b>0</b>
               </button>
               <button type="button" class="uv-button uv-count-action" data-file="upgrade"
-                title="Replace matching Standards in the binder with your best foils. The Standards go back to the stash.">
+                title="Replace matching Standards with your best non-Vampire foils. The Standards go back to the stash.">
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 13l8-8 8 8M4 20l8-8 8 8"/></svg>
                 Upgrade Standard <b>0</b>
               </button>
@@ -10614,7 +10736,6 @@ void main(){
           <div><div class="uv-label">SSE · Card collection</div><h3 id="uv-shop-heading">Card shop</h3></div>
           <div class="uv-tabs" data-v-shopnav aria-label="Card shop">
             <button type="button" data-v-buymode>Packs</button>
-            <button type="button" data-v-odds>Drop rates</button>
             <button type="button" data-v-bountymode>Bounty Board</button>
             <button type="button" data-v-sellmode>Sell cards</button>
           </div>
@@ -10652,7 +10773,7 @@ void main(){
           </section>
           <section class="uv-product-view" data-v-product aria-label="Inspect pack" hidden></section>
           <div class="uv-shop-tools" data-v-shoptools>
-            <button type="button" class="uv-button uv-count-action" data-v-cowopen>CoW pack preview</button>
+            <button type="button" class="uv-button uv-count-action" data-v-odds>Drop rates</button>
             <button type="button" class="uv-button uv-count-action" data-v-exchange>
               <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><rect x="7" y="3" width="10" height="13" rx="1"/><path d="M5 5 1 6l3 12 8-1M9 10h6m-2-2 2 2-2 2"/></svg>
               Trade duplicates <b data-v-dupecount></b>
@@ -10699,10 +10820,6 @@ void main(){
     wireBinder();
     wireShop();
     bindPriceCheck();
-    find("odds").onclick=()=>{
-      if(shop?.product)rateProduct=rateProducts.find(p=>p.id===shop.product.id);
-      closeShop();showRates(true);
-    };
     find("rateunit").onchange=tierOdds;
     find("ratepacks").onclick=e=>{
       const button=e.target.closest("button[data-rate-pack]");
@@ -10860,8 +10977,8 @@ void main(){
       if (tooltipTarget) hideHint();
       else showHint(find("stage"));
     };
-    find("prev").onclick=()=>{page--;paintOwned();};
-    find("next").onclick=()=>{page++;paintOwned();};
+    find("prev").onclick=()=>{page--;find("owned").scrollTop=0;paintOwned();};
+    find("next").onclick=()=>{page++;find("owned").scrollTop=0;paintOwned();};
     find("search").oninput=find("type").onchange=()=>{page=0;find("owned").scrollTop=0;paintOwned();};
     dialog.addEventListener("click",event=>{
       if(event.target.matches(".uv-ornament"))return swingOrnament(event.target);
@@ -11054,7 +11171,8 @@ void main(){
     press?.dispose();
     press=pendingPrints=undefined;
     discardFilm();
-    wrapperImages=null;
+    wrapperImages=cowSheet=null;
+    for(const plate of wrapperPlates.values())plate.label=null;
     packMesh=null;
     bitmaps.clear();
     sheets.clear();

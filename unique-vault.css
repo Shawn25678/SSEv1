@@ -2682,6 +2682,57 @@
 #unique-vault .uv-journal-body {overflow-y:auto;min-height:0;padding:2px 4px 6px;scrollbar-gutter:stable}
 #unique-vault .uv-journal-body h4 {margin:12px 0 6px;color:#e8c98f;font:600 14px var(--uv-display);letter-spacing:.04em}
 #unique-vault .uv-journal-note {margin:6px 0 10px;font-size:12px;line-height:1.4;color:#c5ac93}
+#unique-vault .uv-j-collection {padding:0 4px;scrollbar-gutter:auto}
+#unique-vault .uv-j-overall {padding:7px 3px 0;--low:#bd823e;--tint:#ffdf9d}
+#unique-vault :is(.uv-j-overall>div,.uv-j-details>span) {display:flex;justify-content:space-between;align-items:baseline;gap:5px}
+#unique-vault .uv-j-overall strong {color:#ffe7bd;font:19px Georgia,serif}
+#unique-vault .uv-j-count {white-space:nowrap;font-size:15px;font-variant-numeric:tabular-nums;color:#b5a189}
+#unique-vault .uv-j-count b {font-size:17px;color:#ffebc9;font-weight:600}
+#unique-vault .uv-j-collection progress {display:block;appearance:none;width:100%;height:5px;box-shadow:0 -1px 1px #070504,0 1px #b07c4336;margin-top:8px}
+#unique-vault .uv-j-collection progress::-webkit-progress-bar {background:#372d24}
+#unique-vault .uv-j-collection progress::-webkit-progress-value {background:linear-gradient(to right,var(--low),var(--tint))}
+#unique-vault .uv-j-collection p {margin:8px 0 0;font-size:13px;line-height:1.35;color:#c3af98}
+#unique-vault .uv-j-divider {margin:15px 0 8px;display:flex;align-items:center;gap:10px;color:#d6aa71;font:600 12px var(--uv-display);letter-spacing:2px;text-transform:uppercase}
+#unique-vault .uv-j-divider::before,#unique-vault .uv-j-divider::after {content:"";flex:1;height:1px;background:linear-gradient(90deg,transparent,#99643a)}
+#unique-vault .uv-j-divider::after {transform:scaleX(-1)}
+#unique-vault [data-journal-foil=holo] {--tint:#90dbf3;--low:#2c5782}
+#unique-vault [data-journal-foil=vampire] {--tint:#ff8f80;--low:#a0172a}
+#unique-vault [data-journal-foil=corrupted] {--tint:#e7a3dd;--low:#7b3048}
+#unique-vault [data-journal-foil=gold] {--tint:#f6c164;--low:#a76116}
+#unique-vault [data-journal-foil=mirror] {--tint:#bcbfff;--low:#5655a1}
+#unique-vault [data-journal-foil] {
+  display:grid;width:100%;align-items:center;grid-template-columns:42px minmax(0,1fr) 12px;
+  gap:12px;padding:6px 10px;margin-top:5px;text-align:left;cursor:pointer;
+  background:linear-gradient(95deg,color-mix(in srgb,var(--low) 20%,transparent),#15100d 62%);
+  border:1px solid #493321;border-radius:3px;
+}
+#unique-vault [data-journal-foil]:is(:hover,:focus-visible) {border-color:var(--tint);filter:brightness(1.15)}
+#unique-vault .uv-j-details strong {font:17px Georgia,serif;color:#ffe7c4}
+#unique-vault .uv-j-print {
+  display:grid;place-items:center;width:34px;height:48px;border:1px solid var(--tint);border-radius:2px;
+  background:linear-gradient(125deg,#0007,transparent 32%,#fffeee44 38%,#eeeeff11 50%,transparent 54%,#0007),radial-gradient(ellipse at center,var(--low),#131119 90%);
+  box-shadow:inset 0 0 0 2px #160f0c,inset 0 0 0 3px var(--low),0 2px 5px black;margin:auto;
+}
+#unique-vault [data-journal-foil=vampire] .uv-j-print {background:radial-gradient(circle at 33% 32%,#ff825a 0 12%,transparent 15%),linear-gradient(#350311,#cd2438,#170005)}
+#unique-vault [data-journal-foil=corrupted] .uv-j-print {background:linear-gradient(126deg,#200511,#ae2336 35%,#362745 65%,#100b15)}
+#unique-vault .uv-j-print img {width:26px;height:37px;object-fit:contain;filter:drop-shadow(0 2px 1px black)}
+#unique-vault .uv-j-go {font:23px Georgia,serif;color:#c29a66}
+#unique-vault .uv-j-collection>p {margin:12px 1px 11px}
+#unique-vault [data-journal-browse] {display:block;width:100%;font-size:15px;min-height:33px}
+@container (max-width:350px) {
+  #unique-vault [data-journal-foil] {gap:6px;padding-inline:6px;grid-template-columns:35px minmax(0,1fr) 10px}
+  #unique-vault .uv-j-details strong {font-size:15px}
+  #unique-vault .uv-j-count,#unique-vault .uv-j-count b {font-size:14px}
+}
+@media (max-height:800px) {
+  #unique-vault [data-journal-foil] {padding-block:3px;margin-top:4px}
+  #unique-vault .uv-j-collection p {font-size:12px;margin-block:5px}
+  #unique-vault .uv-j-overall {padding-block:0}
+  #unique-vault .uv-stash.uv-journal {gap:6px;padding:12px 16px}
+  #unique-vault .uv-j-print {width:28px;height:38px}
+  #unique-vault .uv-j-print img {width:22px;height:30px}
+  #unique-vault .uv-j-divider {margin:9px 0 6px}
+}
 #unique-vault .uv-sets {display:grid;gap:5px}
 #unique-vault .uv-set {display:grid;grid-template-columns:minmax(0,1fr) 84px 58px;align-items:center;gap:9px;padding:7px 9px;text-align:left;
   background:#150e0980;border:1px solid #94643255;color:#e6ca9d;font-size:13px;cursor:pointer}
@@ -4270,6 +4321,19 @@
   box-shadow:inset 0 0 12px #0008;background:radial-gradient(ellipse,#32261b,#0e0b0a);
 }
 #unique-vault .uv-stash-grid.uv-binder {grid-template:repeat(3,minmax(0,1fr))/repeat(3,minmax(0,1fr));gap:9px}
+#unique-vault .uv-stash-grid.uv-missing-list {
+  grid-template:repeat(8,minmax(32px,1fr))/minmax(0,1fr);gap:3px;place-items:stretch;
+  padding:4px;overflow-y:auto;scrollbar-color:#906638 #19100b;
+}
+#unique-vault .uv-missing-row {
+  display:grid;grid-template-columns:30px minmax(0,1fr) auto;gap:8px;align-items:center;
+  padding:0 8px 0 3px;border:1px solid #71513066;background:#160f0bb5;color:#f0d6ae;
+  text-align:left;cursor:pointer;font-size:14px;
+}
+#unique-vault .uv-missing-row:is(:hover,:focus-visible) {border-color:#ddb471;background:#342318}
+#unique-vault .uv-missing-row img {display:block;width:30px;height:30px;object-fit:contain}
+#unique-vault .uv-missing-row span:nth-child(2) {line-height:1.1;white-space:normal;overflow-wrap:anywhere}
+#unique-vault .uv-missing-row small {font-size:12px;color:#d2b088;font-variant-numeric:tabular-nums}
 #unique-vault .uv-stash-grid .uv-slot {
   width:min(100%,calc((100cqh - 15px)/4));height:auto;aspect-ratio:1;
 }
@@ -4790,42 +4854,11 @@
 #unique-vault .uv-caps i:nth-child(4) {bottom:1%;right:1%;scale:-1 -1}
 #unique-vault [data-v-unfold] {position:absolute;inset:0;width:100%;height:100%;mix-blend-mode:screen;border-radius:inherit}
 #unique-vault .uv-emboss {
-  position:absolute;top:10%;left:16%;width:76%;height:49%;display:block;
+  position:absolute;top:27%;left:19%;width:70%;height:46%;display:block;
   background:url("art/unique-pack-back.jpg") center / 162% auto no-repeat;
   mask-image:radial-gradient(ellipse 55% 54%,black 72%,transparent);
   filter:contrast(1.13) saturate(1.14);
 }
-/* Small hot-stamped title and fine inlaid divider pressed into the fabric. */
-#unique-vault .uv-bookface [data-v-index] {
- position:absolute;left:20%;right:11.5%;display:grid;align-content:center;justify-items:center;
- bottom:12.2%;height:31.6%;gap:1.4cqw;
- background:radial-gradient(ellipse,#1309073b,transparent 70%);padding:0;
- border:0;outline:0;box-shadow:none;color:#e1ae79;
- text-shadow:0 -1px 1px #130801,0 1px 1px #170e09,0 2px 2px #130804;
-}
-#unique-vault .uv-bookface [data-v-index]::before,
-#unique-vault .uv-bookface [data-v-index]::after {
- content:"";height:2.6cqw;width:82%;display:block;position:absolute;left:9%;top:1.9%;
- background:linear-gradient(90deg,transparent,#9f6740 14%,#dda873 42%,transparent 46% 54%,#daa16e 58%,#9f6740 86%,transparent) 50% / 100% 1px no-repeat,
- linear-gradient(45deg,#613619,#ffce8d,#67381f) 50% / 2.6cqw 2.6cqw no-repeat;
- clip-path:polygon(0 48%,46% 44%,48% 42%,50% 2%,52% 42%,54% 44%,100% 48%,100% 60%,52% 60%,50% 98%,48% 60%,0 60%);
- opacity:.95;
-}
-#unique-vault .uv-bookface [data-v-index]::after {top:auto;bottom:1.9%;transform:rotate(180deg)}
-#unique-vault .uv-bookface .uv-front-title {
- font:600 5.1cqw/1.15 Georgia,serif;text-transform:uppercase;letter-spacing:.145em;
- background:linear-gradient(#945837,#ffce93 40%,#bf8055 71%,#f5bd80);
- color:transparent;background-clip:text;text-shadow:none;filter:drop-shadow(0 -1px 1px #080303);
-}
-#unique-vault .uv-bookface .uv-front-count {font:normal 4.7cqw/1.2 Georgia,serif;color:#edc798;letter-spacing:.03em}
-#unique-vault .uv-bookface .uv-front-count :is(span,small) {font:normal 3.55cqw/1.15 Georgia,serif;color:#deb989;letter-spacing:.04em;font-variant:small-caps}
-#unique-vault .uv-bookface [data-v-index] progress {display:block;width:61%;height:max(2px,.73cqw);background:none;box-shadow:0 1px #edbc7736}
-#unique-vault .uv-bookface [data-v-index] progress::-webkit-progress-bar {background:#0e0907a8}
-#unique-vault .uv-bookface [data-v-index] progress::-webkit-progress-value {background:linear-gradient(90deg,#956237,#eeb681)}
-#unique-vault .uv-bookface [data-v-index] progress:last-child::-webkit-progress-value {background:linear-gradient(90deg,#958aaf,#efdbbd,#8ed2d1)}
-#unique-vault .uv-bookface [data-v-index]:is(:hover,:focus-visible,[aria-expanded=true]) {background:radial-gradient(ellipse,#a0682d30,transparent 73%)}
-#unique-vault .uv-bookface [data-v-index]:is(:hover,:focus-visible,[aria-expanded=true]) .uv-front-title {filter:brightness(1.23) drop-shadow(0 0 4px #c58a4760)}
-#unique-vault .uv-bookface [data-v-index]:focus-visible {outline:1px dashed #e6bd8f;outline-offset:3px}
 #unique-vault .uv-stash.uv-checklist {grid-template-rows:auto auto auto minmax(0,1fr) auto}
 #unique-vault .uv-stash .uv-stash-nav {justify-content:center}
 #unique-vault .uv-stash .uv-pages {gap:18px}
@@ -4928,9 +4961,13 @@
 #unique-vault .uv-album .uv-pack-icon:not(.uv-has-box):has(.uv-loose-pack:nth-child(4)) {
   width:min(68%,22cqh,153px);margin-bottom:clamp(18px,5cqh,42px)
 }
-#unique-vault :is(.uv-loose-pack,.uv-product-art) .uv-table-print {
+#unique-vault :is(.uv-loose-pack,.uv-product-art,.uv-foil-front) .uv-table-print {
   position:absolute;pointer-events:none;left:-18%;top:-14.2%;width:136%;height:128.4%;
 }
+/* A sealed pack uses the finished print while the mesh warms up. Keep the
+   tear mask and crimp, but don't layer a second logo or sheen over it. */
+#unique-vault .uv-ripper .uv-foil-front:has(.uv-table-print) > :not(.uv-table-print),
+#unique-vault .uv-ripper .uv-foil-front:has(.uv-table-print)::after {display:none}
 #unique-vault :is(.uv-album .uv-loose-pack,.uv-product-art):has(.uv-table-print) {box-shadow:none}
 #unique-vault :is(.uv-loose-pack,.uv-product-art):has(.uv-table-print)::after {display:none}
 #unique-vault :is(.uv-loose-pack,.uv-product-art):has(.uv-table-print) .uv-wrapper-art {display:none}
@@ -5065,6 +5102,7 @@
  background:radial-gradient(ellipse at 35% -20%,#61331658,transparent 74%),linear-gradient(#0d0b0be0,#100e0ff2),var(--uv-cloth) center/192px;
 }
 #unique-vault .uv-stash {padding:22px}
+#unique-vault .uv-stash.uv-journal {padding:14px 16px}
 #unique-vault .uv-shop footer {padding-inline:32px}
 #unique-vault .uv-currency-grid button,#unique-vault .uv-offers article {border-radius:4px}
 #unique-vault .uv-shop .uv-offers article {box-shadow:inset 0 0 0 2px #110806,inset 0 0 0 3px #ae754920,0 3px 9px #0009}
@@ -5231,11 +5269,11 @@ body.cards-only #unique-vault .uv-packs[data-step="cards"] .uv-pack-body {
 /* The same print is used on the shop shelf, stash and interactive wrapper. */
 #unique-vault :is([data-v-cow],[data-pack=cow]) .uv-foil-front .uv-wrap-image {
   background:linear-gradient(90deg,#06030b77,transparent 8% 92%,#06030b77),
-    var(--cow-front,url("art/unique-vault-cow-panel.webp")) 48.8% center/173% 100% no-repeat;
+    url("art/unique-vault-cow-panel.webp") 48.8% center/173% 100% no-repeat;
 }
 #unique-vault :is([data-v-cow],[data-pack=cow]) .uv-foil-front .uv-wrap-image::after{content:"";position:absolute;inset:0;background:var(--etch) left center/200% 118%}
 #unique-vault :is([data-v-cow],[data-pack=cow]) :is(.uv-wrapper-art,.uv-rip-cap){background:#23070f}
-@container (min-width:790px){
+@container (790px <= width < 1000px){
   #unique-vault .uv-offers:has(>[data-pack=cow]){grid-template-rows:92px;grid-auto-rows:minmax(173px,1fr)}
   #unique-vault .uv-offers:has(>[data-pack=jester]){grid-template-rows:92px 66px}
   #unique-vault .uv-offers article[data-pack=cow]{
@@ -5251,23 +5289,62 @@ body.cards-only #unique-vault .uv-packs[data-step="cards"] .uv-pack-body {
   #unique-vault .uv-shop-packs:has([data-pack=cow]){min-height:481px}
   #unique-vault .uv-shop-packs:has([data-pack=jester]){min-height:555px}
 }
-@container (min-width:1060px){
-  /* Keep the one-time gift beside CoW so the regular shelf stays in view. */
-  #unique-vault .uv-shop-packs:has([data-pack=jester]){min-height:473px}
-  #unique-vault .uv-offers:has(>[data-pack=jester]){grid-template-rows:86px}
-  #unique-vault .uv-offers:has(>[data-pack=jester]) article[data-pack=cow]{
-    grid-column:1/3;grid-template-columns:72px minmax(130px,1fr) 92px 155px minmax(130px,1fr);grid-template-rows:1fr 1fr;gap:0 9px;
-    & :is(.uv-unit-price,.uv-button,.uv-pack-options){grid-row:1/3}
-    & h4{grid-column:2;grid-row:1;align-self:end}
-    & strong{grid-column:2;grid-row:2;align-self:start;font-size:13px}
-    & .uv-preview-pack{grid-row:1/3}
-  }
-  #unique-vault .uv-offers article[data-pack=jester]{
-    grid-column:3;grid-template-columns:61px 1fr minmax(116px,36%);grid-template-rows:1fr 1fr;gap:0 5px;
-    & .uv-unit-price{display:none}
-    & :is(.uv-preview-pack,.uv-button){grid-row:1/3}
-    & h4{grid-column:2;grid-row:1;align-self:end}
-    & strong{grid-column:2;grid-row:2;align-self:start}
+#unique-vault [data-v-productrates] {margin-inline-start:10px;font-size:14px}
+#unique-vault .uv-shop:has([data-v-stock]:not([hidden])) {height:min(802px,93vh)}
+/* The free 67 Pack shares the featured column until it is claimed. */
+@container (min-width:1000px) {
+  #unique-vault .uv-shop-packs {min-height:486px}
+  #unique-vault .uv-offers:has(>[data-pack=cow]) {
+    --gift-space:0px;
+    grid-template-columns:1.04fr repeat(3,minmax(0,1fr));
+    grid-template-rows:repeat(2,minmax(0,1fr));
+    gap:clamp(6px,1.5cqh,10px);
+    &:has(>[data-pack=jester]) {--gift-space:clamp(94px,18cqh,116px)}
+    & article[data-pack] {
+      grid-template-columns:minmax(88px,1fr) minmax(0,1.38fr);
+      grid-template-rows:clamp(26px,5.6cqh,37px) minmax(0,1fr) 21px clamp(36px,6.5cqh,42px) 44px;
+      gap:0 5px;padding:5px clamp(6px,1cqw,12px);
+      background:radial-gradient(ellipse 75% 90% at 13% 48%,var(--wash),transparent 95%),linear-gradient(#211b1a44,#100e11),#120e0f;
+      &::before {opacity:.4}
+      & h4 {grid-area:1/1/2/3;align-self:center;font:normal clamp(19px,3.6cqh,23px) Georgia,serif;text-shadow:0 2px 4px black}
+      & .uv-preview-pack {grid-area:2/1/3/3}
+      & .uv-preview-pack svg {width:21px;height:21px;top:4px}
+      & .uv-product-art {width:min(83cqw,51cqh)}
+      & >strong {grid-area:3/1/4/3;align-self:center;color:var(--metal-light);font:600 clamp(12px,1.22cqw,14px) "Segoe UI",sans-serif;margin:0}
+      & .uv-unit-price {grid-area:4/1;margin:0}
+      & >.uv-button {grid-area:4/2;width:100%;min-height:32px;padding:4px 2px;font-size:clamp(13px,1.32cqw,15px)}
+      & .uv-pack-options {grid-area:5/1/6/3;align-self:stretch;width:100%;justify-content:center;padding:0;border-top:1px solid #b28b6033;gap:3px}
+      & .uv-unseal {margin:0;height:23px;padding:1px 9px}
+      & .uv-pack-options small {margin:0;height:auto}
+    }
+    & [data-pack=booster] .uv-product-art {width:min(43cqw,64cqh)}
+    & article[data-pack=cow] {
+      --metal-light:#ffb2a0;--wash:#751427;--aura:#ea5b57;
+      grid-area:1/1/3/2;margin-bottom:var(--gift-space);padding:10px 15px;
+      grid-template-columns:1fr;grid-template-rows:24px 42px minmax(0,1fr) 32px 36px 44px 46px;
+      border-color:#df7250;
+      background:linear-gradient(#1a0007cc,#24010866,#120407 80%),url("art/unique-vault-cow-panel.webp") 74% 50%/cover;
+      &::before {display:none}
+      &::after {content:"◆  BLOODMOON  ◆";grid-area:1/1;letter-spacing:3px;font:600 11px "Segoe UI",sans-serif;color:#ffbc83}
+      & h4 {grid-area:2/1;font-size:clamp(26px,5cqh,32px)}
+      & .uv-preview-pack {grid-area:3/1}
+      & .uv-preview-pack svg {left:12%;top:6px}
+      & >strong {grid-area:4/1;font-size:clamp(13px,1.36cqw,16px)}
+      & .uv-unit-price {grid-area:5/1}
+      & >.uv-button {grid-area:6/1;min-height:38px}
+      & .uv-pack-options {grid-area:7/1;border:none}
+    }
+    & article[data-pack=jester] {
+      grid-area:2/1;align-self:end;height:calc(var(--gift-space) - 10px);box-sizing:border-box;
+      grid-template-columns:27% 1fr;grid-template-rows:1fr 18px 38px;
+      background:linear-gradient(135deg,#0e3e36,#091819);
+      & .uv-preview-pack {grid-area:1/1/4/2}
+      & .uv-preview-pack svg {left:-6px;top:0}
+      & h4 {grid-area:1/2}
+      & >strong {grid-area:2/2}
+      & >.uv-button {grid-area:3/2}
+      & .uv-unit-price {display:none}
+    }
   }
 }
 #unique-vault .uv-card[data-print=vampire]:not(.uv-printed) {

@@ -22,7 +22,7 @@ vm.runInContext(app.slice(app.indexOf("function recordBossKill("),app.indexOf("a
 const active=app.indexOf("function activeGame()");
 vm.runInContext(app.slice(active,app.indexOf("\n}",active)+2),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
-  "loadCatalog(); window.test={specialOnly, inventory, recentStash, readBinder, binderSpreads, stashBinder, binderCollection, stashRows, filteredSlots, matchesLabel, fileStash, changeBinder, collectPack, tradeCopies, sleeveFor, sleeveFitFor, setSleeve, loaderFor, planSleeve, claimSleeve, CARD_SLEEVES, redeemReward};"),ctx);
+  "loadCatalog(); window.test={specialOnly, inventory, recentStash, readBinder, binderSpreads, stashBinder, binderCollection, stashRows, filteredSlots, matchesLabel, fileStash, changeBinder, collectPack, tradeCopies, sleeveFor, sleeveFitFor, setSleeve, loaderFor, planSleeve, claimSleeve, CARD_SLEEVES, redeemReward, collectionSets, vampireIds, hasUpgrade, saleLimit, journalFoils};"),ctx);
 const test=ctx.window.test;
 const inventory=()=>test.inventory(ctx.collectionReceipts());
 const book=()=>test.readBinder(inventory().counts);
@@ -408,6 +408,93 @@ ctx.state.poe2Cards.packs=[receipt("holo",94)];
 assert.deepEqual(Object.fromEntries(test.fileStash("upgrade")),{14:holo});
 assert.equal(stacks("loose","standard")[0].qty,2);
 console.log("PASS stash auto-placement, best finish, filtering, manual duplicates and in-place upgrades.");
+
+// A Vampire is collected alongside the normal finish ladder, in either order.
+{
+  const vf="Adonias_Ego/vampire",plain="Adonias_Ego/standard",shine="Adonias_Ego/holo";
+  const setup=(finishes,slots={})=>{
+    const packs=finishes.map((finish,i)=>{
+      const row=receipt(finish,120+i);
+      row.uniqueBox.item="Adonias_Ego";
+      return row;
+    });
+    ctx.state={activeGame:"poe2",poe2CardsEnabled:true,logs:[],poe2Cards:{packs,slots}};
+  };
+  const progress=()=>test.binderCollection(book());
+  const wands=()=>test.collectionSets(inventory().counts).find(s=>s.type==="Wands").owned;
+  assert.equal(test.vampireIds.size,501);
+  for(const finish of ["standard","holo","gold","corrupted","vampire"]){
+    setup([finish,finish]);
+    assert.equal(wands(),1);
+    assert.equal(test.fileStash("place").size,1);
+    assert.equal(progress().foilCards,Number(finish!=="standard"));
+    assert.equal(progress().foilTotal,1029);
+  }
+  setup(["standard","vampire","vampire"],{6:plain});
+  assert.equal(test.fileStash("upgrade").size,0);
+  assert.equal(test.fileStash("place","not a match").size,0);
+  const stock=inventory().counts.get("Adonias_Ego");
+  assert.equal(test.saleLimit({count:1,filed:0,rank:0,hasFoil:test.hasUpgrade(stock)},"spare"),0);
+  assert.deepEqual(Object.fromEntries(test.fileStash("place","adonia")),{0:vf});
+  reload();
+  assert.equal(book().slots.get(6),plain);
+  assert.equal(test.fileStash("place").size,0);
+  assert(place(7,vf));
+  assert.equal(progress().foilCards,1);
+  assert.equal(wands(),1);
+  setup(["vampire","standard","holo"],{5:vf});
+  assert.deepEqual(Object.fromEntries(test.fileStash("place")),{0:shine});
+  assert.equal(book().slots.get(5),vf);
+  setup(["vampire","standard"],{5:vf});
+  assert.deepEqual(Object.fromEntries(test.fileStash("place")),{0:plain});
+  setup(["vampire","standard","holo"],{4:plain,5:vf});
+  assert.deepEqual(Object.fromEntries(test.fileStash("upgrade")),{4:shine});
+  assert.equal(book().slots.get(5),vf);
+  setup(["standard","holo","vampire","vampire"]);
+  ctx.state.activeGame="poe1";
+  const before=JSON.stringify(ctx.state);
+  assert.equal(test.fileStash("place").size,0);
+  assert.equal(test.fileStash("upgrade").size,0);
+  assert.equal(JSON.stringify(ctx.state),before);
+  ctx.state.activeGame="poe2";
+  const original=JSON.stringify(ctx.state.poe2Cards.packs);
+  assert.deepEqual(new Set(test.fileStash("place").values()),new Set([shine,vf]));
+  reload();
+  assert.equal(test.fileStash("place").size,0);
+  assert.equal(progress().counts.size,1);
+  assert.equal(progress().foilCards,2);
+  assert.equal(JSON.stringify(ctx.state.poe2Cards.packs),original);
+  assert.equal(wands(),1);
+}
+console.log("PASS independent Vampire filing, duplicate protection, upgrades, cover, Journal and PoE 1 isolation.");
+
+// Counts and missing rows must agree for each finish, even with only loose
+// copies. Special-only items, the promo and currency cannot be Vaaled.
+{
+  const totals={holo:513,vampire:501,corrupted:513,gold:13,mirror:2};
+  const counts=new Map();
+  const checklist=id=>test.stashRows(book(),counts,"missing",id,"","");
+  assert.deepEqual(Object.fromEntries(test.journalFoils(counts).map(s=>[s.id,s.total])),totals);
+  for(const [id,n] of Object.entries(totals)){
+    const rows=checklist(id);
+    assert.equal(rows.length,n);
+    assert.equal(new Set(rows.map(r=>r.item.id)).size,n);
+    if(id==="corrupted")assert(rows.every(r=>!r.item.bonus && !test.specialOnly.includes(r.item.id) && r.rank===3));
+    for(const {item,rank} of rows){
+      if(!counts.has(item.id))counts.set(item.id,{byFinish:[]});
+      counts.get(item.id).byFinish[rank]=[{},{}];
+    }
+    assert.equal(checklist(id).length,0);
+    assert.equal(test.journalFoils(counts).find(s=>s.id===id).owned,n);
+  }
+  counts.clear();
+  counts.set("Adonias_Ego",{byFinish:[[],[{}]]});
+  assert.equal(test.stashRows(book(),counts,"missing","vampire","","vf003")[0].item.id,"Adonias_Ego");
+  assert(!checklist("holo").some(r=>r.item.id==="Adonias_Ego"));
+  counts.get("Adonias_Ego").byFinish[4]=[{},{}];
+  assert.equal(test.stashRows(book(),counts,"missing","vampire","","vf003").length,0);
+}
+console.log("PASS Journal totals and missing lists for all five foil finishes, duplicates and VF serial search.");
 
 // Code-only designs cannot be earned by time or a normal claim. They
 // preserve old fits, allow multiple cards, and redeem once per collection.
