@@ -111,6 +111,15 @@ async function testPendingRequests() {
   assert.equal(trade.overlayLogDrop('', drop.id).drop, drop);
 
   waiting.enabled = true;
+  trade.tradeRate.readyAt = Date.now() + 185000;
+  await check();
+  assert.equal(searches.length, 0, 'Long cooldown does not spend requests');
+  assert.equal(waiting.length, 0, 'No stale lookup queued for later');
+  assert.equal(drop.quoteTried, false, 'Retry remains available');
+  assert.equal(drop.quoting, undefined);
+  assert.equal(drop.quote.error, 'Trade cooldown');
+  delete drop.quote;
+  trade.tradeRate.readyAt = Date.now() + 2000;
   const queued = check();
   trade.applyDropRarity(null, drop, 'magic');
   waiting.shift()();

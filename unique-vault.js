@@ -6496,7 +6496,7 @@ void main(){
     const sell=find("sellprint"),check=find("checkunid"),price=find("printvalue");
     const offer=offerFor(item,index);
     const gap=needsCardLookup(item) && packTradeState(item);
-    check.hidden=!gap?.blocked || gap.pending || Math.max(gap.retryAt,cardTradeStart())>Date.now();
+    check.hidden=!gap?.blocked || gap.pending || Math.max(gap.retryAt,cardTradeStart(false))>Date.now();
     check.title="Check "+label(item)+" price";
     const quantity=view.sellCount??1;
     sell.disabled=!quantity || !!offer.unavailable;

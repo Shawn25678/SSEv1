@@ -1133,7 +1133,12 @@ sealed class TrackerWindow : Form
     {
         ClearHotkeys();
         _hotkeysPaused = false;
-        _poe1Hotkeys = poe1;
+        if (_poe1Hotkeys != poe1)
+        {
+            _poe1Hotkeys = poe1;
+            if (poe1) poe2Trade.CancelChecks();
+            PushRate();
+        }
         _hotLog = string.IsNullOrWhiteSpace(logSpec) ? "F8" : logSpec.Trim();
         _hotNext = string.IsNullOrWhiteSpace(nextSpec) ? "F9" : nextSpec.Trim();
         _hotPrice = string.IsNullOrWhiteSpace(priceSpec) ? "F7" : priceSpec.Trim();
@@ -1555,6 +1560,7 @@ sealed class TrackerWindow : Form
     }
 
     static readonly HttpClient TradeHttp = CreateTradeHttp();
+    readonly Poe2TradeGate poe2Trade = new();
     static readonly TradeLimiter SearchLimit = TradeLimiter.Default();
     static readonly TradeLimiter FetchLimit = TradeLimiter.Default();
     static readonly TradeLimiter ExchangeLimit = TradeLimiter.Default();
@@ -1857,9 +1863,8 @@ sealed class TrackerWindow : Form
         }
         if (Cache.TryGetValue(cacheKey, out hit) && DateTime.UtcNow - hit.at < TimeSpan.FromHours(12) && hit.status is >= 200 and < 300)
             return hit.body;
-        if (!await WaitForSlot(limiter)) return null;
-        using var res = await TradeHttp.GetAsync(url);
-        NoteRate(res, limiter);
+        using var res = await SendTradeAsync(limiter, url, token => TradeHttp.GetAsync(url, token));
+        if (res is null) return null;
         var body = await res.Content.ReadAsStringAsync();
         var status = (int)res.StatusCode;
         var looksJson = body.TrimStart().StartsWith('{');
@@ -1872,7 +1877,7 @@ sealed class TrackerWindow : Form
         return null;
     }
 
-    async Task FetchTradePrice(string id, string league, string name, bool bust = false, bool thorough = false, string typeLine = "", IReadOnlyList<string>? rolls = null, IReadOnlyList<RollFilter>? preMapped = null, bool? corrupted = null, string rarity = "", int? runeSockets = null, string category = "", bool ravenTouched = false, bool exchange = false, string havePref = "", bool? unidentified = null, int? unidentifiedTier = null, bool exactBase = true, int? ilvlMin = null, int? qualityMin = null, string rarityFilter = "", string game = "", int? links = null, bool includeOffline = false)
+    async Task FetchTradePrice(string id, string league, string name, bool bust = false, bool thorough = false, string typeLine = "", IReadOnlyList<string>? rolls = null, IReadOnlyList<RollFilter>? preMapped = null, bool? corrupted = null, string rarity = "", int? runeSockets = null, string category = "", bool ravenTouched = false, bool exchange = false, string havePref = "", bool? unidentified = null, int? unidentifiedTier = null, bool exactBase = true, int? ilvlMin = null, int? qualityMin = null, string rarityFilter = "", string game = "", int? links = null, bool includeOffline = false, Poe2TradeGate.Check? check = null)
     {
         name = (name ?? "").Trim();
         league = (league ?? "").Trim();
@@ -1930,13 +1935,16 @@ sealed class TrackerWindow : Form
             else
             {
                 if (useExchange)
-                    payload = await LookupExchangeListing(league, name, typeLine, havePref);
+                    payload = await LookupExchangeListing(league, name, typeLine, havePref, check);
                 if (payload is null || (payload.Json is null && !payload.RateLimited && !payload.Forbidden))
-                    payload = await LookupRolledListing(league, name, typeLine, mapped, corrupted, rarity, runeSockets, category, ravenTouched, unidentified, unidentifiedTier, exactBase, ilvlMin, qualityMin, rarityFilter, includeOffline);
+                    payload = await LookupRolledListing(league, name, typeLine, mapped, corrupted, rarity, runeSockets, category, ravenTouched, unidentified, unidentifiedTier, exactBase, ilvlMin, qualityMin, rarityFilter, includeOffline, check);
             }
             if (payload is { RateLimited: true })
             {
-                Reply(id, false, 429, "{\"error\":\"rate limited\"}");
+                if (check?.Deferred == true)
+                    Reply(id, false, 0, "{\"error\":\"Trade cooldown\"}");
+                else
+                    Reply(id, false, 429, "{\"error\":\"rate limited\"}");
                 return;
             }
             if (payload is { Forbidden: true })
@@ -2756,7 +2764,7 @@ sealed class TrackerWindow : Form
         return null;
     }
 
-    async Task<TradeLookup> LookupRolledListing(string league, string name, string typeLine, IReadOnlyList<RollFilter> filters, bool? corrupted = null, string rarity = "", int? runeSockets = null, string category = "", bool ravenTouched = false, bool? unidentified = null, int? unidentifiedTier = null, bool exactBase = true, int? ilvlMin = null, int? qualityMin = null, string rarityFilter = "", bool includeOffline = false)
+    async Task<TradeLookup> LookupRolledListing(string league, string name, string typeLine, IReadOnlyList<RollFilter> filters, bool? corrupted = null, string rarity = "", int? runeSockets = null, string category = "", bool ravenTouched = false, bool? unidentified = null, int? unidentifiedTier = null, bool exactBase = true, int? ilvlMin = null, int? qualityMin = null, string rarityFilter = "", bool includeOffline = false, Poe2TradeGate.Check? check = null)
     {
         var searchUri = "https://www.pathofexile.com/api/trade2/search/poe2/" + Uri.EscapeDataString(league);
         string? lastId = null;
@@ -2764,7 +2772,7 @@ sealed class TrackerWindow : Form
 
         async Task<TradeLookup?> Run(string body)
         {
-            var (searchJson, searchStatus) = await PostTradeSearch(searchUri, body);
+            var (searchJson, searchStatus) = await PostTradeSearch(searchUri, body, check: check);
             if (searchStatus == 429) return new TradeLookup(RateLimited: true);
             if (searchStatus is 401 or 403) return new TradeLookup(Forbidden: true);
             if (searchJson is null) return null;
@@ -2799,7 +2807,7 @@ sealed class TrackerWindow : Form
                     .Take(TradeFetchCap)
                     .ToArray();
                 if (hashes.Length == 0) return null;
-                var fetched = await FetchListingOffers(hashes, lastId, name);
+                var fetched = await FetchListingOffers(hashes, lastId, name, check: check);
                 if (fetched.Rate) return new TradeLookup(RateLimited: true);
                 if (fetched.Forbidden) return new TradeLookup(Forbidden: true);
                 if (fetched.Offers is null || fetched.Offers.Count == 0) return null;
@@ -2835,7 +2843,7 @@ sealed class TrackerWindow : Form
         }, JsonOut));
     }
 
-    async Task<TradeLookup> LookupExchangeListing(string league, string name, string typeLine, string havePref)
+    async Task<TradeLookup> LookupExchangeListing(string league, string name, string typeLine, string havePref, Poe2TradeGate.Check? check = null)
     {
         var tag = await ResolveExchangeTag(name, typeLine);
         if (string.IsNullOrWhiteSpace(tag)) return new TradeLookup();
@@ -2862,7 +2870,7 @@ sealed class TrackerWindow : Form
         var status = 0;
         foreach (var uri in uris)
         {
-            (json, status) = await PostTradeExchange(uri, body);
+            (json, status) = await PostTradeExchange(uri, body, check);
             if (status == 429) return new TradeLookup(RateLimited: true);
             if (status is 401 or 403) return new TradeLookup(Forbidden: true);
             if (json is not null) break;
@@ -2973,9 +2981,9 @@ sealed class TrackerWindow : Form
         {
             /* fetch below */
         }
-        if (!await WaitForSlot(SearchLimit)) return null;
-        using var res = await TradeHttp.GetAsync("https://www.pathofexile.com/api/trade2/data/static");
-        NoteRate(res, SearchLimit);
+        const string url = "https://www.pathofexile.com/api/trade2/data/static";
+        using var res = await SendTradeAsync(SearchLimit, url, token => TradeHttp.GetAsync(url, token));
+        if (res is null) return null;
         var body = await res.Content.ReadAsStringAsync();
         var status = (int)res.StatusCode;
         var looksJson = body.TrimStart().StartsWith('{');
@@ -3543,11 +3551,10 @@ sealed class TrackerWindow : Form
         for (var index = 0; index < hashes.Length; index += TradeFetchBatch)
         {
             var batch = hashes.Skip(index).Take(TradeFetchBatch).ToArray();
-            if (!await WaitForSlot(FetchLimit))
-                throw new InvalidOperationException("The trade site is rate limited. Wait a moment, then read the tab again.");
             var fetchUrl = "https://www.pathofexile.com/api/trade2/fetch/" + string.Join(",", batch) + "?query=" + Uri.EscapeDataString(queryId);
-            using var fetchRes = await TradeHttp.GetAsync(fetchUrl);
-            NoteRate(fetchRes, FetchLimit);
+            using var fetchRes = await SendTradeAsync(FetchLimit, fetchUrl, token => TradeHttp.GetAsync(fetchUrl, token));
+            if (fetchRes is null)
+                throw new InvalidOperationException("The trade site is rate limited. Wait a moment, then read the tab again.");
             var fetchStatus = (int)fetchRes.StatusCode;
             if (fetchStatus == 429)
                 throw new InvalidOperationException("The trade site is rate limited. Wait a moment, then read the tab again.");
@@ -3603,12 +3610,29 @@ sealed class TrackerWindow : Form
         return !wanted.Contains('#') && tag > 0 && listed[..tag].Equals(wanted, StringComparison.OrdinalIgnoreCase);
     }
 
-    async Task<(string? json, int status)> PostTradeSearch(string uri, string body, CancellationToken cancel = default)
+    async Task<HttpResponseMessage?> SendTradeAsync(TradeLimiter limiter, string url,
+        Func<CancellationToken, Task<HttpResponseMessage>> send, Poe2TradeGate.Check? check = null,
+        CancellationToken cancel = default, bool allowWait = true)
     {
-        if (!await WaitForSlot(SearchLimit)) return (null, 429);
+        if (Poe2TradeGate.Route(url) is { } route)
+        {
+            var response = await poe2Trade.SendAsync(route, check, send);
+            PushRate();
+            return response;
+        }
+        // Keep the existing PoE 1 slot, cancellation and response handling.
+        if (!await WaitForSlot(limiter, allowWait)) return null;
+        var result = await send(cancel);
+        NoteRate(result, limiter);
+        return result;
+    }
+
+    async Task<(string? json, int status)> PostTradeSearch(string uri, string body, CancellationToken cancel = default,
+        Poe2TradeGate.Check? check = null)
+    {
         using var content = new StringContent(body, System.Text.Encoding.UTF8, "application/json");
-        using var searchRes = await TradeHttp.PostAsync(uri, content, cancel);
-        NoteRate(searchRes, SearchLimit);
+        using var searchRes = await SendTradeAsync(SearchLimit, uri, token => TradeHttp.PostAsync(uri, content, token), check, cancel);
+        if (searchRes is null) return (null, 429);
         var status = (int)searchRes.StatusCode;
         var searchJson = await searchRes.Content.ReadAsStringAsync();
         if (status == 429) return (null, 429);
@@ -3616,12 +3640,11 @@ sealed class TrackerWindow : Form
         return (searchRes.IsSuccessStatusCode ? searchJson : null, status);
     }
 
-    async Task<(string? json, int status)> PostTradeExchange(string uri, string body)
+    async Task<(string? json, int status)> PostTradeExchange(string uri, string body, Poe2TradeGate.Check? check = null)
     {
-        if (!await WaitForSlot(ExchangeLimit)) return (null, 429);
         using var content = new StringContent(body, System.Text.Encoding.UTF8, "application/json");
-        using var searchRes = await TradeHttp.PostAsync(uri, content);
-        NoteRate(searchRes, ExchangeLimit);
+        using var searchRes = await SendTradeAsync(ExchangeLimit, uri, token => TradeHttp.PostAsync(uri, content, token), check);
+        if (searchRes is null) return (null, 429);
         var status = (int)searchRes.StatusCode;
         var searchJson = await searchRes.Content.ReadAsStringAsync();
         if (status == 429) return (null, 429);
@@ -3638,7 +3661,7 @@ sealed class TrackerWindow : Form
     }
 
     async Task<(List<OfferRow>? Offers, bool Rate, bool Forbidden)> FetchListingOffers(string[] hashes, string queryId, string fallbackName,
-        string? fetchRoot = null, int? sacrificeQuantity = null, bool returnAvailableOffers = false, CancellationToken cancel = default)
+        string? fetchRoot = null, int? sacrificeQuantity = null, bool returnAvailableOffers = false, CancellationToken cancel = default, Poe2TradeGate.Check? check = null)
     {
         var offers = new List<OfferRow>();
         var rootUrl = string.IsNullOrWhiteSpace(fetchRoot) ? "https://www.pathofexile.com/api/trade2/fetch/" : fetchRoot;
@@ -3648,17 +3671,18 @@ sealed class TrackerWindow : Form
             if (batch.Length == 0) break;
             if (cancel.IsCancellationRequested)
                 return offers.Count > 0 ? (offers, false, false) : (null, false, false);
-            if (!await WaitForSlot(FetchLimit, allowWait: !returnAvailableOffers || offers.Count == 0))
-                return offers.Count > 0 ? (offers, false, false) : (null, true, false);
             var fetchUrl = rootUrl + string.Join(",", batch) + "?query=" + Uri.EscapeDataString(queryId ?? "");
-            using var fetchRes = await TradeHttp.GetAsync(fetchUrl, cancel);
-            NoteRate(fetchRes, FetchLimit);
+            using var fetchRes = await SendTradeAsync(FetchLimit, fetchUrl, token => TradeHttp.GetAsync(fetchUrl, token),
+                check, cancel, allowWait: !returnAvailableOffers || offers.Count == 0);
+            if (fetchRes is null)
+                return offers.Count > 0 ? (offers, false, false) : (null, true, false);
             var status = (int)fetchRes.StatusCode;
             if (status == 429)
                 return offers.Count > 0 ? (offers, false, false) : (null, true, false);
             if (status is 401 or 403) return (null, false, true);
             if (!fetchRes.IsSuccessStatusCode) break;
             offers.AddRange(ReadOfferRows(await fetchRes.Content.ReadAsStringAsync(), fallbackName, sacrificeQuantity));
+            if (fetchRoot is null && Poe2TradeGate.HasQuote(rootUrl, check, offers.Select(row => row.Currency))) break;
         }
         return offers.Count > 0 ? (offers, false, false) : (null, false, false);
     }
@@ -4580,7 +4604,13 @@ sealed class TrackerWindow : Form
                     links = linkN;
                 var includeOffline = tradeGame == "poe2" && rarity == "Unique" && !exchange && skipCache &&
                     root.TryGetProperty("includeOffline", out var allSellers) && allSellers.ValueKind == JsonValueKind.True;
-                await FetchTradePrice(id ?? "", league, itemName, skipCache, thorough, typeLine, rolls, mapped, corrupted, rarity, runeSockets, category, ravenTouched, exchange, havePref, unidentified, unidentifiedTier, exactBase, ilvlMin, qualityMin, rarityFilter, tradeGame, links, includeOffline);
+                var background = tradeGame == "poe2" && rarity == "Unique" && !exchange &&
+                    root.TryGetProperty("cardBackground", out var card) && card.ValueKind == JsonValueKind.True;
+                var cardPrice = tradeGame == "poe2" && rarity == "Unique" && !exchange &&
+                    root.TryGetProperty("cardPrice", out var price) && price.ValueKind == JsonValueKind.True;
+                using var check = tradeGame == "poe1" ? null :
+                    poe2Trade.BeginCheck(background, rolls.Count > 0 || mapped.Count > 0 ? 85 : 40, cardPrice);
+                await FetchTradePrice(id ?? "", league, itemName, skipCache, thorough, typeLine, rolls, mapped, corrupted, rarity, runeSockets, category, ravenTouched, exchange, havePref, unidentified, unidentifiedTier, exactBase, ilvlMin, qualityMin, rarityFilter, tradeGame, links, includeOffline, check);
                 return;
             }
             if (type == "poe1-session" && id is not null)
@@ -4774,19 +4804,35 @@ sealed class TrackerWindow : Form
         }
     }
 
-    void Reply(string id, bool ok, int status, string body)
+    object CurrentRate()
     {
-        if (_web.CoreWebView2 is null) return;
+        if (!_poe1Hotkeys)
+        {
+            var status = poe2Trade.Status();
+            return new
+            {
+                waitMs = status.WaitMs,
+                readyAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + status.WaitMs,
+                hits = status.Hits, max = status.Max, window = status.Window,
+                limited = status.Limited, route = status.Route, cardReadyAt = status.CardReadyAt,
+            };
+        }
         var wait = CombinedWaitMs();
         var ready = DateTime.UtcNow.AddMilliseconds(wait);
         var snap = SearchLimit.Snapshot();
+        return RatePayload(wait, ready, SearchLimit.Limited || FetchLimit.Limited || ExchangeLimit.Limited, snap);
+    }
+
+    void Reply(string id, bool ok, int status, string body)
+    {
+        if (_web.CoreWebView2 is null) return;
         var payload = JsonSerializer.Serialize(new
         {
             id,
             ok,
             status,
             body,
-            rate = RatePayload(wait, ready, SearchLimit.Limited || FetchLimit.Limited || ExchangeLimit.Limited, snap),
+            rate = CurrentRate(),
         });
         _web.CoreWebView2.PostWebMessageAsJson(payload);
     }
@@ -4794,13 +4840,10 @@ sealed class TrackerWindow : Form
     void PushRate()
     {
         if (_web.CoreWebView2 is null) return;
-        var wait = CombinedWaitMs();
-        var ready = DateTime.UtcNow.AddMilliseconds(wait);
-        var snap = SearchLimit.Snapshot();
         var payload = JsonSerializer.Serialize(new
         {
             type = "rate-limit",
-            rate = RatePayload(wait, ready, SearchLimit.Limited || FetchLimit.Limited || ExchangeLimit.Limited, snap),
+            rate = CurrentRate(),
         });
         _web.CoreWebView2.PostWebMessageAsJson(payload);
     }

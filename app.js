@@ -2557,6 +2557,8 @@ function tradeFetch(name, league, bust = false, thorough = false, extra = {}) {
       exchange: extra.exchange === true,
       have: extra.have || "",
       game: extra.game === "poe1" ? "poe1" : "poe2",
+      ...(extra.game === "poe2" && extra.cardBackground ? {cardBackground:true} : {}),
+      ...(extra.game === "poe2" && extra.cardPrice ? {cardPrice:true} : {}),
     },
     extra.game === "poe1" ? 20000 : extra.rolls?.length || filters.length ? 90000 : 45000,
     extra.game === "poe1" ? "PoE 1 trade timed out" : "PoE 2 trade timed out"
@@ -4380,6 +4382,9 @@ function applyTradeRate(rate) {
   tradeRate.max = Number(rate.max) > 0 ? Number(rate.max) : tradeRate.max || 1;
   tradeRate.window = Number(rate.window) > 0 ? Number(rate.window) : tradeRate.window || 5;
   tradeRate.limited = !!rate.limited;
+  tradeRate.cardReadyAt = Number(rate.cardReadyAt) || 0;
+  tradeRate.route = rate.route;
+  tradeRate.unknown = !!rate.route && !rate.max;
   paintRateBar();
 }
 
@@ -4396,17 +4401,22 @@ function rateStatus() {
   const max = tradeRate.max || 1;
   const hits = tradeRate.hits || 0;
   const window = tradeRate.window || 5;
-  const counts = hits + "/" + max + " · " + window + "s";
-  const tipBase = "PoE 2 trade: " + hits + " of " + max + " searches used in a " + window + "s window.";
+  const counts = tradeRate.unknown ? "Ready" : hits + "/" + max + " · " + window + "s";
+  const kind = {fetch:"listing fetches",exchange:"exchange requests",data:"catalog requests"}[tradeRate.route] || "searches";
+  const tipBase = tradeRate.unknown ? "Waiting for trade quota information." :
+    "PoE 2 trade: " + hits + " of " + max + " " + kind + " used in a " + window + "s window.";
   if (left > 0) {
     const wait = formatRateWait(left);
+    const route = {fetch:"Fetch",search:"Search",exchange:"Exchange",data:"Catalog"}[tradeRate.route];
+    const reason = tradeRate.limited ? "Server cooldown" : "Local wait for the next request slot";
     return {
       wait: true,
       limited: !!tradeRate.limited,
       label: tradeRate.limited ? "Rate limited" : "Rate limiting",
-      chip: "wait " + wait,
+      chip: (route ? (tradeRate.limited ? "Server " : "") + route + " " : "wait ") + wait,
       line: (tradeRate.limited ? "Rate limited · " : "Rate limiting · ") + wait,
-      title: tipBase + " Waiting " + wait + " for a free slot.",
+      title: route ? reason + " · " + route + " · " + wait + ". " + tipBase :
+        tipBase + " Waiting " + wait + " for a free slot.",
     };
   }
   return {
@@ -7059,7 +7069,7 @@ async function probeTradePrice(name, force = false) {
         return true;
       }
     } catch (err) {
-      if (tradeRateError(err) || tradeBlockedError(err)) throw err;
+      if (err?.message === "Trade cooldown" || tradeRateError(err) || tradeBlockedError(err)) throw err;
       await sleep(350);
     }
   }
@@ -7112,7 +7122,8 @@ async function lookupOnePrice(name) {
     const found = await probeTradePrice(name);
     if (!found && target === prices) showToast("No listing for " + name);
   } catch (err) {
-    if (tradeRateError(err)) showToast("PoE 2 trade hit a rate limit. Wait a minute and try this item again.");
+    if (err?.message === "Trade cooldown") showToast("Trade is cooling down. Check the trade timer before trying again.");
+    else if (tradeRateError(err)) showToast("PoE 2 trade hit a rate limit. Check the trade timer before trying again.");
     else if (tradeBlockedError(err)) showToast("PoE 2 trade blocked this request. Wait a bit and try again.");
   } finally {
     target.looking.delete(name);
@@ -11457,7 +11468,10 @@ function overlayQuoteHtml(drop, logId) {
     if (pricedHit(quote) && Number(quote.amount) > 0) {
       const label = quote.unit && Number.isFinite(quote.amount) ? formatAmount(quote.amount, quote.unit) : formatDivine(quote.divine);
       const currency = quoteCurrencyName(quote);
-      return `<span class="btn gold" title="${esc(listed)}">${itemIconHtml(currency)}${esc(label)} · ${esc(listed)}</span>`;
+      const shown = quote.offers?.length;
+      const detail = activeGame() === "poe2" && !quote.bulk && shown && shown < quote.listings
+        ? shown + " shown of " + listed + ". Open Trade for all results." : listed;
+      return `<span class="btn gold" title="${esc(detail)}">${itemIconHtml(currency)}${esc(label)} · ${esc(listed)}</span>`;
     }
     return `<span class="price-overlay-status">${pickedRolls(drop).length ? "No listing with these mods" : "No listings"}</span>`;
   }
@@ -12302,7 +12316,9 @@ async function quoteRolledDrop(log, drop, force = true, auto = false) {
     (poe1 ? econLeagueName() : leagueId()) === league && (!auto || inspectTarget()?.drop === drop);
   try {
     if (!poe1 && tradeWaiting()) {
-      const wait = Math.min(120000, Math.max(0, tradeRate.readyAt - Date.now()));
+      const wait = Math.max(0, tradeRate.readyAt - Date.now());
+      // Don't silently queue old items for a burst when a long cooldown ends.
+      if (wait > 3000) throw new Error("Trade cooldown");
       if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
     }
     if (!current()) return;
@@ -12389,7 +12405,7 @@ async function quoteRolledDrop(log, drop, force = true, auto = false) {
     const raw = String(err?.message || err || "");
     const error = /element of type|target element has type|json/i.test(raw) ? "trade search failed" : raw;
     drop.quote = drop.quote || { listings: 0, league, at: Date.now(), error };
-    if (/rate limited/i.test(raw) || /^Trade filter/i.test(raw)) drop.quoteTried = false;
+    if (/rate limited/i.test(raw) || /^Trade filter/i.test(raw) || (!poe1 && raw === "Trade cooldown")) drop.quoteTried = false;
   } finally {
     if (giveUp) clearTimeout(giveUp);
     const mine = drop.quoting === request;
@@ -12750,7 +12766,8 @@ function recordCardTrade() {
   const count = now-lastStart >= CARD_TRADE_PAUSE ? 1 : (cardBatch+1)%3;
   setCardPace(now+(count ? CARD_TRADE_STEP : CARD_TRADE_PAUSE),count);
 }
-const cardTradeStart = () => Math.max(cardNext,bossSearchAfter,tradeRate.readyAt || 0);
+const cardTradeStart = (automatic = true) => Math.max(cardNext,bossSearchAfter,tradeRate.readyAt || 0,
+  automatic ? tradeRate.cardReadyAt || 0 : 0);
 const cardQuoteUsable = entry => entry?.amount>0 && ["divine","exalted","chaos","mirror"].includes(entry.unit);
 const cardCheckPriced = entry => cardQuoteUsable(entry) && entry.at===entry.checkedAt;
 function cardTradeDueAt(entry,gap) {
@@ -12954,13 +12971,13 @@ async function checkUniqueTrade(item,automatic,card,gap=false) {
     if (!cardsEnabled() || (!gap && (ui.view !== "cards" || document.hidden)) ||
         !window.chrome?.webview || window.navigator?.onLine === false || !cardTradeDue(item,gap)) return;
     if (automatic && (bossUnidBlocked || ui.inspect || ui.tradePreviewOpen)) return;
-    if ([...uniqueQuotes.values()].some(q=>q.pending)) return;
+    if (automatic && [...uniqueQuotes.values()].some(q=>q.pending)) return;
   }
   loadUniqueQuotes();
   const key = uniqueTradeKey(league,name,typeLine);
   const previous = uniqueQuotes.get(key);
   if (previous?.pending || (card && automatic && previous?.retryAt > Date.now())) return;
-  const readyAt = card ? cardTradeStart() : tradeRate.readyAt;
+  const readyAt = card ? cardTradeStart(automatic) : tradeRate.readyAt;
   if (tradeWaiting() || (card && readyAt > Date.now())) {
     if (automatic) return card ? undefined : scheduleBossUnids();
     showToast("Trade is cooling down. Check again in " + Math.ceil((readyAt - Date.now()) / 1000) + "s.");
@@ -12997,6 +13014,7 @@ async function checkUniqueTrade(item,automatic,card,gap=false) {
     // than the scheduled retry. Each due gap must actually check trade.
     const result = await tradeFetch(name, league, !automatic || gap, false, {
       game:"poe2", rarity:"Unique", typeLine, exactBase:!byName, category,
+      cardPrice:card, cardBackground:card && automatic,
       ...(includeOffline ? {includeOffline:true} : {}),
       ...(jewel ? {unidentified:true} : {}),
     });
@@ -13049,6 +13067,11 @@ async function checkUniqueTrade(item,automatic,card,gap=false) {
     }
     saveUniqueQuotes();
   } catch (error) {
+    if (error?.message === "Trade cooldown") {
+      paint({...last, status:"Waiting for trade", retryAt:Math.max(readyAt || 0, tradeRate.readyAt || 0,
+        automatic ? tradeRate.cardReadyAt || 0 : 0, Date.now()+1000)});
+      return;
+    }
     const limited = tradeRateError(error), blocked = tradeBlockedError(error);
     const status = limited ? "Rate limited" : blocked ? "Blocked" :
       /no listings/i.test(error?.message || "") ? "No listing" :

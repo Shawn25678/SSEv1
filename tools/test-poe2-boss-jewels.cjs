@@ -6,6 +6,33 @@ const app = fs.readFileSync("app.js","utf8");
 const start=app.indexOf("const bossJewelBases =");
 const code=app.slice(app.indexOf("function cardsEnabled("),app.indexOf("function cardRuntime("))+app.slice(start,app.indexOf("function renderDash()",start));
 const calls=[];
+// Only automatic Cards lookups may enter the background queue.
+{
+  const start=app.indexOf("function tradeFetch(");
+  const bridge=vm.createContext({window:{chrome:{webview:{}}},webviewJson:msg=>msg});
+  vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),bridge);
+  const send=extra=>bridge.tradeFetch("test","test",false,false,extra);
+  assert.equal(send({game:"poe2",cardBackground:true}).cardBackground,true);
+  assert(!("cardBackground" in send({game:"poe2"})));
+  assert.equal(send({game:"poe2",cardPrice:true}).cardPrice,true);
+  assert(!("cardPrice" in send({game:"poe1",cardPrice:true})));
+  assert(!("cardBackground" in send({game:"poe1",cardBackground:true})));
+  const rate=vm.createContext({tradeRate:{},paintRateBar(){}});
+  vm.runInContext(app.slice(app.indexOf("function applyTradeRate("),app.indexOf("function paintRateBar(")),rate);
+  rate.applyTradeRate({route:"search",max:0,waitMs:0});
+  assert.equal(rate.rateStatus().chip,"Ready");
+  rate.applyTradeRate({route:"fetch",hits:3,max:3,window:10,waitMs:8000,limited:false});
+  assert.match(rate.rateStatus().title,/listing fetches/);
+  assert.match(rate.rateStatus().chip,/^Fetch /);
+  assert.match(rate.rateStatus().title,/Local wait/);
+  assert.equal(rate.rateStatus().limited,false);
+  rate.applyTradeRate({route:"exchange",waitMs:90000,limited:true});
+  assert.equal(rate.rateStatus().limited,true);
+  assert.match(rate.rateStatus().title,/Server cooldown/);
+  assert.match(rate.rateStatus().chip,/^Server Exchange /);
+  rate.applyTradeRate({hits:2,max:15,window:62,readyAt:Date.now()-1,waitMs:0});
+  assert.equal(rate.rateStatus().chip,"2/15 · 62s","Legacy rate payload remains unchanged");
+}
 let game="poe2", league="Conquerors of Wraeclast", paused=false;
 let reply, release;
 const ctx=vm.createContext({
@@ -126,6 +153,7 @@ async function autoChecks() {
   await v.tick(100);assert.equal(calls.length,0, 'No dashboard trade after the limiter clears');
   await v.checkBossJewel(prism);assert.equal(calls.length,1);
   assert.equal(calls[0].name,prism);assert.equal(calls[0].unidentified,true);
+  assert.equal(calls[0].cardBackground,false,"Dashboard checks get priority");
   assert.equal(calls[0].typeLine,"Diamond");assert.equal(calls[0].bust,true);
   assert.match(v.row(),/12 divine/);assert.match(v.row(),/Checked /);assert.match(v.row(),/data-open-trade/);
   assert.doesNotMatch(v.row(),/Check trade|data-jewel-side="ID"/);
@@ -270,7 +298,26 @@ async function autoChecks() {
   };
   store.clear();calls.length=0;v=setupCards();
   const pull=item=>v.queueCardTrade(item,()=>true);
+  // A reserved slot delays the automatic pass, not a manual lookup.
+  v.tradeRate.cardReadyAt=now+30000;
   reply=good(7);
+  pull(palm);await v.tick(9999);
+  assert.equal(calls.length,0);
+  await v.checkUniqueTrade(sash,false,true);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].cardBackground,false);
+  await v.tick(20000);assert.equal(calls.length,1);
+  await v.tick(1);assert.equal(calls.length,2);
+  assert.equal(calls[1].cardBackground,true);
+  store.clear();calls.length=0;v=setupCards();
+  reply=()=>{v.tradeRate.cardReadyAt=now+20000;throw Error("Trade cooldown");};
+  pull(palm);await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(v.packTradeState(palm).status,"Waiting for trade");
+  assert(!v.cardTradeQuote(palm));
+  reply=good(7);pull(sash);await v.tick(19999);
+  assert.equal(calls.length,1);
+  await v.tick(1);assert.equal(calls.length,2,"Local deferral doesn't impose a 429 penalty");
+  store.clear();calls.length=0;v=setupCards();
   pull(palm);pull(palm);pull(sash);
   await new Promise(resolve=>setImmediate(resolve));
   await v.tick(9999);
@@ -346,6 +393,7 @@ async function autoChecks() {
   assert.equal(v.window.gate.find("tear").disabled,true);
   assert.equal(v.window.gate.find("tear").textContent,"Pack sealed");
   assert.equal(calls[0].name,"Belmund's Bane");
+  assert.equal(calls[0].cardBackground,true,"Missing pack prices yield to manual checks");
   await v.tick(9999);assert.equal(calls.length,1);
   await v.tick(10001);assert.equal(calls.length,3);
   v=packView();assert(!ready()); // Persist prices AND the pause on restart.
