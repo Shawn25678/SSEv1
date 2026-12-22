@@ -137,7 +137,7 @@
   // Arbiter for now. Olroth and the Trialmaster keep their art in
   // rank-coins/raid-art.js until their turn comes.
   const RAID_BOSSES=Object.freeze([
-    {id:"arbiter",name:"The Arbiter of Ash",short:"The Arbiter of Ash",health:15000,loot:["eclipse","eclipse"]}
+    {id:"arbiter",name:"The Arbiter of Ash",short:"The Arbiter of Ash",health:15000,loot:{divine:2}}
   ].map(Object.freeze));
   // A Mirror Pack hits harder, close to its price. Foils hit three times as
   // hard as a Standard card. Special and Vampire foils, and anything worth a

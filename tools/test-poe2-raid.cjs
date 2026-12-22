@@ -24,7 +24,7 @@ vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };"
   "loadCatalog();syncMarket();window.t={goingIn,bringPacks,setLobby(v){lobby=v},dayLimit(n){const had=dailyBoss.you.packsLeft;dailyBoss.you.packsLeft=n;return had},packs,packFor,packUnavailable,inventory,collectionReceipts,collectPack,collectPacks,openedCards,bossAway,readBoss,sendRaid,joinBoss,claimBosses,visitBoss,raidParty,raidPlan,cardHit,raidOutcome,lobbyBoss,cleanRaidName,refundOffers,currencyPack,savedFinish};"),ctx);
 const t=ctx.window.t,L=ctx.window.SSECardLogic;
 
-assert.deepEqual(plain(L.RAID_BOSSES.map(b=>[b.id,b.loot])),[["arbiter",["eclipse","eclipse"]]]);
+assert.deepEqual(plain(L.RAID_BOSSES.map(b=>[b.id,b.loot])),[["arbiter",{divine:2}]]);
 
 // --- hits: foils count more, dearer packs hit harder
 assert.deepEqual([0,1,2,3,4].map(rank=>L.raidHit(rank,"standard")),[5,15,50,50,50]);
@@ -69,7 +69,7 @@ for(const p of t.packs){
 // --- the boss of the day. This stands in for the server and counts like it.
 (async()=>{
   const day="2026-12-22",server={health:20000,left:9000,seen:new Map(),party:[],rewards:[],lose:0,calls:[]};
-  const look=()=>({day,boss:"arbiter",health:server.health,left:server.left,beaten:!server.left,now:1,ends:9e6,players:2,you:{damage:0,packsLeft:400},top:[],party:server.party,rewards:server.rewards});
+  const look=()=>({day,boss:"arbiter",health:server.health,left:server.left,beaten:!server.left,now:1,ends:9e6,players:2,you:{damage:0,packsLeft:400},top:[],party:server.party,rewards:server.rewards,...(server.won?{won:server.won,loot:server.loot}:{})});
   ask=async({type,action,body})=>{
     assert.equal(type,"poe2-raid");
     server.calls.push({action,body});
@@ -155,8 +155,29 @@ for(const p of t.packs){
   fail=true;await t.visitBoss();fail=false;assert.equal(divine(),held);
   await t.visitBoss();assert.equal(divine(),held+2);
   assert.equal(sealed().filter(b=>b.purchase.type==="eclipse" && b.purchase.edition===2).length,4,"Won packs have no refund");
+  // Loot the owner chose: shown by name, paid once for each boss, and never
+  // paid in part when a newer version added something this one doesn't know.
+  const chosen={mirror:2,booster:1,divines:3,exalts:500};
+  {
+    server.loot=chosen;server.rewards=[];
+    server.won=[{day:"2026-24-22",loot:chosen},{day:"2026-36-22",loot:{divine:2}},{day:"2026-48-22",loot:{divine:1,crown:1}},{day:"2026-60-22",loot:{divine:101}},{day:"bad",loot:chosen}];
+    // Mirror Packs need live prices to open, so count them sealed.
+    const mirrorsHeld=()=>t.inventory(t.collectionReceipts()).loosePacks.filter(b=>b.purchase.type==="mirror").length;
+    const claims=ctx.state.poe2Cards.rewardClaims.length,mirrors=mirrorsHeld(),packsBefore=divine(),ex=funds();
+    await t.visitBoss();await t.visitBoss();
+    assert.equal(ctx.state.poe2Cards.rewardClaims.length,claims+2);
+    assert.equal(mirrorsHeld(),mirrors+2);
+    assert(divine()>=packsBefore+2);assert.equal(funds()-ex,500);
+    assert.deepEqual(plain(t.lobbyBoss().boss.loot),chosen);
+    assert.match(t.raidOutcome({boss:t.lobbyBoss().boss,left:5,sent:true}).detail,/Mirror Pack ×2, Booster Box, 3 Divine Orbs, 500 Exalted Orbs\.$/);
+    // The server online before chosen loot existed still pays two Divine Packs.
+    server.won=server.loot=undefined;server.rewards=[{day:"2026-12-20",packs:["eclipse","eclipse"]}];
+    const had=divine();await t.visitBoss();
+    assert.equal(divine(),had+2);assert.deepEqual(plain(t.lobbyBoss().boss.loot),{divine:2});
+    server.rewards=[];
+  }
   // Beaten by someone else a moment earlier: no fight, and the cards are kept.
-  assert.match(t.bossAway(),/fell today/);
+  assert.match(t.bossAway(),/has fallen/);
   const late=raidOf(t.collectPacks(sealed().slice(0,2),true));await t.joinBoss(late);
   assert(late.to<=late.from);assert.match(t.raidOutcome(late).title,/already fallen/);
   // A refused raid waits, but one the server can never take is let go.

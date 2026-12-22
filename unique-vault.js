@@ -1202,6 +1202,7 @@
   // Older clients reject an entire feed on an unknown item. Each later reward
   // keeps its complete mixed bundle in a signed section those clients ignore.
   const giftSection=items=>Object.hasOwn(items,"jester")?"promoOffers":Object.hasOwn(items,"cow")?"cowOffers":"offers";
+  const giftLimit=kind=>kind==="divines"?1000:kind==="exalts"?10000:kind==="booster"?10:kind==="jester"?1:giftProducts.has(kind)?100:0;
   // One 67 Pack per collection. A later code still pays everything else.
   function giftFor(items,stock){
     const {jester,...rest}=items;
@@ -1231,8 +1232,7 @@
           giftSection(items)!==section)
         throw Error("Invalid reward");
       for(const [kind,n] of Object.entries(items)){
-        const limit=kind==="divines"?1000:kind==="exalts"?10000:kind==="booster"?10:kind==="jester"?1:giftProducts.has(kind)?100:0;
-        if(!safeAmount(n) || n>limit)throw Error("Invalid reward amount");
+        if(!safeAmount(n) || n>giftLimit(kind))throw Error("Invalid reward amount");
       }
       ids.add(id);
       if(code)codes.add(code);
@@ -3878,12 +3878,24 @@
   }
 
   // --- boss raids: the current boss, its health and its loot
-  const packNames=ids=>{
-    const tally=new Map();
-    for(const id of ids)tally.set(id,(tally.get(id)||0)+1);
-    return [...tally].map(([id,n])=>packs.find(p=>p.id===id).name+(n>1?" ×"+n:"")).join(", ");
-  };
+  // Loot is written like a reward code: {divine:2, exalts:500}.
   const numbers=n=>n.toLocaleString("en-US");
+  const knownLoot=([kind,n])=>safeAmount(n) && n>0 && n<=giftLimit(kind);
+  const readLoot=loot=>Object.fromEntries(Object.entries(loot || RAID_BOSSES[0].loot).filter(knownLoot));
+  const lootNames=loot=>Object.entries(loot).map(([kind,n])=>{
+    if(kind==="divines" || kind==="exalts")return plural(n,kind==="divines"?"Divine Orb":"Exalted Orb");
+    return giftProducts.get(kind).name+(n>1?" ×"+numbers(n):"");
+  }).join(", ");
+  // Up to three packs are shown one by one, more as one picture and a number.
+  function lootPictures(loot){
+    const list=Object.entries(loot),few=list.every(([kind])=>giftProducts.has(kind) && kind!=="booster") && list.reduce((n,row)=>n+row[1],0)<4;
+    return list.map(([kind,n])=>{
+      if(!giftProducts.has(kind))return '<span class="uv-loot-item">'+money(kind==="divines"?"divine":"exalted",n)+'</span>';
+      const p=giftProducts.get(kind),picture=kind==="booster"?'<span class="uv-loot-box">'+displayBox(p.size)+'</span>':
+        '<img src="rank-coins/shop-'+p.id+'.png" alt="" draggable="false">';
+      return few?picture.repeat(n):'<span class="uv-loot-item">'+picture+(n>1?"<b>×"+numbers(n)+"</b>":"")+'</span>';
+    }).join("");
+  }
   // The Arbiter has one whole picture. The others are a figure over its room.
   function raidPicture(face,boss){
     face.dataset.boss=boss.id;
@@ -3898,9 +3910,9 @@
   // How the raid left the boss, for the top of its results.
   function raidOutcome({boss,left,sent,killed,paid}){
     if(!sent)return {title:"Your raid is saved",detail:"The boss of the day didn’t answer. Your damage is sent again the next time you open Raid Boss."};
-    if(killed)return {title:"You landed the killing blow!",detail:packNames(boss.loot)+(paid?" added to your stash.":" are waiting in the raid area.")+" A new boss comes tomorrow."};
+    if(killed)return {title:"You landed the killing blow!",detail:lootNames(boss.loot)+(paid?" added to your stash.":" are waiting in the raid area.")+" A new boss comes in "+bossLeaves()+"."};
     if(!left)return {title:"He had already fallen",detail:"Someone beat him before your cards landed. You keep every card and your Ex."};
-    return {title:boss.name+" still stands",detail:numbers(left)+" of "+numbers(boss.health)+" health left. If he falls today, you get "+packNames(boss.loot)+"."};
+    return {title:boss.name+" still stands",detail:numbers(left)+" of "+numbers(boss.health)+" health left. If he falls, you get "+lootNames(boss.loot)+"."};
   }
   // three.js first: the stage reads it as it loads.
   const raidScripts=()=>Promise.all([loadPoe2Script("rank-coins/three.js"),loadPoe2Script("rank-coins/raid-art.js"),loadPoe2Script("rank-coins/raid-arbiter.js"),loadPoe2Script("rank-coins/arbiter.js"),
@@ -3925,11 +3937,13 @@
     const clean=typeof name==="string"?name.normalize("NFKC").replace(/[^\p{L}\p{N} _.'-]/gu,"").replace(/\s+/g," ").trim():"";
     return [...clean].slice(0,20).join("") || "Exile";
   }
+  // Beaten bosses to be paid for. A server without chosen loot only sends days.
+  const wonBosses=(r,days)=>Array.isArray(r.won)?r.won:days.map(({day})=>({day}));
   function readBoss(r){
     const boss=RAID_BOSSES.find(b=>b.id===r.boss);
     if(!boss || !/^\d{4}-\d\d-\d\d$/.test(r.day) || ![r.health,r.left,r.now,r.ends,r.players,r.you?.damage,r.you?.packsLeft].every(wholeAmount) ||
        !r.health || r.left>r.health || ![r.top,r.party,r.rewards].every(Array.isArray))throw Error("offline");
-    return {...r,boss:{...boss,health:r.health},received:performance.now()};
+    return {...r,boss:{...boss,health:r.health,loot:readLoot(r.loot)},won:wonBosses(r,r.rewards),received:performance.now()};
   }
   // The raid that is saved but not counted yet. The server counts each raid
   // once, so after a lost answer it is simply sent again.
@@ -3954,16 +3968,21 @@
     })().finally(()=>{dailySend=null;});
   }
   // Every beaten boss you hurt pays once. The saved claim stops a second pay.
-  async function claimBosses(rewards){
-    let paid=0;
-    for(const {day} of rewards.slice(0,10)){
+  async function claimBosses(won){
+    const got={};let paid=0;
+    for(const {day,loot} of won.slice(-40)){
       if(!/^\d{4}-\d\d-\d\d$/.test(day))continue;
+      // Loot from a newer version waits for the update instead of being cut short.
+      const items=readLoot(loot),kinds=Object.keys(items);
+      if(!kinds.length || loot && kinds.length!==Object.keys(loot).length)continue;
       const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode("sse boss of the day "+day));
       const id=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");
-      if(grantReward({id,start:0,end:0,items:{divine:2}},Date.now()))paid++;
+      if(!grantReward({id,start:0,end:0,items},Date.now()))continue;
+      paid++;
+      for(const kind of kinds)got[kind]=(got[kind] || 0)+items[kind];
     }
     if(paid){
-      dailyNews="The boss of the day fell! "+packNames(Array(paid*2).fill("eclipse"))+" added to your stash.";
+      dailyNews="The boss of the day fell! "+lootNames(got)+" added to your stash.";
       paintPackCount();
     }
     return paid;
@@ -3975,7 +3994,7 @@
         await sendRaid().catch(error=>{if(error.message==="offline")throw error;});
         dailyBoss=readBoss(await askServer("boss"));
         dailyDown=false;
-        if(await claimBosses(dailyBoss.rewards) && lobby)fillLobby();
+        if(await claimBosses(dailyBoss.won) && lobby)fillLobby();
       }catch(error){dailyDown=true;console.warn("Boss of the day:",error.message);}
     })().finally(()=>{
       dailyLook=null;
@@ -3994,13 +4013,13 @@
       if(error.message!=="too_fast")break;
       await new Promise(ok=>setTimeout(ok,3000));
     }
-    if(reply && reply.day!==seen.day)raid.allies=[];
+    if(reply && String(reply.day).slice(0,10)!==seen.day)raid.allies=[];
     const health=reply?reply.health:seen.health,before=reply?reply.before:seen.left;
     // Without an answer, never show a win that may not be one.
-    const left=reply?reply.after:Math.max(Math.min(1,before),before-raid.damage),boss={...seen.boss,health};
+    const left=reply?reply.after:Math.max(Math.min(1,before),before-raid.damage),boss={...seen.boss,health,loot:reply?.loot?readLoot(reply.loot):seen.boss.loot};
     Object.assign(raid,{boss,left,sent:!!reply,killed:reply?.killed===true,
       from:Math.max(0,health-before-raid.allies.reduce((n,ally)=>n+ally.damage,0)),to:health-left});
-    if(raid.killed)raid.paid=await claimBosses([reply]).catch(()=>0);
+    if(raid.killed)raid.paid=await claimBosses(wonBosses(reply,[reply])).catch(()=>0);
     dailyNews="";
   }
   // The latest raids of players who fought since your last one. The server
@@ -4078,12 +4097,13 @@
   function bossAway(){
     if(!raidOnline() || dailyDown)return "The boss of the day can’t be reached right now.";
     if(!dailyBoss)return "";
-    return dailyBoss.beaten?"He fell today. A new boss comes in "+bossLeaves()+".":
+    return dailyBoss.beaten?"He has fallen. A new boss comes in "+bossLeaves()+".":
       !dailyBoss.you.packsLeft?"You have thrown every pack you can today.":
       state.poe2Cards?.dailyRaid?"Your last raid is still on its way to him.":"";
   }
   function bossLeaves(){
     const minutes=Math.max(0,Math.ceil((dailyBoss.ends-dailyBoss.now-(performance.now()-dailyBoss.received))/60000));
+    if(minutes>=1440)return Math.floor(minutes/1440)+" d "+Math.floor(minutes%1440/60)+" h";
     return (minutes>=60?Math.floor(minutes/60)+" h ":"")+minutes%60+" min";
   }
   function paintBoss(){
@@ -4091,9 +4111,10 @@
     find("lobbyname").textContent=boss.name;
     find("lobbyhealth").style.setProperty("--left",left/boss.health);
     find("lobbyleft").textContent=down?"Can’t be reached right now":!dailyBoss?"Looking for him…":numbers(left)+" / "+numbers(boss.health)+" health";
-    find("lobbyloot").innerHTML="Loot "+boss.loot.map(id=>'<img src="rank-coins/shop-'+id+'.png" alt="'+esc(packs.find(p=>p.id===id).name)+'" draggable="false">').join("");
+    const loot=find("lobbyloot"),names=lootNames(boss.loot);
+    if(loot.title!==names){loot.title=names;loot.innerHTML="Loot "+lootPictures(boss.loot);}
     lobby.scene?.health(left/boss.health);
-    const record=dailyBoss?[["Players today",numbers(dailyBoss.players)],["Your damage",numbers(dailyBoss.you.damage)],[dailyBoss.beaten?"New boss in":"Leaves in",bossLeaves()]]:[];
+    const record=dailyBoss?[["Players",numbers(dailyBoss.players)],["Your damage",numbers(dailyBoss.you.damage)],[dailyBoss.beaten?"New boss in":"Leaves in",bossLeaves()]]:[];
     find("lobbyrecord").innerHTML=record.map(([name,value])=>"<div><dt>"+name+"</dt><dd>"+value+"</dd></div>").join("");
     find("lobbyboss").toggleAttribute("data-beaten",!!dailyBoss?.beaten);
     if(document.activeElement!==find("raidname"))find("raidname").value=raidName();
@@ -4136,7 +4157,7 @@
     // A plain button, so nobody takes it for a fight.
     go.dataset.away=!!away;
     go.textContent=(away?"Open ":"Fight with ")+plural(count,"pack");
-    find("lobbypay").textContent=away?"You can still open packs here. They do no damage and earn no Ex.":"You earn 1 Ex for every "+RAID_PAY+" damage. If he falls today, everyone who hurt him gets the loot, group or not.";
+    find("lobbypay").textContent=away?"You can still open packs here. They do no damage and earn no Ex.":"You earn 1 Ex for every "+RAID_PAY+" damage. If he falls, everyone who hurt him gets the loot, group or not.";
     find("lobbynote").textContent=ready?[dailyNews,looking?"Looking for the boss of the day…":away || aside].filter(Boolean).join(" "):"The first price check must finish before you can open packs.";
     find("lobbycount").textContent=plural(count,"pack")+" · "+plural(cards,"card");
     const all=find("lobbyall"),full=count===Math.min(owned,limit);
@@ -4881,15 +4902,12 @@
       star.node.style.opacity=front?1:0;bigBack.style.opacity=front?0:1;
       (front?star.node:bigBack).style.transform=posture(x,y,scale,turn,face);
     }
-    function lootPacks(ids){
-      return ids.map(id=>'<img src="rank-coins/shop-'+id+'.png" alt="" draggable="false">').join("");
-    }
 
     // --- the script. Each yield waits that many seconds.
     function* story(){
       scene.face(boss.id);
       find("raidtitle").textContent=boss.name;
-      find("raidprize").innerHTML="Loot "+lootPacks(boss.loot);
+      find("raidprize").innerHTML="Loot "+lootPictures(boss.loot);
       ghostAt=1-dealt/boss.health;health(true);
       const top=find("raidtop");
       top.animate([{opacity:0,transform:"translate(-50%,-12px)"},{opacity:1,transform:"translate(-50%,0)"}],{duration:380,fill:"forwards",easing:"ease-out"});
@@ -4925,8 +4943,8 @@
       yield .42;
       const [title,note,row]=banner.children;
       title.textContent=boss.name+" defeated";
-      note.textContent=packNames(boss.loot)+" won";
-      row.innerHTML=lootPacks(boss.loot);
+      note.textContent=lootNames(boss.loot)+" won";
+      row.innerHTML=lootPictures(boss.loot);
       banner.animate([{opacity:0,transform:"translate(-50%,-50%) scale(.86)"},{opacity:1,transform:"translate(-50%,-50%) scale(1)"}],{duration:260,fill:"forwards",easing:"cubic-bezier(.2,1.4,.4,1)"});
       [...row.children].forEach((img,i)=>img.animate([{opacity:0,transform:"translateY(90px) scale(.4) rotate(-14deg)"},{opacity:1,transform:"none"}],
         {duration:420,delay:90+i*80,fill:"both",easing:"cubic-bezier(.2,1.35,.4,1)"}));
@@ -13171,14 +13189,14 @@ void main(){
             <span class="uv-raid-face"><i></i><b></b></span></div>
           <section class="uv-raid-top uv-lobby-plate" aria-label="Boss"><strong data-v-lobbyname></strong>
             <span class="uv-raid-bar" data-v-lobbyhealth aria-hidden="true"><i></i></span>
-            <span class="uv-raid-facts"><span data-v-lobbyleft></span><span class="uv-raid-loot" data-v-lobbyloot></span></span></section>
+            <span class="uv-raid-facts"><span data-v-lobbyleft></span><span class="uv-raid-loot" role="img" data-v-lobbyloot></span></span></section>
           <div class="uv-lobby-panels">
             <section class="uv-lobby-party" aria-labelledby="uv-lobby-party"><h4 id="uv-lobby-party">Raiding with you</h4>
               <ul data-v-lobbyseats></ul>
               <p data-v-lobbyalone></p>
               <div class="uv-lobby-day" data-v-lobbyday>
                 <label>Your raid name<input data-v-raidname maxlength="20" autocomplete="off" spellcheck="false" placeholder="Exile"></label>
-                <h4>Most damage today</h4><ol data-v-lobbytop></ol></div></section>
+                <h4>Most damage</h4><ol data-v-lobbytop></ol></div></section>
             <div class="uv-lobby-go"><span data-v-lobbycount></span>
               <button type="button" class="uv-button uv-raid-go" data-v-lobbygo></button>
               <small data-v-lobbypay></small>
