@@ -848,23 +848,34 @@
     const caption=compact ? (estimated?"≈":"") : '<span class="uv-value-label">'+label+'</span>';
     return '<span class="uv-value-quote" title="'+esc(source+bonus)+'">'+caption+price+'</span>';
   }
+  // A tile from Open all can stand for several copies. It sells out with the last.
+  const unsoldPull=(run,index)=>run.haul?.copies[index].find(c=>!c.sale) || run.cards[index];
   function paintPullPrices(){
     const run=packRun;
     if(!run?.cards)return;
-    const sold=run.cards.filter(card=>card.sale).length;
+    const sold=(run.haul?.cards || run.cards).filter(card=>card.sale).length;
     // Pack worth at current prices. While revealing it counts up beside the
     // sell value; on the summary it sits in the top bar.
     {
       const all=currencyRates(),summary=run.phase==="summary";
-      const shown=summary?run.cards.length:Math.min(run.cards.length,(run.index??0)+1);
+      // Open all shows its best pulls, but the total covers everything.
+      const pulled=run.haul?.cards || run.cards;
+      const shown=summary?pulled.length:Math.min(run.cards.length,(run.index??0)+1);
       let total=0,priced=0;
-      for(const c of run.cards.slice(0,shown)){
+      for(const c of pulled.slice(0,shown)){
         const item=collectible(c.item),value=item && printValue(item,savedFinish(c),all);
         if(value!=null){total+=value;priced++;}
       }
       const scene=find("pack"),bar=scene.querySelector(".uv-pack-bar");
       let top=bar?.querySelector("[data-v-packworth]");
-      if(summary && bar && !top){
+      if(run.haul){
+        const each=find("hauleach"),node=find("haulworth");
+        if(node){
+          const html=priced?worthMoney(total):"Waiting for prices",share=priced?worthMoney(total/run.haul.packs):"—";
+          if(node.innerHTML!==html)node.innerHTML=html;
+          if(each.innerHTML!==share)each.innerHTML=share;
+        }
+      }else if(summary && bar && !top){
         bar.querySelector(".uv-audio-tools")?.insertAdjacentHTML("afterbegin",'<span class="uv-pack-worth" data-v-packworth></span>');
         top=bar.querySelector("[data-v-packworth]");
       }
@@ -880,10 +891,10 @@
         if(running.innerHTML!==html)running.innerHTML=html;
       }
     }
-    if(sold)find("pack").querySelector(".uv-pack-bar .uv-label").textContent=run.cards.length+" cards · "+sold+" sold";
+    if(sold)find("pack").querySelector(".uv-pack-bar .uv-label").textContent=(run.haul?.cards || run.cards).length+" cards · "+sold+" sold";
     let rates;
     for(const node of find("pack").querySelectorAll("[data-pull-price]")){
-      const c=run.cards[Number(node.dataset.pullPrice)];
+      const c=unsoldPull(run,Number(node.dataset.pullPrice));
       const item=collectible(c.item),rank=savedFinish(c);
       const pick=node.closest("[data-pick]");
       if(item.bonus)rates??=currencyRates();
@@ -1670,24 +1681,10 @@
     }
     return true;
   }
-  // Only a completed tear spends a pack. The last card keeps the original
+  // Draw a sealed receipt without saving it. The last card keeps the original
   // receipt shape, so old single-card rewards and trades need no migration.
-  function collectPack(sealed,stock,chances,chosenReceipt) {
-    if(!cardCacheReady() || activeGame()!=="poe2" || !sealed || sealed.item || sealed.returned)return;
-    const product=packFor(sealed);
-    const receipts=collectionReceipts();
-    const current=stock || inventory(receipts);
-    if(queueFor(sealed)===booster.id){
-      if(!current.cartons.some(c=>!c.receipt.locked && c.stage==="open" &&
-        (chosenReceipt ? sealed===chosenReceipt && exposedPacks(c).includes(sealed) : c.next===sealed)))return;
-    }else{
-      // Only an explicit pick in the stash can override normal queue order.
-      const expected=chosenReceipt??current.queue.get(queueFor(sealed))?.next;
-      if(sealed.locked || sealed!==expected || !current.loosePacks.includes(sealed))return;
-    }
-    const log=receipts.find(row=>row?.uniqueBox===sealed);
-    if(!log)return;
-    const promo=product===jesterPack;
+  function drawPack(sealed,chances){
+    const product=packFor(sealed),promo=product===jesterPack;
     const odds=promo?null:product===currencyPack?currencyPackOdds():currencyOdds();
     if(!promo && !odds)return;
     const cards=packCards(sealed.seed,product,chances,odds,sealed.purchase?.vampireRoll);
@@ -1701,10 +1698,56 @@
       const item=collectible(cardId(c.item)),value=item && printValue(item,savedFinish(c),rates);
       if(value!=null)c.worth=Math.round(value*1e6)/1e6;
     }
-    log.uniqueBox={...sealed,openedAt:Date.now(),...cards.at(-1),extraCards:cards.slice(0,-1),bonus};
+    return {...sealed,openedAt:Date.now(),...cards.at(-1),extraCards:cards.slice(0,-1),bonus};
+  }
+  const openedCards=opened=>[opened.bonus,...opened.extraCards,opened];
+  // Only a completed tear spends a pack.
+  function collectPack(sealed,stock,chances,chosenReceipt) {
+    if(!cardCacheReady() || activeGame()!=="poe2" || !sealed || sealed.item || sealed.returned)return;
+    const receipts=collectionReceipts();
+    const current=stock || inventory(receipts);
+    if(queueFor(sealed)===booster.id){
+      if(!current.cartons.some(c=>!c.receipt.locked && c.stage==="open" &&
+        (chosenReceipt ? sealed===chosenReceipt && exposedPacks(c).includes(sealed) : c.next===sealed)))return;
+    }else{
+      // Only an explicit pick in the stash can override normal queue order.
+      const expected=chosenReceipt??current.queue.get(queueFor(sealed))?.next;
+      if(sealed.locked || sealed!==expected || !current.loosePacks.includes(sealed))return;
+    }
+    const log=receipts.find(row=>row?.uniqueBox===sealed);
+    if(!log)return;
+    const opened=drawPack(sealed,chances);
+    if(!opened)return;
+    log.uniqueBox=opened;
     try { save(); }
     catch(error) { log.uniqueBox=sealed;throw error; }
-    return [bonus,...log.uniqueBox.extraCards,log.uniqueBox];
+    return openedCards(opened);
+  }
+  // Open every chosen receipt in one save, with the same seeds and odds as
+  // tearing them one by one. Either all of them open or none do.
+  function collectPacks(chosen){
+    if(!cardCacheReady() || activeGame()!=="poe2" || !chosen?.length || new Set(chosen).size!==chosen.length)return;
+    const receipts=collectionReceipts(),current=inventory(receipts);
+    const ready=new Set(current.loosePacks.filter(box=>!box.locked));
+    // Opening a whole box skips its wrapper and lid. An opened packet inside
+    // already marks the box as open.
+    for(const carton of current.cartons)if(!carton.receipt.locked)
+      for(const box of carton.packets)if(box)ready.add(box);
+    const logs=new Map(receipts.filter(row=>ready.has(row?.uniqueBox)).map(row=>[row.uniqueBox,row]));
+    const packs=[];
+    for(const sealed of chosen){
+      const log=logs.get(sealed),chances=[];
+      const opened=log && !sealed.item && !sealed.returned && drawPack(sealed,chances);
+      if(!opened)return;
+      packs.push({log,sealed,opened,chances,product:packFor(sealed),cards:openedCards(opened)});
+    }
+    for(const {log,opened} of packs)log.uniqueBox=opened;
+    try { save(); }
+    catch(error) {
+      for(const {log,sealed} of packs)log.uniqueBox=sealed;
+      throw error;
+    }
+    return packs;
   }
   let view = null, focusReturn, tooltipTarget, surface, hoverTimer, printPreview;
   let motionPreference;
@@ -1911,9 +1954,11 @@
     const run=packRun;
     if(!run)return;
     if(run.phase==="summary")hideHint();
+    run.pour?.stop();
     run.sleeve?.dispose();
     run.alerts?.dispose();
     packRun=null;
+    if(run.missed && dialog.isConnected)updateTime(run.missed);
     cancelAnimationFrame(run.frame);
     clearTimeout(run.timer);
     const scene=find("pack");
@@ -2037,6 +2082,7 @@
           }
           position++;
           stage=position===1?"bare":"open";
+          effects.play(stage==="open"?"lid":"tear",{rate:.82+.08*Math.random()});
           refresh(true);
           if(stage==="open"){
             endPack();
@@ -2178,6 +2224,7 @@
     const locked=!cardCacheReady();
     paintPriceCheck(pass);
     if(!wasReady && !locked && exchange)updateTrade();
+    if(find("packpicker")?.open && find("packpicker").stacks)paintOpenAll(find("packpicker"));
     if(packRun?.phase==="sealed"){
       const tear=find("tear");
       const reason=locked?"The first price check must finish before you can open packs.":packUnavailable(packRun.product);
@@ -2297,6 +2344,171 @@
     return samples;
   }
 
+  // Short table sounds, built in code like the chimes above. Each one is
+  // rendered once and replayed at slightly different speeds.
+  function tableSound(name,sampleRate) {
+    const noise=seeded(name.length*7919+name.charCodeAt(0));
+    let out;
+    const length=seconds=>{out=new Float32Array(Math.ceil(sampleRate*seconds));};
+    // A struck tone, optionally falling to a lower pitch.
+    function ring(at,hz,decay,level,to=hz){
+      let phase=0;
+      const first=Math.round(at*sampleRate),count=Math.min(out.length-first,Math.ceil(decay*1.6*sampleRate));
+      for(let i=0;i<count;i++){
+        const t=i/sampleRate,fall=Math.exp(-4.2*t/decay);
+        phase+=2*Math.PI*(to+(hz-to)*Math.exp(-9*t/decay))/sampleRate;
+        out[first+i]+=level*fall*Math.sin(phase)*Math.min(1,t/.0016);
+      }
+    }
+    // Filtered noise moving between two pitches. Grain breaks it into the
+    // uneven crackle of foil or card.
+    function hiss(at,seconds,level,from,to,{q=.8,grain=0,shape=u=>(1-u)**2}={}){
+      let low=0,band=0,crack=1;
+      const first=Math.round(at*sampleRate),count=Math.min(out.length-first,Math.ceil(seconds*sampleRate));
+      const step=Math.max(1,Math.round(grain*sampleRate));
+      for(let i=0;i<count;i++){
+        const u=i/count,f=2*Math.sin(Math.PI*Math.min(sampleRate/7,from*(to/from)**u)/sampleRate);
+        if(grain && i%step===0)crack=noise()**3*1.9+.12;
+        low+=f*band;
+        band+=f*(noise()*2-1-low-q*band);
+        out[first+i]+=level*band*shape(u)*crack*Math.min(1,i/40,(count-i)/40);
+      }
+    }
+    const peak={tick:.42,land:.6,jackpot:.8,tear:.72,crackle:.3,lid:.6,place:.4,gather:.62,fuse:.85,riser:.62,boom:.9,flick:.3}[name];
+    if(!peak)return;
+    if(name==="tick"){
+      length(.06);
+      hiss(0,.012,.9,3900,2400);ring(0,1870,.02,.5);ring(0,610,.034,.45);
+    }else if(name==="land"){
+      length(1.25);
+      ring(0,140,.16,.6,85);
+      [523.25,659.26,783.99,1046.5].forEach((hz,i)=>{ring(.02+i*.075,hz,.55+i*.12,.42);ring(.02+i*.075,hz*2.006,.3,.12);});
+    }else if(name==="jackpot"){
+      length(2.3);
+      ring(0,120,.6,.8,46);
+      [523.25,659.26,783.99,1046.5,1318.5,1568,2093].forEach((hz,i)=>{ring(.03+i*.08,hz,.9+i*.09,.4);ring(.03+i*.08,hz*2.006,.5,.13);});
+    }else if(name==="tear"){
+      // The seal gives, the foil rips along the seam and snaps free.
+      length(.52);
+      hiss(0,.05,.8,1500,3400,{grain:.002});
+      hiss(.03,.31,1,2100,5400,{grain:.0042,shape:u=>(.35+.65*u)*(1-u**7)});
+      hiss(.03,.3,.55,620,1500,{grain:.007,shape:u=>.5+.4*u});
+      hiss(.33,.09,1.5,4800,1300);ring(.33,172,.11,.65,92);
+    }else if(name==="crackle"){
+      length(.09);hiss(0,.085,1,2600,3900,{grain:.005,shape:u=>1-u});
+    }else if(name==="lid"){
+      length(.4);
+      hiss(0,.13,.8,900,320,{grain:.006});ring(.05,128,.16,.9,74);hiss(.05,.08,.7,1200,400);
+    }else if(name==="place"){
+      length(.12);
+      hiss(0,.04,1,3000,900);ring(0,215,.05,.45,130);
+    }else if(name==="gather"){
+      // Follows the trade spiral: quicker and higher until the cards meet.
+      length(1.5);
+      hiss(0,1.47,.9,320,4200,{shape:u=>u**2.4*(1-u**24)});
+      [.22,.5,.74,.94,1.1,1.23,1.33,1.41].forEach((at,i)=>ring(at,293.66*2**([0,3,5,7,10,12,15,17][i]/12),.26,.13+.035*i));
+    }else if(name==="fuse"){
+      length(1.5);
+      ring(0,170,.62,1,44);hiss(0,.42,.9,2600,240);
+      [1174.66,1760,2349.3].forEach((hz,i)=>ring(.03+i*.045,hz,.95,.17));
+    }else if(name==="riser"){
+      length(1.3);
+      hiss(0,1.29,1,260,5200,{shape:u=>u**2.6});
+      hiss(0,1.27,.8,1800,3600,{grain:.011,shape:u=>.12+.7*u**2});
+    }else if(name==="boom"){
+      length(1.4);
+      ring(0,150,.85,1.1,38);hiss(0,.6,1,2400,170);hiss(0,.16,.9,5200,2600,{grain:.003});
+    }else{
+      length(.07);hiss(0,.055,1,4600,1900);ring(0,380,.02,.2);
+    }
+    // End every sound in silence, so none of them finish with a click.
+    const fade=Math.round(sampleRate*.008);
+    for(let i=0;i<fade;i++)out[out.length-1-i]*=i/fade;
+    const top=out.reduce((n,v)=>Math.max(n,Math.abs(v)),0);
+    return out.map(v=>v*peak/top);
+  }
+  // Uses the pack volume and sleeps when nothing is playing. Quiet sounds
+  // give way first when many play at once.
+  const effects=(()=>{
+    let context,output;
+    const buffers=new Map(),clips=new WeakMap(),live=new Set();
+    function volume(){
+      try{
+        const saved=localStorage.getItem("sse-card-volume");
+        if(saved!==null && /^\d{1,3}$/.test(saved))return Math.min(100,Number(saved));
+      }catch{}
+      return 38;
+    }
+    function wake(){
+      const level=volume();
+      if(!window.AudioContext || !level)return;
+      try{
+        if(!context){
+          context=new AudioContext({latencyHint:"interactive"});
+          output=context.createGain();
+          const limit=context.createDynamicsCompressor();
+          limit.threshold.value=-8;limit.ratio.value=12;limit.attack.value=.002;limit.release.value=.12;
+          output.connect(limit).connect(context.destination);
+        }
+        output.gain.value=level/100;
+        context.resume().catch(()=>{});
+        return context;
+      }catch{return;}
+    }
+    function start(buffer,{gain=1,rate=1,pan=0,delay=0,group}={}){
+      const node=context.createBufferSource(),level=context.createGain();
+      const place=pan && context.createStereoPanner?context.createStereoPanner():null;
+      node.buffer=buffer;node.playbackRate.value=rate;level.gain.value=gain;
+      if(place){place.pan.value=pan;node.connect(level).connect(place).connect(output);}
+      else node.connect(level).connect(output);
+      const voice={node,level,group};
+      live.add(voice);
+      node.onended=()=>{
+        node.disconnect();level.disconnect();place?.disconnect();
+        live.delete(voice);
+        if(!live.size && context.state==="running")context.suspend().catch(()=>{});
+      };
+      node.start(context.currentTime+delay);
+    }
+    function play(name,options){
+      if((live.size>=28 && !options?.group && options?.gain<.6) || !wake())return;
+      if(!buffers.has(name)){
+        const samples=tableSound(name,44100),buffer=context.createBuffer(1,samples.length,44100);
+        buffer.copyToChannel(samples,0);
+        buffers.set(name,buffer);
+      }
+      start(buffers.get(name),options);
+    }
+    // The reward uses the same clip as the matching pull from a pack.
+    async function alert(key){
+      const cue=cueByKey.get(key);
+      if(!cue || !wake())return;
+      const file=await cueClip(key);
+      let buffer;
+      if(file){
+        if(!clips.has(file))clips.set(file,context.decodeAudioData(file.bytes.slice(0)).catch(()=>null));
+        buffer=await clips.get(file);
+      }
+      if(!wake())return;
+      if(!buffer){
+        const samples=currencyChime(cue.visual??cue.fallback,context.sampleRate);
+        buffer=context.createBuffer(1,samples.length,context.sampleRate);
+        buffer.copyToChannel(samples,0);
+      }
+      start(buffer);
+    }
+    function hush(group){
+      for(const voice of live)if(!group || voice.group===group){
+        voice.level.gain.setTargetAtTime(0,context.currentTime,.008);
+        // A sound scheduled for later never starts.
+        try{voice.node.stop(context.currentTime+.05);}catch{}
+      }
+    }
+    return {play,hush,alert:key=>void alert(key).catch(()=>{}),level:()=>{
+      if(output)output.gain.setTargetAtTime(volume()/100,context.currentTime,.014);
+    }};
+  })();
+
   // Only user-chosen clips are stored, locally, separate from the save.
   // Never access a file path from an item filter or download audio.
   async function cueFile(tier,write){
@@ -2317,10 +2529,15 @@
     }finally{db.close();}
   }
 
+  const cueClip=tier=>cueFile(tier).catch(()=>null).then(file=>file || profileAlert(cueByKey.get(tier).alert));
+
   // One player per opened pack. Delay audio initialization until a user
   // gesture, then stop work between pulls and close it on leaving the pack.
+  // Pulls can come faster than their sounds finish, so each one rings out
+  // under the next. Halving the earlier ones keeps the mix below clipping.
   function packAlerts(run){
-    let context,source,gain,request=0,volume=38;
+    let context,output,waiting=null,volume=38;
+    const voices=new Set();
     const key="sse-card-volume",clips=new Map(),buffers=new WeakMap();
     try{
       const saved=localStorage.getItem(key);
@@ -2332,76 +2549,91 @@
       find("loudness").textContent=volume?volume+"%":"Muted";
       toggle.title=volume?"Pack sounds · "+volume+"%":"Pack sounds muted";
       toggle.dataset.muted=String(!volume);
-      if(gain)gain.gain.setTargetAtTime(volume/100,context.currentTime,.014);
+      if(output)output.gain.setTargetAtTime(volume/100,context.currentTime,.014);
     }
     function wake(){
       if(!window.AudioContext || run!==packRun)return;
       try {
-        context??=new AudioContext({latencyHint:"interactive"});
-        if(context.state==="suspended")context.resume().catch(()=>{});
+        if(!context){
+          context=new AudioContext({latencyHint:"interactive"});
+          output=context.createGain();
+          output.gain.value=volume/100;
+          output.connect(context.destination);
+        }
+        // A suspend may still be in flight while the state reads "running".
+        context.resume().catch(()=>{});
         return context;
       }catch{return;}
     }
+    function rest(){
+      if(!voices.size && !waiting && context?.state==="running")context.suspend().catch(()=>{});
+    }
     function stop(){
-      request++;
-      if(!source)return;
-      const now=context.currentTime;
-      gain.gain.cancelScheduledValues(now);
-      gain.gain.setTargetAtTime(0,now,.005);
-      source.stop(now+.03);
-      source=gain=null;
-      const token=request;
-      setTimeout(()=>{
-        if(!source && token===request && context.state==="running")context.suspend().catch(()=>{});
-      },45);
+      waiting=null;
+      for(const {node,level} of voices){
+        const now=context.currentTime;
+        level.gain.cancelScheduledValues(now);
+        level.gain.setTargetAtTime(0,now,.005);
+        node.stop(now+.03);
+      }
     }
     function load(tier){
       if(!clips.has(tier)){
-        const clip=cueFile(tier).catch(()=>null).then(file=>file || profileAlert(cueByKey.get(tier).alert));
-        clips.set(tier,clip);
+        clips.set(tier,cueClip(tier));
       }
       return clips.get(tier);
     }
     async function play(tier){
-      stop();
+      // A card without a sound only cancels one that hasn't started.
+      waiting=null;
       if(!volume || !cueByKey.has(tier) || run!==packRun)return;
-      const ctx=wake(),token=request;
+      const ctx=wake(),token={};
       if(!ctx){if(settings.open)status.textContent="Audio is unavailable.";return;}
+      waiting=token;
       const file=await load(tier);
-      if(request!==token || run!==packRun || !volume)return;
+      if(waiting!==token || run!==packRun || !volume)return;
       let buffer;
       if(file){
         if(!buffers.has(file))buffers.set(file,ctx.decodeAudioData(file.bytes.slice(0)).catch(()=>null));
         buffer=await buffers.get(file);
       }
-      if(request!==token || run!==packRun || !volume)return;
+      if(waiting!==token || run!==packRun || !volume)return;
       if(!buffer){
         const group=cueByKey.get(tier);
         const samples=currencyChime(group.visual??group.fallback,ctx.sampleRate);
         buffer=ctx.createBuffer(1,samples.length,ctx.sampleRate);
         buffer.copyToChannel(samples,0);
       }
-      const node=source=ctx.createBufferSource(),level=gain=ctx.createGain();
-      node.buffer=buffer;
-      node.connect(level).connect(ctx.destination);
+      waiting=null;
       const at=ctx.currentTime,until=at+Math.min(3,buffer.duration);
+      for(const voice of voices){
+        voice.loudness/=2;
+        voice.level.gain.setTargetAtTime(voice.loudness,at,.03);
+      }
+      const voice={node:ctx.createBufferSource(),level:ctx.createGain(),loudness:1},{node,level}=voice;
+      node.buffer=buffer;
+      node.connect(level).connect(output);
       level.gain.setValueAtTime(0,at);
-      level.gain.linearRampToValueAtTime(volume/100,at+.004);
+      level.gain.linearRampToValueAtTime(1,at+.004);
       level.gain.setTargetAtTime(0,until-.018,.004);
       node.onended=()=>{
         node.disconnect();level.disconnect();
-        if(source===node)source=gain=null;
-        if(!source && token===request && ctx.state==="running")ctx.suspend().catch(()=>{});
+        voices.delete(voice);
+        rest();
       };
+      voices.add(voice);
       node.start(at);node.stop(until);
     }
     function cue(tier){
-      play(tier).catch(()=>{if(settings.open)status.textContent="Couldn’t play this sound.";});
+      play(tier).catch(()=>{waiting=null;if(settings.open)status.textContent="Couldn’t play this sound.";});
     }
+    // Compare one clip at a time in the settings.
+    const preview=tier=>{stop();cue(tier);};
     slider.oninput=()=>{
       volume=Number(slider.value);
       if(!volume)stop();
       try{localStorage.setItem(key,String(volume));}catch{}
+      effects.level();
       updateVolume();
     };
     const buttons=[...settings.querySelectorAll("[data-sound-tier]")];
@@ -2414,7 +2646,7 @@
       const tier=Number(row.dataset.soundTier),input=row.querySelector("input");
       row.querySelector("[data-listen]").onclick=()=>{
         status.textContent=volume?"":"Raise the volume to preview sounds.";
-        cue(tier);
+        preview(tier);
       };
       row.querySelector("[data-choose]").onclick=()=>input.click();
       const change=async file=>{
@@ -2434,7 +2666,7 @@
           if(file)clips.set(tier,Promise.resolve(file));
           else clips.delete(tier);
           await label(row);
-          if(settings.open && volume)cue(tier);
+          if(settings.open && volume)preview(tier);
         }catch{status.textContent="Couldn’t save the sound on this device.";}
       };
       row.querySelector("[data-sound-reset]").onclick=()=>change(null);
@@ -2782,6 +3014,7 @@
     find("shelfprev").disabled=page===0;
     find("shelfnext").disabled=page===pages-1;
     inspectSavedPack(picker,picker.selected);
+    paintOpenAll(picker);
     if(reselect){
       const tile=choices.querySelector('[data-pack-slot="'+reselect.index+'"]') || choices.firstElementChild;
       tile?.querySelector(pin?"[data-hold]":".uv-stash-select")?.focus({preventScroll:true});
@@ -2936,6 +3169,7 @@
       .filter(Boolean).sort((a,b)=>slots.indexOf(b)-slots.indexOf(a));
   }
   function nextPack(run,stock){
+    if(run.haul)return;
     // A box stays on the table. Returning to it must not spend a packet,
     // follow a different box or use a loose copy of the same type.
     if(run.receipt){
@@ -2980,6 +3214,33 @@
       unseal(undefined,run);
     };
   }
+  const packAudio=(skip,waiting)=>`<div class="uv-audio-tools">
+          <button type="button" class="uv-tool" data-v-sounds aria-label="Pack sounds" aria-haspopup="dialog">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 9v6h4l5 4V5L7 9Z"/><path class="sound-on" d="M15 8.5a5 5 0 0 1 0 7M18 5a10 10 0 0 1 0 14"/><path class="sound-off" d="m15 9 6 6m0-6-6 6"/>
+            </svg>
+          </button>
+          <button type="button" class="uv-tool" data-v-skipcards ${waiting?"hidden":""}>${skip}</button>
+        </div>
+        <dialog class="uv-sound-panel" data-v-soundpanel aria-labelledby="uv-sound-title">
+          <header><h3 id="uv-sound-title">Pack sounds</h3>
+            <button type="button" class="uv-shopclose" data-v-soundclose aria-label="Close pack sounds">×</button>
+          </header>
+          <label>Volume <input type="range" min="0" max="100" step="1" data-v-volume><output data-v-loudness></output></label>
+          <div class="uv-sound-list">
+          ${[...cueGroups].sort((a,b)=>a.key-b.key).map(({name,key,units,example})=>`<div class="uv-sound-choice" data-sound-tier="${key}" title="${esc(units?units.map(u=>currency(u).name).join(", "):name)}">
+            ${artwork(example?pool.get(example):currency(units[0]),true)}
+            <div><strong>${name}</strong><small>Built-in</small></div>
+            <button type="button" class="uv-tool" data-listen aria-label="Preview ${name}">Play</button>
+            <button type="button" class="uv-tool" data-choose aria-label="Choose a sound for ${name}">Choose…</button>
+            <button type="button" class="uv-tool" data-sound-reset aria-label="Reset ${name}" hidden>Reset</button>
+            <input type="file" accept=".m4a,.mp3,.ogg,.wav" hidden>
+          </div>`).join("")}
+          </div>
+          <p>M4A, MP3, OGG or WAV up to 2 MB. Plays the first 3 seconds.</p>
+          <div class="uv-sound-note" data-v-soundnote role="status"></div>
+          ${cardFrame}
+        </dialog>`;
   function unseal(id,repeat,receipt,packet,origin) {
     if(packRun || opening || exchange || view || !dialog?.isConnected || activeGame()!=="poe2")return;
     const stock=inventory(collectionReceipts());
@@ -3011,33 +3272,7 @@
       <div class="uv-pack-bar">
         <button type="button" class="uv-back" data-v-packexit>Collection</button>
         <span class="uv-label">${product.name}</span>
-        <div class="uv-audio-tools">
-          <button type="button" class="uv-tool" data-v-sounds aria-label="Pack sounds" aria-haspopup="dialog">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
-              <path d="M3 9v6h4l5 4V5L7 9Z"/><path class="sound-on" d="M15 8.5a5 5 0 0 1 0 7M18 5a10 10 0 0 1 0 14"/><path class="sound-off" d="m15 9 6 6m0-6-6 6"/>
-            </svg>
-          </button>
-          <button type="button" class="uv-tool" data-v-skipcards hidden>Reveal all ›</button>
-        </div>
-        <dialog class="uv-sound-panel" data-v-soundpanel aria-labelledby="uv-sound-title">
-          <header><h3 id="uv-sound-title">Pack sounds</h3>
-            <button type="button" class="uv-shopclose" data-v-soundclose aria-label="Close pack sounds">×</button>
-          </header>
-          <label>Volume <input type="range" min="0" max="100" step="1" data-v-volume><output data-v-loudness></output></label>
-          <div class="uv-sound-list">
-          ${[...cueGroups].sort((a,b)=>a.key-b.key).map(({name,key,units,example})=>`<div class="uv-sound-choice" data-sound-tier="${key}" title="${esc(units?units.map(u=>currency(u).name).join(", "):name)}">
-            ${artwork(example?pool.get(example):currency(units[0]),true)}
-            <div><strong>${name}</strong><small>Built-in</small></div>
-            <button type="button" class="uv-tool" data-listen aria-label="Preview ${name}">Play</button>
-            <button type="button" class="uv-tool" data-choose aria-label="Choose a sound for ${name}">Choose…</button>
-            <button type="button" class="uv-tool" data-sound-reset aria-label="Reset ${name}" hidden>Reset</button>
-            <input type="file" accept=".m4a,.mp3,.ogg,.wav" hidden>
-          </div>`).join("")}
-          </div>
-          <p>M4A, MP3, OGG or WAV up to 2 MB. Plays the first 3 seconds.</p>
-          <div class="uv-sound-note" data-v-soundnote role="status"></div>
-          ${cardFrame}
-        </dialog>
+        ${packAudio("Reveal all ›",true)}
       </div>
       <div class="uv-pack-body" data-v-packbody>
         <div class="uv-pack-follow" data-v-packfollow aria-live="polite"></div>
@@ -3090,6 +3325,10 @@
       if(drag?.id!==e.pointerId)return;
       const amount=clamp01((e.clientX-drag.x)*drag.sign/(drag.w*.60));
       run.sleeve.pull(amount,drag.sign);
+      if(Math.abs(amount-(drag.heard||0))>.09){
+        drag.heard=amount;
+        effects.play("crackle",{gain:.5+.5*amount,rate:.85+.3*Math.random()});
+      }
       wrap.style.setProperty("--rip",amount.toFixed(3));
       if(amount>=.95){
         drag=null;
@@ -3147,6 +3386,7 @@
       return !(prior&bit);
     });
     run.alerts.prime();
+    effects.play("tear",{rate:.94+.12*Math.random()});
     run.phase="tearing";
     refresh(true);
     paintPackCount();
@@ -3172,6 +3412,8 @@
     return Array.from({length:count},(_,i)=>'<i class="uv-stock-edge" style="--leaf:'+(count-i)+'"></i>').join("");
   }
   function pullChanceLine(run,index){
+    const from=run.origins?.[index];
+    if(from)return pullChanceLine(from.pack,from.index);
     const p=run.chances[index],final=index===run.cards.length-1;
     const isVampire=run.cards[index].finish==="vampire";
     const scope=run.product===jesterPack?(index?"Per 67 Pack · guaranteed Holofoil":"Guaranteed in the 67 Pack"):run.product===currencyPack?"Per Currency Pack slot":index===0?"Currency bonus · once per pack":run.product===mirrorPack?"Per Mirror Pack item · including finish":
@@ -3213,6 +3455,8 @@
     button.type="button";button.className="uv-pull";
     button.setAttribute("aria-label",item.name+" · "+faceName(item,rank)+" · "+(last?(run.product===jesterPack?"Pack summary":"See all "+run.cards.length):"Next card"));
     button.dataset.print=finishes[rank].id;
+    const impact=effectsOff()?0:pullImpact(item,rank);
+    if(impact)button.dataset.impact=impact;
     button.innerHTML=twoSides(item,rank,"")+wantedBadge(item);
     slot.querySelector(".uv-pack-below")?.remove();
     if(!last)slot.insertAdjacentHTML("afterbegin",'<span class="uv-pack-below" aria-hidden="true">'+
@@ -3260,7 +3504,7 @@
       if(run.ready && performance.now()<run.ready)return;
       showPackCard(run,index+1);
     };
-    run.ready=performance.now()+(effectsOff()?0:last?600:245);
+    run.ready=performance.now()+(effectsOff()?0:last?600:impact===3?520:impact===2?300:245);
     find("nextcard").onclick=button.onclick=advance;
     button.focus({preventScroll:true});
     bindTurn(button,{
@@ -3295,11 +3539,17 @@
       if((rank || button.hasAttribute("data-back")) && run===packRun && run.index===index)press?.release();
       surface?.center();
     };
-    if(!find("soundpanel").open)run.alerts.cue(cue?.key);
-    if(!effectsOff())packSpark(run,rank,slot,item);
+    const sound=()=>{
+      if(run===packRun && run.phase==="cards" && run.index===index && !find("soundpanel").open)run.alerts.cue(cue?.key);
+    };
+    if(impact===3){
+      setTimeout(sound,strikes[3]*1000);
+      jolt(slot,strikes[3]+strikeHold);
+    }else sound();
+    if(!effectsOff())packSpark(run,rank,slot,item,impact);
   }
 
-  function packSpark(run,rank,slot,item) {
+  function packSpark(run,rank,slot,item,impact=0) {
     cancelAnimationFrame(run.frame);run.resumeSpark=null;
     slot.querySelector(".uv-pack-magic")?.remove();
     const strength=burstStrength(item,rank);
@@ -3310,7 +3560,7 @@
     slot.prepend(canvas);
     const paint=strength?starburst(canvas,item,rank,strength):drawMagic(canvas,rank,item);
     const start=performance.now();
-    const revealAt=run.index===run.cards.length-1 ? .23 : .13;
+    const revealAt=Math.max(strikes[impact],run.index===run.cards.length-1 ? .23 : 0);
     let lastPrint=start;
     function light(now){
       if(run!==packRun || run.phase!=="cards" || !canvas.isConnected)return;
@@ -3345,7 +3595,8 @@
   function packSummary(run) {
     if(!run.cards || run.phase==="summary" || run!==packRun)return;
     clearTimeout(run.timer);cancelAnimationFrame(run.frame);run.resumeSpark=null;
-    run.sleeve.dispose();
+    run.pour?.stop();
+    run.sleeve?.dispose();
     surface?.clear();
     // Reveal all plays only the highest alert among unseen cards.
     syncMarket();
@@ -3353,32 +3604,34 @@
     const jackpot=highDrop(group);
     if(group)run.alerts.cue(group.key);
     run.phase="summary";run.confirmSale=null;
+    if(run.missed){updateTime(run.missed);run.missed=null;}
     if(run.box)run.box.inert=false;
     const scene=find("pack");
     scene.dataset.step="summary";
     find("skipcards").hidden=true;
-    const count=run.fresh.filter(Boolean).length,duplicates=run.cards.length-count;
+    const {haul}=run,pulled=haul?.cards || run.cards;
+    const count=haul?.fresh ?? run.fresh.filter(Boolean).length,duplicates=pulled.length-count;
     const finishesWon=foils.map(f=>{
-      const n=run.cards.filter(c=>c.finish===f.id).length;
+      const n=pulled.filter(c=>c.finish===f.id).length;
       return n && (n>1?n+" × ":"")+f.name;
     }).filter(Boolean).join(" · ");
     const pulls=run.cards.map((c,i)=>{
-      const item=collectible(c.item),rank=faceRank(item,savedFinish(c));
+      const item=collectible(c.item),rank=faceRank(item,savedFinish(c)),copies=haul?.copies[i].length || 1;
       if(!c.sale)checkCardPrice(item);
-      return `<button type="button" class="uv-pack-pick" ${i===highlight && jackpot?"data-jackpot":""} data-pick="${i}" data-print="${finishes[rank].id}"
-        aria-describedby="uv-pick-value-${i}" aria-label="${esc(item.name)} · ${faceName(item,rank)} · Inspect">
-        <span class="uv-pack-thumb">${card(item,rank,false,"")}${wantedBadge(item)}</span>
+      return `<button type="button" class="uv-pack-pick" ${effectsOff()?"":`style="--deal:${i}"`} ${i===highlight && jackpot?"data-jackpot":""} data-pick="${i}" data-print="${finishes[rank].id}"
+        aria-describedby="uv-pick-value-${i}" aria-label="${esc(item.name)} · ${faceName(item,rank)}${copies>1?" · "+copies+" copies":""} · Inspect">
+        <span class="uv-pack-thumb">${card(item,rank,false,"")}${wantedBadge(item)}${copies>1?'<b class="uv-haul-copies">×'+copies+'</b>':""}</span>
         <span class="uv-pack-stamp">${mirrorFoil(item)?"Mirror foil":item.bonus && run.product!==currencyPack?"Currency bonus":rank?faceName(item,rank):run.fresh[i]?"New":"Duplicate"}</span>
         <span class="uv-card-value" id="uv-pick-value-${i}" data-pull-price="${i}"></span>
       </button>`;
-    }).join("");
+    });
     const body=find("packbody"),repeatProduct=run.receipt?booster:run.product;
-    body.innerHTML=`<div class="uv-pack-tally"><h3>Pack opened</h3>
+    body.innerHTML=(haul?haulOverview(haul,pulls,duplicates,finishesWon):`<div class="uv-pack-tally"><h3>Pack opened</h3>
       <p>${count} new · ${duplicates} ${duplicates===1?"duplicate":"duplicates"} · ${run.product===currencyPack?"Currency Pack":finishesWon || "No foil"}</p></div>
-      <div class="uv-pack-spread">${pulls}</div>
+      <div class="uv-pack-spread">${pulls.join("")}</div>`)+`
       <div class="uv-pack-peek" data-v-packpeek aria-hidden="true" hidden></div>
       <div class="uv-pack-done">
-        ${repeatProduct===jesterPack?"":`<button type="button" class="uv-button${snapshot.sealed?"":" uv-open"}" data-v-rebuy></button>`}
+        ${haul || repeatProduct===jesterPack?"":`<button type="button" class="uv-button${snapshot.sealed?"":" uv-open"}" data-v-rebuy></button>`}
         <button type="button" class="uv-button uv-open" data-v-more></button>
       </div>`;
     const done=find("packexit");
@@ -3393,7 +3646,8 @@
     for(const button of body.querySelectorAll("[data-pick]")){
       const c=run.cards[Number(button.dataset.pick)];
       const item=collectible(c.item),rank=faceRank(item,savedFinish(c));
-      if(!c.sale && !lowEffects())summaryBurst(button,item,rank,bursts);
+      // In a long list, only the loudest drops keep their burst.
+      if(!c.sale && !lowEffects() && (!haul || burstStrength(item,rank)===1))summaryBurst(button,item,rank,bursts);
       const preview=()=>{
         hideHint();
         // Share the stash's single large print and foil renderer. Skip cards
@@ -3412,7 +3666,7 @@
       button.onblur=()=>{if(!button.matches(":hover"))hideHint();};
       button.onclick=()=>{
         hideHint();
-        if(c.sale)return;
+        if(unsoldPull(run,Number(button.dataset.pick)).sale)return;
         run.focus=button;
         scene.hidden=true;dialog.classList.remove("uv-showing");
         inspect(collectible(c.item),c.foil,"earned",c.finish);
@@ -3422,6 +3676,635 @@
       };
     }
     done.focus({preventScroll:true});
+  }
+
+  function haulOverview(haul,pulls,duplicates,finishesWon){
+    const facts=[["Packs",haul.packs],["Cards",haul.cards.length],["New",haul.fresh],["Duplicates",duplicates]];
+    const hits=pulls.slice(0,haul.hits),rest=pulls.slice(haul.hits);
+    const few=Math.max(hits.length,rest.length);
+    const group=(title,note,tiles)=>tiles.length?`<section><h4>${title}${note?"<small>"+note+"</small>":""}</h4>
+      <div class="uv-haul-grid" style="--few:${few}">${tiles.join("")}</div></section>`:"";
+    return `<div class="uv-haul-top">
+        <h3>Total worth</h3>
+        <div class="uv-haul-worth" data-v-haulworth></div>
+        <dl>${facts.map(([name,n])=>"<div><dt>"+name+"</dt><dd>"+n.toLocaleString("en-US")+"</dd></div>").join("")}
+          <div><dt>Per pack</dt><dd data-v-hauleach></dd></div></dl>
+      </div>
+      <div class="uv-haul" tabindex="0" role="region" aria-label="What you opened">
+        ${group("Big hits",[plural(haul.won,"card"),finishesWon,haul.hidden?haul.hidden+" more in your collection":""].filter(Boolean).join(" · "),hits)}
+        ${group(hits.length?"Best of the rest":"Best pulls","",rest)}
+      </div>`;
+  }
+
+  const plural=(n,word)=>n.toLocaleString("en-US")+" "+word+(n===1?"":word==="box"?"es":"s");
+  // What "Open all" covers: whatever the stash is showing, minus anything
+  // locked or still waiting for prices.
+  function openAllScope(picker){
+    const shown=picker.stack?picker.stacks.get(picker.stack) || []:[...picker.stacks.values()].flat();
+    const scope={packs:0,boxes:0,cards:0,sealed:[],locked:0,waiting:0};
+    for(const entry of shown){
+      if(entry.locked){scope.locked++;continue;}
+      const packets=entry.carton?entry.carton.packets.filter(Boolean):[entry.receipt];
+      const ready=packets.filter(box=>!packUnavailable(packFor(box)));
+      scope.waiting+=packets.length-ready.length;
+      if(!ready.length)continue;
+      scope[entry.carton?"boxes":"packs"]++;
+      scope.sealed.push(...ready);
+      for(const box of ready)scope.cards+=packFor(box).items+1;
+    }
+    return scope;
+  }
+  function paintOpenAll(picker){
+    const button=find("openall"),{sealed}=openAllScope(picker),ready=cardCacheReady();
+    button.disabled=!ready || !sealed.length;
+    button.innerHTML="Open all <b>"+sealed.length+"</b>";
+    button.title=!ready?"The first price check must finish before you can open packs.":
+      sealed.length?"Open every unlocked pack shown here at once":"Nothing here can be opened";
+  }
+  function askOpenAll(picker){
+    const scope=openAllScope(picker),panel=find("openprompt");
+    if(!scope.sealed.length || !cardCacheReady())return paintOpenAll(picker);
+    const inside=scope.boxes?" ("+plural(scope.sealed.length-scope.packs,"pack")+" inside)":"";
+    find("opentitle").textContent="Open "+(scope.sealed.length===1?"this pack":"all "+plural(scope.sealed.length,"pack"))+"?";
+    find("openquestion").textContent=[scope.packs && plural(scope.packs,"loose pack"),scope.boxes && plural(scope.boxes,"box")+inside]
+      .filter(Boolean).join(" and ")+" will pour out "+plural(scope.cards,"card")+"."+
+      (scope.locked?" Locked items stay sealed.":"")+(scope.waiting?" "+plural(scope.waiting,"pack")+" waiting for prices will stay sealed.":"");
+    find("openconfirm").onclick=()=>{
+      panel.close();
+      pourPacks(picker,scope.sealed);
+    };
+    panel.showModal();
+    warmPrints();
+  }
+  // Results of Open all: one tile per print, dearest first. Big hits are the
+  // loudest drops and every foil. With only a few, a row of the next best follows.
+  const HAUL_TILES=60,HAUL_FEW=8,HAUL_ROW=8;
+  function haulPrints(pulls){
+    const prints=new Map();
+    for(const pull of pulls){
+      const key=pull.item.id+"/"+pull.rank,same=prints.get(key);
+      if(same)same.push(pull);
+      else prints.set(key,[pull]);
+    }
+    const all=[...prints.values()],big=([p])=>highDrop(p.cue) || p.rank>0;
+    const hits=all.filter(big),rest=all.filter(copies=>!big(copies));
+    const shown=hits.slice(0,HAUL_TILES);
+    return {hits:shown,hidden:hits.length-shown.length,won:hits.reduce((n,copies)=>n+copies.length,0),
+      rest:shown.length<HAUL_FEW?rest.slice(0,HAUL_ROW):[]};
+  }
+  function pourPacks(picker,sealed){
+    if(packRun || opening || exchange || view || shop || !picker.open || activeGame()!=="poe2")return;
+    const before=inventory(collectionReceipts());
+    let packs;
+    try {packs=collectPacks(sealed);}
+    catch(error){
+      find("packfeedback").textContent=saveWarning(error)+" Every pack is still sealed.";
+      return;
+    }
+    if(!packs){
+      refresh(true);
+      find("packfeedback").textContent="Your stash changed. Try Open all again.";
+      return;
+    }
+    const seen=new Map(),pulls=[];
+    for(const pack of packs)for(const [index,card] of pack.cards.entries()){
+      const item=collectible(cardId(card.item)),rank=faceRank(item,savedFinish(card)),bit=1<<savedFinish(card);
+      const prior=seen.get(card.item) ?? before.counts.get(card.item)?.versions ?? 0;
+      seen.set(card.item,prior|bit);
+      pulls.push({card,item,rank,worth:card.worth ?? 0,fresh:!(prior&bit),cue:pullCue(item,rank),origin:{pack,index}});
+    }
+    const cards=pulls.map(p=>p.card);
+    pulls.sort((a,b)=>b.worth-a.worth || b.rank-a.rank || Number(b.fresh)-Number(a.fresh));
+    const {hits,rest,hidden,won}=haulPrints(pulls),tiles=[...hits,...rest];
+    // A print is new when any of its copies is.
+    const best=tiles.map(copies=>copies[0]);
+    picker.close();
+    clearStashPreview(picker);
+    hideHint();surface?.clear();
+    const run=packRun={phase:"pouring",product:packs[0].product,index:-1,cards:best.map(p=>p.card),fresh:tiles.map(copies=>copies.some(p=>p.fresh)),
+      origins:best.map(p=>p.origin),haul:{packs:packs.length,cards,fresh:pulls.filter(p=>p.fresh).length,
+        copies:tiles.map(copies=>copies.map(p=>p.card)),hits:hits.length,hidden,won}};
+    const scene=find("pack");
+    find("main").hidden=true;
+    dialog.classList.add("uv-showing");
+    scene.dataset.step="pouring";
+    scene.dataset.pack=packsById(packs);
+    scene.hidden=false;
+    scene.innerHTML=`<div class="uv-pack-bar">
+        <button type="button" class="uv-back" data-v-packexit>Collection</button>
+        <span class="uv-label">${plural(packs.length,"pack")} · ${plural(cards.length,"card")}</span>
+        ${packAudio("Skip ›")}
+      </div>
+      <div class="uv-pack-body" data-v-packbody>
+        <div class="uv-pour" data-v-pour aria-hidden="true"><canvas></canvas><canvas></canvas>
+          <div class="uv-pour-count"><b data-v-pourcount>0</b><span data-v-pourworth></span></div>
+          <div class="uv-pour-cards" data-v-pourcards></div><canvas></canvas>
+          <div class="uv-pour-cards" data-v-pourstars></div>
+        </div>
+      </div>`;
+    find("packexit").onclick=endPack;
+    find("skipcards").onclick=()=>packSummary(run);
+    run.alerts=packAlerts(run);
+    run.alerts.prime();
+    refresh(true);
+    paintPackCount();
+    if(effectsOff())return packSummary(run);
+    find("skipcards").focus({preventScroll:true});
+    const finish=()=>{
+      if(packRun!==run || run.phase==="summary")return;
+      // Every alert has already played. The summary stays quiet.
+      run.index=run.cards.length-1;
+      packSummary(run);
+    };
+    // The packs are already open and saved, so a failed show skips to the results.
+    try{run.pour=pourLoot(find("pour"),pulls,packs,run.alerts,finish);}
+    catch(error){console.error(error);finish();}
+  }
+  // Tint the stage with the most common pack being opened.
+  function packsById(packs){
+    const tally=new Map();
+    for(const {product} of packs)tally.set(product.id,(tally.get(product.id)||0)+1);
+    return [...tally].sort((a,b)=>b[1]-a[1])[0][0];
+  }
+
+  // The loot fountain. Wind up, burst, pour, then hold on each big pull with
+  // the best one last. Wrappers, light and sparks are drawn on canvases below
+  // and above the cards.
+  const POUR_CARDS=220,BACKS=26,POUR_HITS=6;
+  function pourPlan(pulls){
+    const hits=pulls.filter(p=>highDrop(p.cue) || p.rank>=2).slice(0,POUR_HITS).reverse();
+    if(!hits.length)hits.push(pulls[0]);
+    const chosen=new Set(hits),rest=pulls.filter(p=>!chosen.has(p));
+    // A huge haul pours an even sample. The counter still covers every card.
+    const shown=rest.filter((_,i)=>rest.length<=POUR_CARDS || i*POUR_CARDS%rest.length<POUR_CARDS);
+    const rand=seeded(rest.length+7919);
+    for(let i=shown.length-1;i>0;i--){
+      const j=Math.floor(rand()*(i+1));
+      [shown[i],shown[j]]=[shown[j],shown[i]];
+    }
+    const windup=1.3,hold=.62,gap=1.04;
+    const flow=Math.max(1.5+shown.length/72,.5+(hits.length-1)*gap);
+    // Space the smaller hits through the pour and leave a breath before the last.
+    const times=hits.map((_,i)=>i===hits.length-1?windup+flow+.42:windup+.5+(flow-.5)*i/Math.max(1,hits.length-1));
+    return {hits,shown,windup,hold,flow,times,end:times.at(-1)+.34+1.5+.75};
+  }
+  function pourLoot(host,pulls,packs,alerts,done){
+    const canvases=[...host.querySelectorAll("canvas")],[floor,under,over]=canvases.map(c=>c.getContext("2d"));
+    let g=under;
+    const plan=pourPlan(pulls),{hits,shown,windup,flow,times}=plan;
+    const W=host.clientWidth,H=host.clientHeight,density=Math.min(1.5,devicePixelRatio||1);
+    if(!floor || !under || !over || !W || !H){queueMicrotask(done);return {stop(){}};}
+    for(const canvas of canvases){canvas.width=Math.round(W*density);canvas.height=Math.round(H*density);}
+    const rand=seeded(pulls.length*31+packs.length),between=(a,b)=>a+(b-a)*rand();
+    const cx=W/2,ground=H*.965,mouth=H*.83,gravity=H*2.35;
+    const cardH=Math.min(150,Math.max(78,H*.175)),cardW=cardH*2/3,bigH=H*.5;
+    const events=new AbortController();
+    let frameId=0,last=null,begun,ready=false,clock=0,freeze=0,flash=0,stopped=false,struck=false;
+
+    const loadImage=src=>{const img=new Image();img.src=src;return img.decode().then(()=>img);};
+    // --- the cards. Every one is the app's own print, front and back. Each
+    // sits on its own layer, so moving it never redraws it.
+    const deck=find("pourcards"),stage=find("pourstars");
+    deck.style.setProperty("--star",cardW+"px");
+    const wrapCard=html=>'<span class="uv-pour-star">'+html+'</span>';
+    const fromJester=pull=>pull.origin.pack.product===jesterPack;
+    const posture=(x,y,scale,turn,face=1)=>"translate("+x.toFixed(1)+"px,"+y.toFixed(1)+"px) translate(-50%,-50%) rotate("+turn.toFixed(4)+"rad) scale("+
+      (scale*Math.max(.04,Math.abs(face))).toFixed(4)+","+scale.toFixed(4)+")";
+    function pose(node,...place){node.style.opacity=1;node.style.transform=posture(...place);}
+    // Work out a card's whole flight when it leaves, then hand it to the
+    // compositor. Moving cards by hand would restyle every print each frame.
+    const flights=new Set(),landings=[];
+    let pace=1;
+    function fly(b){
+      const back=b.hit?null:b.jester || spareBacks.pop();
+      const front=[],reverse=[],limit=[cardW*.4,W-cardW*.4],dt=1/60;
+      let t=0,land=0,step=0;
+      const frame=(x,y,scale,turn,face)=>{
+        const transform=posture(x,y,scale,turn,face);
+        front.push({transform,opacity:back && face<0?0:1,at:t});
+        if(back)reverse.push({transform,opacity:face<0?1:0,at:t});
+      };
+      while(t<6){
+        if(step++%2===0)frame(b.x,b.y,b.size/b.full,b.turn,b.hit?1:Math.cos(b.flip));
+        t+=dt;
+        b.vy+=gravity*dt;
+        // Cards flutter on the way down instead of dropping like stones.
+        if(b.vy>0){b.vy-=b.vy*1.5*dt;b.x+=Math.sin(t*5+b.sway)*W*.035*dt;}
+        b.x+=b.vx*dt;b.y+=b.vy*dt;b.turn+=b.roll*dt;b.flip+=b.spin*dt;
+        if(b.shrink)b.size+=(b.shrink-b.size)*Math.min(1,dt*7);
+        if(b.x<limit[0] || b.x>limit[1]){b.x=Math.min(limit[1],Math.max(limit[0],b.x));b.vx*=-.45;}
+        if(b.vy<=0 || b.y<(land=ground-heap[columnAt(b.x)]*.92))continue;
+        landings.push({at:clock+t,x:b.x});
+        if(b.bounced || b.vy<=H*.85 || rand()>=.6)break;
+        b.bounced=true;b.vy*=-.24;b.vx*=.6;b.roll*=.5;
+      }
+      // Land face up at whatever angle it fell.
+      frame(b.x,land || b.y,b.size/b.full,b.turn,1);
+      raise(b.x,1);
+      const run=(node,frames)=>{
+        const move=node.animate(frames.map(({at,...rest})=>({...rest,offset:Math.min(1,at/t)})),{duration:t*1000,fill:"forwards"});
+        move.playbackRate=pace;
+        flights.add(move);
+        return move;
+      };
+      run(b.node,front).onfinish=event=>{
+        flights.delete(event.target);
+        if(!back)return;
+        flights.delete(turnover);
+        turnover.cancel();
+        if(!b.jester)spareBacks.push(back);
+      };
+      const turnover=back && run(back,reverse);
+    }
+    function setPace(rate){
+      if(rate===pace)return;
+      pace=rate;
+      for(const move of flights)move.playbackRate=rate;
+    }
+    const glows=new Map();
+    function light(colour,x,y,w,h,alpha){
+      if(alpha<.01)return;
+      let sprite=glows.get(colour);
+      if(!sprite){
+        sprite=document.createElement("canvas");sprite.width=sprite.height=128;
+        const c=sprite.getContext("2d"),fade=c.createRadialGradient(64,64,0,64,64,64);
+        fade.addColorStop(0,colour);fade.addColorStop(.22,colour+"9c");fade.addColorStop(.55,colour+"2e");fade.addColorStop(1,colour+"00");
+        c.fillStyle=fade;c.fillRect(0,0,128,128);
+        glows.set(colour,sprite);
+      }
+      g.globalAlpha=Math.min(1,alpha);
+      g.drawImage(sprite,x-w/2,y-h/2,w,h);
+      g.globalAlpha=1;
+    }
+    const place=(c,x,y,turn,sx,sy)=>{
+      const cos=Math.cos(turn)*density,sin=Math.sin(turn)*density;
+      c.setTransform(cos*sx,sin*sx,-sin*sy,cos*sy,x*density,y*density);
+    };
+    const flat=c=>c.setTransform(density,0,0,density,0,0);
+
+    // --- the heap. Columns track how high the loot has piled up.
+    const columns=64,heap=new Float32Array(columns);
+    const columnAt=x=>Math.min(columns-1,Math.max(0,Math.floor(x/W*columns)));
+    function settle(body){
+      const {x,size,kind}=body,column=columnAt(x),y=ground-heap[column]*.92;
+      const squash=between(.6,.94),turn=between(-1.25,1.25);
+      if(kind==="wrap"){
+        place(floor,x,y,turn,1,squash);
+        floor.drawImage(body.image,...body.crop,-body.w/2,-size/2,body.w,size);
+        floor.fillStyle="#08050666";floor.fillRect(-body.w/2,-size/2,body.w,size);
+        flat(floor);
+      }
+      raise(x,.5);
+    }
+    // Leave a crater around the mouth so the fountain is never buried.
+    function raise(x,amount){
+      const column=columnAt(x),crater=.28+.72*Math.min(1,Math.abs(x-cx)/(W*.17));
+      for(let i=-4;i<=4;i++){
+        const n=column+i;
+        if(n>=0 && n<columns)heap[n]=Math.min(H*.27,heap[n]+cardH*.062*crater*Math.exp(-i*i/7)*amount);
+      }
+    }
+
+    // --- what is in the air
+    const bodies=[],sparks=[];
+    function launch(body,apex,spread){
+      const vy=-Math.sqrt(2*gravity*apex),flight=-vy/gravity*2;
+      fly({x:cx+between(-W*.025,W*.025),y:mouth,vy,vx:spread/flight,turn:between(-.5,.5),roll:between(-3.2,3.2),
+        flip:between(0,tau),spin:between(5,13)*(rand()<.5?-1:1),sway:between(0,tau),...body});
+    }
+    // Two draws make the middle likelier, so the jet stays dense.
+    const spread=(width=.98)=>(rand()+rand()-1)*W*width;
+    function spark(colour,x,y,speed,angle,life,size){
+      if(sparks.length<420)sparks.push({x,y,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed,age:0,life,size,colour});
+    }
+    const embers=["#ffb54a","#ffe2a0","#ff7a2c"];
+    function spout(n,power=1){
+      for(let i=0;i<n;i++)spark(embers[i%3],cx+between(-W*.03,W*.03),mouth,between(.6,1.55)*H*power,-Math.PI/2+between(-.42,.42),between(.45,1.05),between(5,15));
+    }
+
+    // --- sealed packs in the opening pile
+    const pile=[],pileH=H*.27,counts=new Map();
+    for(const {product} of packs)counts.set(product.id,(counts.get(product.id)||0)+1);
+    {
+      // Show every type, then fill the pile in proportion.
+      const ids=[...counts.keys()],wanted=Math.min(18,packs.length);
+      while(ids.length<wanted)ids.push(packs[Math.floor(ids.length*packs.length/wanted)].product.id);
+      ids.slice(0,18).reverse().forEach((id,i,all)=>{
+        const n=all.length,side=i%2?1:-1,out=i===n-1?0:side*(.18+.82*(1-i/n))*Math.min(W*.2,n*cardW*.16);
+        const entry={image:null,w:pileH/1.62,x:cx+out,y:mouth-pileH*.18+Math.abs(out)*.16-between(0,pileH*.1),
+          turn:out/(W*.55)+between(-.13,.13),from:side*W*between(.42,.62),delay:i*.62/Math.max(6,n),landed:false};
+        loadImage("rank-coins/shop-"+id+".png").then(img=>{entry.image=img;entry.w=pileH*img.naturalWidth/img.naturalHeight;}).catch(()=>{});
+        pile.push(entry);
+      });
+    }
+
+    // --- counters. Only the text changes, never the elements around it.
+    const total=pulls.length,hitWorth=hits.reduce((n,p)=>n+p.worth,0),worth=pulls.reduce((n,p)=>n+p.worth,0)-hitWorth;
+    const parts=node=>{const list=[],walk=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);while(walk.nextNode())list.push(walk.currentNode);return list;};
+    const countText=parts(find("pourcount"))[0],worthNode=find("pourworth"),draft=document.createElement("span");
+    let poured=0,shownHits=0,wonWorth=0,painted=-1,paintedAt=0,worthText=[],unit;
+    function count(force){
+      const share=shown.length?poured/shown.length:1;
+      const cards=Math.round(share*(total-hits.length))+shownHits;
+      if(cards===painted && !force)return;
+      if(!force && clock-paintedAt<.07)return;
+      painted=cards;paintedAt=clock;
+      countText.data=cards.toLocaleString("en-US")+" / "+total.toLocaleString("en-US");
+      const sum=worth*share+wonWorth;
+      worthNode.style.opacity=sum>0?1:0;
+      // Lay out the money line before the burst, while nothing is moving.
+      draft.innerHTML=worthMoney(sum || worth*.13 || hitWorth);
+      const next=parts(draft),icon=draft.querySelector("img")?.getAttribute("src");
+      if(icon!==unit || next.length!==worthText.length){
+        // Exalted turning into Divine is the only time the icon changes.
+        unit=icon;
+        worthNode.replaceChildren(...draft.childNodes);
+        worthText=parts(worthNode);
+      }else next.forEach((text,i)=>{if(worthText[i].data!==text.data)worthText[i].data=text.data;});
+    }
+
+    // --- sound, with the busy layers capped so the big pulls stay clear
+    let nextFlick=0,nextThud=0,loud=0;
+    const pan=x=>Math.max(-.7,Math.min(.7,(x-cx)/W*1.5));
+    function chatter(kind,x){
+      const quiet=clock<loud?.35:1;
+      if(kind==="flick"){
+        if(clock<nextFlick)return;
+        nextFlick=clock+.042+.03*Math.random();
+        effects.play("flick",{gain:(.3+.25*Math.random())*quiet,rate:.8+.5*Math.random(),pan:pan(x)});
+      }else{
+        if(clock<nextThud)return;
+        nextThud=clock+.05+.04*Math.random();
+        effects.play("place",{gain:(.25+.2*Math.random())*quiet,rate:.75+.4*Math.random(),pan:pan(x)});
+      }
+    }
+
+    function burst(){
+      struck=true;freeze=.08;flash=1;
+      effects.play("boom",{group:"pour"});
+      for(let i=0;i<3;i++)effects.play("tear",{group:"pour",delay:i*.035,gain:.75,rate:.8+.17*i+.05*Math.random(),pan:[-.45,.45,0][i]});
+      jolt(host);
+      // Each wrapper splits along its seam and tumbles clear.
+      for(const pack of pile)if(pack.image){
+        const {naturalWidth:iw,naturalHeight:ih}=pack.image,cut=.16;
+        for(const top of [true,false]){
+          const angle=-Math.PI/2+between(-1.15,1.15),speed=between(.75,1.35)*H*(top?1.15:.85);
+          bodies.push({kind:"wrap",image:pack.image,crop:top?[0,0,iw,ih*cut]:[0,ih*cut,iw,ih*(1-cut)],w:pack.w*.8,size:pileH*.8*(top?cut:1-cut),
+            x:pack.x,y:pack.y,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed,turn:pack.turn,roll:between(-7,7),flip:0,spin:0,sway:0});
+        }
+      }
+      spout(150,1.15);
+      for(let i=0;i<opening;i++)emit();
+    }
+    function emit(){
+      const pull=shown[poured++];
+      if(!pull)return;
+      launch({node:nodes.get(pull),full:cardH,size:cardH*between(.9,1.1),jester:jesterBacks.get(pull)},H*between(.34,.8),spread());
+      chatter("flick",cx);
+    }
+
+    // --- the big pulls
+    const stars=hits.map((pull,i)=>({pull,at:times[i],final:i===hits.length-1,
+      colour:burstColours(pull.item,pull.rank,burstStrength(pull.item,pull.rank) || .38)[0],struck:false,done:false}));
+    const slotY=H*.42;
+    // Build every print in one go. The card styles look at what surrounds them,
+    // so adding, removing or renaming anything later would restyle them all.
+    stage.style.setProperty("--star",bigH*2/3+"px");
+    stage.innerHTML=stars.map(({pull:p})=>wrapCard(card(p.item,p.rank,false,""))).join("")+wrapCard(cardBack())+
+      stars.map(({pull:p,colour})=>'<div class="uv-pour-hit" style="--hit:'+colour+'"><strong>'+esc(p.item.name)+'</strong><span>'+
+        esc(faceName(p.item,p.rank))+(p.worth>0?" · "+worthMoney(p.worth):"")+'</span></div>').join("");
+    stars.forEach((star,i)=>{
+      star.node=stage.children[i];
+      star.caption=stage.children[stars.length+1+i];
+    });
+    const bigBack=stage.children[stars.length],flipped=shown.filter(fromJester);
+    deck.innerHTML=shown.map(p=>wrapCard(card(p.item,p.rank,false,""))).join("")+wrapCard(cardBack(true)).repeat(BACKS)+
+      wrapCard(cardBack(true,true)).repeat(flipped.length);
+    const nodes=new Map(shown.map((pull,i)=>[pull,deck.children[i]]));
+    const spareBacks=[...deck.children].slice(shown.length,shown.length+BACKS);
+    const jesterBacks=new Map(flipped.map((pull,i)=>[pull,deck.children[shown.length+BACKS+i]]));
+    // Drawing a print for the first time is slow. Draw the first wave and the
+    // big pulls before the show, too faint to see, then hide them again.
+    const opening=Math.ceil(shown.length*.13);
+    const rehearsal=[...spareBacks,...jesterBacks.values(),...[...deck.children].slice(0,opening),...[...stage.children].slice(0,stars.length+1)];
+    for(const [i,node] of rehearsal.entries()){
+      node.style.transform=posture(W*(.1+.8*(i*.618%1)),H*(.25+.5*(i*.382%1)),1,0);
+      node.style.opacity=.004;
+    }
+    applyPrints(host);
+    function drawStar(star){
+      const t=clock-star.at,rise=.34,hold=star.final?1.5:plan.hold;
+      if(t<0 || star.done)return;
+      if(!star.struck && t<rise){
+        // Climb with a fast flip that slows to face the player.
+        const k=t/rise,ease=1-(1-k)**3,turnFace=Math.cos((1-ease)*tau*1.75);
+        const y=mouth+(slotY-mouth)*ease;
+        star.node.style.opacity=bigBack.style.opacity=0;
+        pose(turnFace>0?star.node:bigBack,cx,y,.3+.7*ease,0,turnFace);
+        g.globalCompositeOperation="lighter";
+        light(star.colour,cx,(y+mouth)/2,W*.13,(mouth-y)*1.5+80,.75);
+        g.globalCompositeOperation="source-over";
+        return;
+      }
+      if(!star.struck){
+        star.struck=true;freeze=.075;bigBack.style.opacity=0;loud=clock+(star.final?1.6:.5);
+        shownHits++;wonWorth+=star.pull.worth;count(true);
+        if(star.pull.cue)alerts.cue(star.pull.cue.key);
+        effects.play("fuse",{group:"pour",gain:star.final?.8:.5,rate:star.final?.92:1.12});
+        jolt(host);
+        const n=star.final?90:42;
+        for(let i=0;i<n;i++)spark(i%3?star.colour:"#ffffff",cx,slotY,between(.35,1.25)*H,rand()*tau,between(.4,1),between(5,14));
+        star.caption.animate([{opacity:0,transform:"translate(-50%,14px) scale(.94)"},{opacity:1,transform:"translate(-50%,0)"}],
+          {duration:200,easing:"ease-out",fill:"forwards"});
+      }
+      const held=t-rise;
+      if(held>hold){
+        star.done=true;
+        star.caption.animate([{opacity:1,transform:"translate(-50%,0)"},{opacity:0,transform:"translate(-50%,-6px)"}],{duration:120,fill:"forwards"});
+        fly({hit:true,node:star.node,full:bigH,size:bigH,shrink:cardH*1.15,x:cx,y:slotY,vy:-H*.28,vx:spread(.5)/.9,
+          turn:0,roll:between(-2.4,2.4),flip:0,spin:0,sway:0});
+        return;
+      }
+      // Overshoot, settle, then drift while it is on show.
+      const punch=Math.exp(-held*9)*Math.cos(held*21)*.13,drift=Math.sin(held*2.6)*H*.006;
+      const fade=Math.min(1,held/.08);
+      g.fillStyle="rgba(5,3,6,"+(.42*fade).toFixed(3)+")";g.fillRect(0,0,W,H);
+      g.globalCompositeOperation="lighter";
+      const pulse=.72+.28*Math.exp(-held*5);
+      light(star.colour,cx,slotY,H*1.75*pulse,H*1.45*pulse,.95);
+      light("#ffffff",cx,slotY,H*1.05,H*1.05,.9*Math.exp(-held*7));
+      // Slow rays behind the card.
+      g.translate(cx,slotY);
+      const rays=star.final?16:10;
+      beams(star.colour,rays,H*.72,(star.final?.42:.28)*fade,i=>i*tau/rays+held*.35);
+      g.globalCompositeOperation="source-over";
+      flat(g);
+      ring(cx,slotY,held,star.colour);
+      pose(star.node,cx,slotY+drift,1+punch,Math.sin(held*1.7)*.012);
+    }
+    // Soft wedges of light. The fade is shared, and two widths blur the edges.
+    function beams(colour,n,reach,alpha,angle){
+      if(alpha<.01)return;
+      const fade=g.createRadialGradient(0,0,0,0,0,reach);
+      fade.addColorStop(0,colour);fade.addColorStop(.45,colour+"66");fade.addColorStop(1,colour+"00");
+      g.fillStyle=fade;g.globalAlpha=Math.min(1,alpha)*.5;
+      for(const width of [.085,.05,.022])for(let i=0;i<n;i++){
+        const a=angle(i),half=width*(.75+.5*Math.abs(Math.sin(i*2.4)));
+        g.beginPath();g.moveTo(0,0);
+        g.lineTo(Math.cos(a-half)*reach*1.2,Math.sin(a-half)*reach*1.2);g.lineTo(Math.cos(a+half)*reach*1.2,Math.sin(a+half)*reach*1.2);g.fill();
+      }
+      g.globalAlpha=1;
+    }
+    function ring(x,y,t,colour){
+      const k=t/.42;
+      if(k>=1)return;
+      g.globalCompositeOperation="lighter";g.strokeStyle=colour;
+      const reach=1-(1-k)**3;
+      for(const [width,alpha] of [[70,.1],[38,.14],[16,.22],[4,.6]]){
+        g.globalAlpha=alpha*(1-k)**1.6;g.lineWidth=width*(.35+.65*(1-k));
+        g.beginPath();g.ellipse(x,y,H*(.15+.85*reach),H*(.1+.56*reach),0,0,tau);g.stroke();
+      }
+      g.globalAlpha=1;g.globalCompositeOperation="source-over";
+    }
+
+    function drawPile(){
+      const strain=clamp01((clock-.62)/(windup-.62)),squeeze=smooth(windup-.16,windup-.02,clock);
+      g.globalCompositeOperation="lighter";
+      light("#ffb14a",cx,mouth,W*(.22+.5*strain),H*(.2+.75*strain),.18+.72*strain**2);
+      // Light escapes between the packs before they give way.
+      g.translate(cx,mouth-pileH*.15);
+      beams("#ffce7a",11,H*(.3+.6*strain),.75*strain**2*(.85+.15*Math.sin(clock*23)),i=>-Math.PI*(i+.5)/11+Math.sin(clock*3+i*2)*.07);
+      g.globalCompositeOperation="source-over";flat(g);
+      for(const [i,pack] of pile.entries()){
+        const k=clamp01((clock-pack.delay)/.34);
+        if(!k)continue;
+        if(k===1 && !pack.landed){pack.landed=true;chatter("place",pack.x);}
+        const ease=1-(1-k)**3,shake=6*strain**2;
+        const x=pack.x+pack.from*(1-ease)+Math.sin(clock*71+i*2.1)*shake;
+        const y=pack.y-Math.sin(Math.PI*k)*H*.2+(1-ease)*H*.16+Math.cos(clock*63+i*3.3)*shake*.7+pileH*.05*squeeze;
+        if(!pack.image)continue;
+        place(g,x,y,pack.turn+(1-ease)*Math.sign(pack.from)*1.4+Math.sin(clock*57+i)*.02*strain,1+.05*squeeze,1-.09*squeeze);
+        g.drawImage(pack.image,-pack.w/2,-pileH/2,pack.w,pileH);
+        flat(g);
+      }
+    }
+
+    function step(dt){
+      // Feed the jet in uneven gulps, one for each group of packs.
+      if(struck){
+        const u=clamp01((clock-windup)/flow),gulp=u+.018*Math.sin(u*tau*7)*(u<1);
+        const due=Math.ceil(shown.length*Math.min(1,.13+.87*gulp));
+        while(poured<due && poured<shown.length)emit();
+        if(u<1 && rand()<dt*90)spout(3);
+      }
+      for(let i=bodies.length-1;i>=0;i--){
+        const b=bodies[i];
+        b.vy+=gravity*dt;
+        // Cards flutter on the way down instead of dropping like stones.
+        if(b.vy>0){b.vy-=b.vy*1.5*dt;b.x+=Math.sin(clock*5+b.sway)*W*.035*dt;}
+        b.x+=b.vx*dt;b.y+=b.vy*dt;b.turn+=b.roll*dt;b.flip+=b.spin*dt;
+        if(b.x<cardW*.4 || b.x>W-cardW*.4){b.x=Math.min(W-cardW*.4,Math.max(cardW*.4,b.x));b.vx*=-.45;}
+        if(b.vy>0 && b.y>=ground-heap[columnAt(b.x)]*.92){
+          if(!b.bounced && b.vy>H*.85 && rand()<.6){
+            b.bounced=true;b.vy*=-.24;b.vx*=.6;b.roll*=.5;
+          }else{
+            settle(b);
+            bodies[i]=bodies.at(-1);bodies.pop();
+          }
+          chatter("place",b.x);
+        }
+      }
+      for(let i=landings.length-1;i>=0;i--)if(landings[i].at<=clock){
+        chatter("place",landings[i].x);
+        landings[i]=landings.at(-1);landings.pop();
+      }
+      for(let i=sparks.length-1;i>=0;i--){
+        const s=sparks[i];
+        s.age+=dt;
+        if(s.age>=s.life){sparks[i]=sparks.at(-1);sparks.pop();continue;}
+        s.vy+=gravity*.42*dt;s.vx*=1-1.1*dt;s.x+=s.vx*dt;s.y+=s.vy*dt;
+      }
+    }
+    function draw(){
+      for(const layer of [over,under]){flat(layer);layer.clearRect(0,0,W,H);}
+      g=under;
+      if(!struck)return drawPile();
+      const jet=1-smooth(windup+flow-.25,windup+flow+.5,clock),flicker=.86+.14*Math.sin(clock*31)*Math.sin(clock*19);
+      g.globalCompositeOperation="lighter";
+      light("#ff9d35",cx,mouth,W*.62,H*.62,.62*jet*flicker+.12);
+      light("#ffe0a0",cx,mouth-H*.22,W*.12,H*.95,.62*jet*flicker);
+      g.globalCompositeOperation="source-over";
+      for(const b of bodies){
+        place(g,b.x,b.y,b.turn,1,1);
+        g.drawImage(b.image,...b.crop,-b.w/2,-b.size/2,b.w,b.size);
+      }
+      flat(g);
+      g=over;
+      g.globalCompositeOperation="lighter";
+      for(const s of sparks){
+        const k=1-s.age/s.life;
+        light(s.colour,s.x,s.y,s.size*(.6+k),s.size*(.6+k),k);
+      }
+      g.globalCompositeOperation="source-over";
+      if(clock-windup<.6)ring(cx,mouth-H*.08,clock-windup,"#ffd287");
+      for(const star of stars)drawStar(star);
+      if(flash>.01){
+        g.fillStyle="rgba(255,246,222,"+(.82*flash).toFixed(3)+")";g.fillRect(0,0,W,H);
+      }
+    }
+    function frame(now){
+      try{advance(now);}
+      catch(error){console.error(error);stop();done();}
+    }
+    function advance(now){
+      if(stopped)return;
+      if(!host.isConnected)return stop();
+      if(cardHidden()){last=null;setPace(0);return;}
+      if(!ready){
+        // Let the prints and their foil finish before anything moves.
+        begun??=now;
+        light("#ffb14a",cx,mouth,W*.22,H*.2,.1);
+        const wet=deck.querySelector('.uv-card:not([data-print="standard"],.uv-printed)');
+        if(now-begun<900 && (now-begun<250 || wet)){frameId=requestAnimationFrame(frame);return;}
+        ready=true;
+        for(const node of rehearsal)node.style.opacity=0;
+        effects.play("riser",{group:"pour"});
+      }
+      let dt=last===null?0:Math.min(.04,(now-last)/1000);
+      last=now;
+      flash*=Math.exp(-dt*11);
+      if(freeze>0){
+        // Hold the picture for a moment on each hit.
+        freeze-=dt;dt=0;
+      }
+      clock+=dt;
+      if(!struck && clock>=windup)burst();
+      // The rest of the loot slows down around the best pull.
+      const star=stars.at(-1),slow=star.struck && !star.done?.35:1;
+      setPace(freeze>0 && (star.struck || clock<windup+.1)?0:slow);
+      if(dt)step(dt*slow);
+      count();
+      draw();
+      if(clock>=plan.end && !flights.size || clock>=plan.end+.8)return finish();
+      frameId=requestAnimationFrame(frame);
+    }
+    function stop(){
+      if(stopped)return;
+      stopped=true;
+      cancelAnimationFrame(frameId);events.abort();
+      for(const move of flights)move.cancel();
+      flights.clear();
+      effects.hush("pour");
+      glows.clear();
+    }
+    function finish(){count(true);stop();done();}
+    onCardVisibility(()=>{
+      if(cardHidden() || stopped)return;
+      cancelAnimationFrame(frameId);last=null;frameId=requestAnimationFrame(frame);
+    },{signal:events.signal});
+    count(true);
+    frameId=requestAnimationFrame(frame);
+    return {stop,get clock(){return clock;},get airborne(){return flights.size;},plan};
   }
 
   // A sealed sleeve is two continuous sheets stretched over a stack. Both
@@ -5828,6 +6711,11 @@ void main(){
     }
     if(container)pendingPrints.add(container);
   }
+  // The first foil print starts the graphics driver, which can hold up the
+  // page. Do that while a question is on screen instead of during a show.
+  function warmPrints(){
+    if(!press && !pendingPrints)queuePrints();
+  }
   function applyPrints(container,scrolling=false) {
     // Only fresh stacks need new ink. Keep the existing surfaces and decoded
     // images for cards that are still visible after a scroll.
@@ -5908,6 +6796,24 @@ void main(){
     const alert=item.bonus?pullCue(item)?.alert:uniqueSound(item,rank);
     if(!alert)return 0;
     return alert===6 ? 1 : alert===1 ? .68 : .38;
+  }
+  // How a reveal moves: 0 is an ordinary deal, 3 is a Sound 6 pull. A foil
+  // without a confirmed price still lands with a little weight.
+  function pullImpact(item,rank){
+    const strength=burstStrength(item,rank);
+    return strength===1?3:strength>.5?2:strength || rank?1:0;
+  }
+  // Seconds until the card strikes, matching the uv-land keyframes. Light,
+  // sound and shake all start from here. The hold is the pause at the peak.
+  const strikes=[.13,.13,.19,.3],strikeHold=.075;
+  // Squared, decaying trauma: a short jolt which always ends at rest.
+  function jolt(node,delay=0){
+    if(effectsOff())return;
+    const steps=12;
+    node.animate(Array.from({length:steps+1},(_,i)=>{
+      const k=(1-i/steps)**2;
+      return {transform:`translate(${(6*k*Math.sin(2.3*i+.7)).toFixed(2)}px,${(5*k*Math.sin(2.9*i+1.9)).toFixed(2)}px) rotate(${(.4*k*Math.sin(1.9*i)).toFixed(3)}deg)`};
+    }),{duration:290,delay:delay*1000});
   }
   function burstColours(item,rank,strength){
     if(mirrorFoil(item))return cueTier(item)===4?["#4e98ff","#bdefff"]:["#15dec8","#bcfff3"];
@@ -6181,6 +7087,11 @@ void main(){
     opening=null;
     cancelAnimationFrame(run.frame);
     run.events.abort();
+    // Skipping still announces the reward.
+    if(run.sound){
+      effects.hush("trade");
+      if(showResult)run.sound();
+    }
     const scene=find("cinema");
     scene.hidden=true;
     press?.clear(scene);
@@ -6192,9 +7103,13 @@ void main(){
 
   function playOpening(inputs) {
     if(!view || opening || view.mode!=="trade")return;
-    if(effectsOff())return present();
+    const rank=view.index,style=finishes[rank],cue=pullCue(view.item,rank);
+    if(effectsOff()){
+      effects.alert(cue?.key);
+      return present();
+    }
     hideHint();surface?.clear();
-    const rank=view.index,style=finishes[rank];
+    effects.play("gather",{group:"trade"});
     const scene=find("cinema");
     const run=opening={frame:0,view,events:new AbortController()};
     dialog.classList.add("uv-showing");
@@ -6216,8 +7131,10 @@ void main(){
     const paint=drawMagic(el("magic"),rank,view.item);
     const warmup=rank?drawMagic(el("magic"),0,view.item):paint;
     const duration=rank===VAMPIRE?3.1:[2.85,3.1,3.75][rank];
+    const weight=[.038,.038,.05,.066][pullImpact(view.item,rank)];
     const start=performance.now();
     let pause=0,hiddenAt=cardHidden()?start:null;
+    run.sound=()=>{run.sound=null;effects.alert(cue?.key);};
     function frame(now){
       if(opening!==run)return;
       if(!dialog.isConnected || !view)return endOpening(false);
@@ -6240,9 +7157,10 @@ void main(){
       }else if(cards.length){
         for(const node of cards)node.remove();
         cards.length=0;
+        effects.play("fuse",{group:"trade"});
       }
       const rise=smooth(1.5,2.19,t),flip=smooth(1.6,2.12,t);
-      const cardY=-22*rise,scale=(240+460*rise)/700+.038*Math.sin(Math.PI*smooth(2,2.36,t));
+      const cardY=-22*rise,scale=(240+460*rise)/700+weight*Math.sin(Math.PI*smooth(2,2.36,t));
       prize.style.visibility=t<1.47?"hidden":"visible";
       prize.style.transform=`translate(-50%,-50%) translateY(${cardY*u}px) scale(${scale}) rotateZ(${-8*Math.sin(Math.PI*rise)}deg)`;
       turn.style.setProperty("--hand-turn",180*(1-flip)+"deg");
@@ -6253,8 +7171,10 @@ void main(){
       award.style.transform="translate(-50%,"+((1-title)*12)+"px)";
       if(flip>=.5 && !award.textContent){
         prize.toggleAttribute("data-valuable",highDrop(pullCue(view.item,rank)));
+        if(pullImpact(view.item,rank)===3)jolt(scene.querySelector(".uv-theatre"),.32);
         award.textContent=style.name;
         skip.textContent="Continue  ›";
+        run.sound?.();
       }
       if(t>=1.47 && flip<.5)press?.draw(scene,.6-flip*2,.2,true);
       else if(rank && flip>=.5)press?.draw(scene,.63*Math.sin((t-2.08)*3.4),.31*Math.cos((t-2.12)*3),false);
@@ -6966,7 +7886,7 @@ void main(){
       find("stock").querySelector('[data-inspect-pack="'+id+'"]')?.focus();
       return;
     }
-    if(shop.wheel)return toggleWheel(false);
+    if(shop.wheel && !shop.confirm)return toggleWheel(false);
     if(!shop.confirm || shop.direct)return closeShop();
     const {id,fromPreview,payment,quote}=shop.confirm;
     shop.confirm=null;
@@ -7349,7 +8269,7 @@ void main(){
     const products=shopProducts(snapshot),index=products.indexOf(p);
     if(index<0)return paintShop();
     shop.product={id:p.id};
-    find("stock").hidden=find("shoptools").hidden=true;
+    find("stock").hidden=find("shoptools").hidden=find("daily").hidden=true;
     host.dataset.pack=p.id;
     host.hidden=false;
     host.innerHTML=`
@@ -7414,13 +8334,50 @@ void main(){
     disc.style.transform="rotate("+(stop?-stop.angle:-27)+"deg)";
     for(const row of find("prizeodds").children)row.classList.toggle("uv-won",row.dataset.prize===selected?.id);
     status.textContent=selected?selected.name+" won · Sent to your stash":"One free spin per day. Every spin wins a sealed pack.";
+    status.title="Daily spins reset at local midnight.";
     button.disabled=!!prize;
     button.textContent=prize?"Spin used today":"Spin for free";
-    shopNote("Daily spins reset at local midnight. Find your prize in the pack & box stash.");
+    find("wheeltoggle").textContent=prize?"Daily spin ✓":"Daily spin · Free";
+    find("wheeltoggle").classList.toggle("uv-open",!prize);
+  }
+  // The disc follows this curve, so the clicks can be placed ahead of time.
+  const wheelTime=3400,wheelCurve=[.14,.56,.09,1],wheelPeg=9;
+  // When each peg passes the pointer, in seconds, with the speed from 0 to 1.
+  // Pegs too close together to hear apart become an even rattle at the start.
+  function wheelTicks(from,to){
+    const at=(a,b,s)=>3*a*s*(1-s)**2+3*b*s*s*(1-s)+s**3;
+    const [x1,y1,x2,y2]=wheelCurve,ticks=[];
+    let peg=Math.floor(from/wheelPeg),passed=0,last=-1;
+    for(let i=1;i<=3000;i++){
+      const s=i/3000,next=Math.floor((from+(to-from)*at(y1,y2,s))/wheelPeg);
+      if(next===peg)continue;
+      peg=next;
+      const time=at(x1,x2,s)*wheelTime/1000,gap=time-passed;
+      passed=time;
+      if(time-last<.036)continue;
+      last=last>=0 && gap<.036?last+.036:time;
+      ticks.push({at:last,speed:Math.min(1,.036/Math.max(.036,gap))});
+    }
+    return ticks;
+  }
+  function clickWheel(from,to){
+    const ticks=wheelTicks(from,to);
+    for(const {at,speed} of ticks)effects.play("tick",{delay:at,group:"wheel",
+      gain:.55+.45*(1-speed),rate:.9+.16*speed+.08*Math.random()});
+    if(effectsOff())return;
+    // The pointer is knocked aside by every peg and springs back between them.
+    const frames=[{rotate:"0deg",offset:0}];
+    for(const [i,{at,speed}] of ticks.entries()){
+      const offset=at*1000/wheelTime,next=ticks[i+1]?ticks[i+1].at*1000/wheelTime:1;
+      frames.push({rotate:(-9-9*speed).toFixed(1)+"deg",offset},{rotate:"0deg",offset:Math.min(next,offset+.045)*.98+offset*.02});
+    }
+    frames.push({rotate:"0deg",offset:1});
+    for(const pseudoElement of ["::before","::after"])
+      find("wheel").animate(frames,{duration:wheelTime,pseudoElement});
   }
   function spinDaily(){
     const button=find("spinbutton");
-    if(!shop?.wheel || shop.mode!=="bountymode" || shop.spinning || button.disabled)return;
+    if(shop?.mode!=="buymode" || shop.confirm || shop.product || shop.spinning || button.disabled)return;
     let prize;
     try {prize=claimSpin();}
     catch {return shopNote("Couldn’t save the prize. Your free spin is still available.");}
@@ -7428,24 +8385,37 @@ void main(){
     button.disabled=true;
     button.textContent="Spinning…";
     find("spinstatus").textContent="Picking your pack…";
-    const disc=find("spindisc"),end=360*5-wheelSlices[prize.slice].angle;
+    const disc=find("spindisc"),end=360*5-wheelSlices[prize.slice].angle,still=instantTurns();
+    const start=parseFloat(disc.style.transform.slice(7)) || 0;
     const animation=disc.animate([{transform:disc.style.transform},{transform:"rotate("+end+"deg)"}],
-      {duration:instantTurns()?0:3400,easing:"cubic-bezier(.14,.56,.09,1)"});
+      {duration:still?0:wheelTime,easing:"cubic-bezier("+wheelCurve+")"});
     shop.spinning=animation;
+    if(!still)clickWheel(start,end);
+    // The prize is already saved. Count it only once the wheel has stopped,
+    // or when the spin is cut short, so the stash doesn't give it away.
+    animation.oncancel=()=>{
+      effects.hush("wheel");
+      refresh(true);paintPackCount();
+    };
     animation.onfinish=()=>{
       if(shop?.spinning!==animation)return;
       shop.spinning=null;
-      if(shop.wheel && shop.mode==="bountymode")paintBounties();
+      if(shop.mode==="buymode" && !shop.confirm && !shop.product){
+        effects.play(prize.type===mirrorPack.id?"jackpot":"land");
+        if(!effectsOff())for(const node of [find("wheel"),find("prizeodds").querySelector('[data-prize="'+prize.type+'"]')])
+          node.animate([{scale:1,filter:"brightness(1)"},{scale:1.045,filter:"brightness(1.5)",offset:.22},{scale:.995,offset:.6},{scale:1,filter:"brightness(1)"}],
+            {duration:520,easing:"ease-out"});
+      }
+      refresh(true);
+      paintPackCount();
     };
-    refresh(true);
-    paintPackCount();
   }
   function toggleWheel(show){
-    shop.spinning?.cancel();
-    shop.spinning=null;
+    // Only small windows switch between the shelf and the wheel.
     shop.wheel=show;
-    paintBounties();
-    find("wheeltoggle").focus({preventScroll:true});
+    find("front").toggleAttribute("data-wheel",show);
+    find("shopinner").scrollTop=0;
+    find(show?"spinbutton":"wheeltoggle").focus({preventScroll:true});
   }
 
   function bountyClock(){
@@ -7455,15 +8425,6 @@ void main(){
   function paintBounties(){
     if(snapshot.bountyDay!==bountyDay())return refresh(true);
     bountyClock();
-    if(shop.spinning)return;
-    const prize=dailyPrize();
-    find("wheeltitle").textContent=shop.wheel?"Daily spin":"Wanted today";
-    find("wheeltoggle").textContent=shop.wheel?"‹ Bounties":prize?"Daily spin ✓":"Daily spin · Free";
-    find("wheeltoggle").classList.toggle("uv-open",!shop.wheel && !prize);
-    find("wheeltoggle").setAttribute("aria-expanded",String(!!shop.wheel));
-    find("spinpanel").hidden=!shop.wheel;
-    find("wanted").hidden=find("bountyrule").hidden=find("bountycount").hidden=!!shop.wheel;
-    if(shop.wheel)return paintWheel(prize);
     const list=find("wanted"),book=readBinder(snapshot.counts);
     shopNote();
     let board;
@@ -7514,7 +8475,8 @@ void main(){
     find("bounties").hidden=!bounties || !!confirm;
     find("shopnav").hidden=!!confirm;
     find("sell").hidden=!selling || !!confirm;
-    find("shoptools").hidden=find("stock").hidden=selling || bounties || !!confirm;
+    find("shoptools").hidden=find("stock").hidden=find("daily").hidden=selling || bounties || !!confirm;
+    find("front").toggleAttribute("data-wheel",!!shop.wheel);
     find("reviewshop").hidden=!confirm;
     if (confirm) return;
     if (bounties) return paintBounties();
@@ -7548,6 +8510,7 @@ void main(){
       });
     }
     printProducts(find("stock"));
+    if(!shop.spinning)paintWheel(dailyPrize());
     shopNote();
   }
   function paintSales() {
@@ -7702,7 +8665,7 @@ void main(){
     if(id && !product)return;
     const group=find("salegroup").value;
     const pull=shop.direct && view?.mode==="earned" && view.index===view.original ?
-      packRun?.cards[Number(packRun.focus?.dataset.pick)] : undefined;
+      packRun?.focus && unsoldPull(packRun,Number(packRun.focus.dataset.pick)) : undefined;
     const scope=pull ? "stash" : shop.direct && view && binder.slots.get(view?.slot)===shop.cart.keys().next().value ? view.slot :
       group==="binder"?"binder":group==="stash" || group==="spare"?"stash":"all";
     const quote=product?null:wanted?quoteBounty(wanted,snapshot):quoteSale(shop.cart,snapshot,scope,pull);
@@ -8108,7 +9071,8 @@ void main(){
       shop.mode=id;
       paintShop();
     };
-    find("wheeltoggle").onclick=()=>toggleWheel(!shop.wheel);
+    find("wheeltoggle").onclick=()=>toggleWheel(true);
+    find("wheelback").onclick=()=>toggleWheel(false);
     find("spinbutton").onclick=spinDaily;
     find("walletopen").onclick=()=>openWallet();
     find("shopwallet").onclick=()=>shopWallet();
@@ -8279,6 +9243,7 @@ void main(){
     }).join("");
     find("selected").textContent=review ? "Confirm these five" : "Selected · "+picks.length+" / "+TRADE_SIZE;
     find("reset").disabled=review || !picks.length;
+    find("autoadd").disabled=review || full || !rows.length;
     const odds=exchange.odds=tradeTable(picks);
     const priced=market.exaltedPerDivine>0 && (market.priced || market.traded);
     find("tradevalue").innerHTML=priced?"Trade value "+cardAmount(odds.ticks):"One random unique";
@@ -8296,6 +9261,34 @@ void main(){
     find("review").hidden=review;
     find("review").disabled=waiting || !full;
     find("verify").hidden=!review;
+  }
+  // Spend the least valuable duplicates first: Standards before foils, and
+  // unpriced cards only when nothing else is left. Rows never hold the last
+  // copy of a print or a card in the binder.
+  function autoPicks(rows,picks){
+    const chosen=[...picks];
+    const order=[...rows].sort((a,b)=>Number(!a.credit)-Number(!b.credit) ||
+      Number(a.rank>0)-Number(b.rank>0) || a.credit-b.credit);
+    for(const row of order)for(const box of row.copies){
+      if(chosen.length>=TRADE_SIZE)return chosen;
+      if(!chosen.includes(box))chosen.push(box);
+    }
+    return chosen;
+  }
+  function autoAdd(){
+    if(!exchange || exchange.review || exchange.picks.length>=TRADE_SIZE)return;
+    const before=exchange.picks.length;
+    const visible=[...find("spares").children].filter(node=>!node.hidden).map(node=>exchange.rows[node.dataset.uvAdd]);
+    exchange.picks=autoPicks(visible,exchange.picks);
+    updateTrade();
+    const n=exchange.picks.length;
+    for(let i=before;i<n;i++)effects.play("place",{delay:(i-before)*.055,rate:.9+.04*i+.08*Math.random()});
+    if(!effectsOff())[...find("picks").children].slice(before,n).forEach((node,i)=>node.animate(
+      [{opacity:0,transform:"translateX(-22px) scale(.97)"},{opacity:1,transform:"none"}],
+      {duration:190,delay:i*55,easing:"cubic-bezier(.2,.8,.3,1.15)",fill:"backwards"}));
+    if(n===TRADE_SIZE)find("review").focus({preventScroll:true});
+    else find("warning").textContent=n===before?"No more matching duplicates to add.":
+      "Added every matching duplicate. You need "+(TRADE_SIZE-n)+" more.";
   }
   function reviewTrade(review) {
     if (!exchange || exchange.picks.length!==TRADE_SIZE || !cardCacheReady()) return;
@@ -8543,6 +9536,13 @@ void main(){
   const packPercent = chance => Math.round(chance*1000)/10+"%";
   function updateTime(result) {
     if (!dialog?.isConnected || !snapshot) return;
+    if(packRun?.phase==="pouring"){
+      // The clocks sit behind the fountain, and any change to the page would
+      // make it stutter. Keep new rolls and rewards for when it ends.
+      if(result?.rolls || result?.unlocks?.length)
+        packRun.missed={...packRun.missed,...result,unlocks:[...packRun.missed?.unlocks || [],...result.unlocks || []]};
+      return;
+    }
     if(!cardHidden()){
       if(performance.now()>=nextRewardCheck)checkRewards();
       if(rewardFeed && rewardNow(rewardFeed)>=rewardBoundary)paintGiveaways();
@@ -8551,7 +9551,7 @@ void main(){
     updatePackLock();
     if(displayedMarket!==market)refresh(false,true);
     if(shop?.mode==="bountymode" && !shop.confirm){
-      if(!shop.wheel && shop.waitingForPrices && cardCacheReady())paintBounties();
+      if(shop.waitingForPrices && cardCacheReady())paintBounties();
       else bountyClock();
     }
     if(view && !view.comparing && !opening && market.gaps.has(view.item))paintInspectPrice();
@@ -10548,7 +11548,9 @@ void main(){
             <p class="uv-empty" data-v-empty hidden></p>
           </div>
           <div class="uv-order">
-            <div class="uv-receipt"><h3 data-v-selected aria-live="polite"></h3><button type="button" class="uv-tool" data-v-reset>Clear</button></div>
+            <div class="uv-receipt"><h3 data-v-selected aria-live="polite"></h3><div class="uv-pick-tools">
+              <button type="button" class="uv-button uv-open" data-v-autoadd title="Fill the empty slots with your cheapest duplicates. Standards are used before foils. A search limits what it picks.">Auto add</button>
+              <button type="button" class="uv-tool" data-v-reset>Clear</button></div></div>
             <div class="uv-picks" data-v-picks></div>
             <div class="uv-payoff" aria-live="polite">
               <div><strong data-v-tradevalue></strong><span>${TRADE_FOIL_CHANCE*100}% foil</span></div>
@@ -10604,6 +11606,7 @@ void main(){
           <div class="uv-tabs" aria-label="Show in stash">
             ${["All","Packs","Boxes","Locked"].map(label=>`<button type="button" data-stash-group="${label.toLowerCase()}">${label} <b></b></button>`).join("")}
           </div>
+          <div class="uv-open-all"><button type="button" class="uv-button uv-open" data-v-openall aria-haspopup="dialog"></button></div>
           <button type="button" class="uv-shopclose" data-v-pickerclose aria-label="Close pack stash">×</button>
         </header>
         <div class="uv-pack-shelf">
@@ -10640,6 +11643,13 @@ void main(){
           <small>Click or drag to turn over · Odds on the back</small>
         </footer>
         ${cardFrame}
+      </dialog>
+      <dialog class="uv-sound-panel uv-stash-prompt" data-v-openprompt aria-labelledby="uv-open-title" aria-describedby="uv-open-question">
+        ${cardFrame}
+        <h3 id="uv-open-title" data-v-opentitle></h3>
+        <p id="uv-open-question" data-v-openquestion></p>
+        <div><button type="button" class="uv-button" data-v-opencancel>Cancel</button>
+          <button type="button" class="uv-button uv-open" data-v-openconfirm autofocus>Open all</button></div>
       </dialog>
       <section class="uv-cinema uv-packs" data-v-pack aria-label="Card pack" hidden></section>
       <section class="uv-cinema" data-v-cinema aria-label="Card reveal" hidden></section>
@@ -10743,42 +11753,50 @@ void main(){
           <button type="button" class="uv-shopclose" data-v-shopclose aria-label="Close shop">×</button>
         </header>
         <div class="uv-shop-inner" data-v-shopinner>
-          <div data-v-stock class="uv-shop-packs"></div>
+          <div class="uv-shop-front" data-v-front>
+            <div class="uv-shelf">
+              <div data-v-stock class="uv-shop-packs"></div>
+              <div class="uv-shop-tools" data-v-shoptools>
+                <button type="button" class="uv-button uv-count-action" data-v-odds>Drop rates</button>
+                <button type="button" class="uv-button uv-count-action" data-v-exchange>
+                  <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><rect x="7" y="3" width="10" height="13" rx="1"/><path d="M5 5 1 6l3 12 8-1M9 10h6m-2-2 2 2-2 2"/></svg>
+                  Trade duplicates <b data-v-dupecount></b>
+                </button>
+                <button type="button" class="uv-button uv-count-action uv-wheel-toggle" data-v-wheeltoggle aria-controls="uv-spin">Daily spin</button>
+              </div>
+            </div>
+            <section class="uv-daily" data-v-daily id="uv-spin" aria-labelledby="uv-daily-title">
+              <div class="uv-daily-head"><button type="button" class="uv-back" data-v-wheelback>Back to packs</button>
+                <h4 id="uv-daily-title">Daily spin</h4></div>
+              <div class="uv-spin">
+                <div class="uv-wheel" data-v-wheel aria-hidden="true">
+                  <div class="uv-wheel-track"><div class="uv-spin-disc" data-v-spindisc style="background:conic-gradient(${wheelSlices.map(s=>
+                    'var(--wheel-'+s.id+') '+s.start+'% '+s.end+'%').join(",")})">
+                    ${wheelSlices.map(s=>`<i style="transform:rotate(${s.angle}deg)" data-sector="${s.id}">
+                      <img alt="" loading="lazy" draggable="false" src="rank-coins/shop-${s.id}.png"></i>`).join("")}
+                  </div></div>
+                  <span></span>
+                </div>
+                <div class="uv-prizes">
+                  <div class="uv-label">Pack odds</div>
+                  <div data-v-prizeodds>${wheelPrizes.map(p=>`<div data-prize="${p.id}" style="--prize-color:var(--wheel-${p.id})">
+                    <img alt="" loading="lazy" src="rank-coins/shop-${p.id}.png" draggable="false">${p.name}<b>${p.chance}%</b>
+                  </div>`).join("")}</div>
+                  <div role="status" data-v-spinstatus></div>
+                  <button type="button" class="uv-button uv-open" data-v-spinbutton>Spin for free</button>
+                </div>
+              </div>
+            </section>
+          </div>
           <section data-v-bounties class="uv-bounties" aria-labelledby="uv-wanted-title" hidden>
             <div class="uv-bounty-head">
               <div><span data-v-bountycount></span><span data-v-bountytime></span></div>
-              <h4 id="uv-wanted-title" data-v-wheeltitle>Wanted today</h4>
-              <button type="button" class="uv-button" data-v-wheeltoggle aria-controls="uv-spin">Daily spin</button>
+              <h4 id="uv-wanted-title">Wanted today</h4>
             </div>
             <p data-v-bountyrule>Turn in one Standard copy from your card stash for <b>${bountyMultiplier}× the shop price</b>.</p>
             <div class="uv-wanted" data-v-wanted></div>
-            <div class="uv-spin" data-v-spinpanel id="uv-spin" hidden>
-              <div class="uv-wheel" aria-hidden="true">
-                <div class="uv-wheel-track"><div class="uv-spin-disc" data-v-spindisc style="background:conic-gradient(${wheelSlices.map(s=>
-                  'var(--wheel-'+s.id+') '+s.start+'% '+s.end+'%').join(",")})">
-                  ${wheelSlices.map(s=>`<i style="transform:rotate(${s.angle}deg)" data-sector="${s.id}">
-                    <img alt="" loading="lazy" draggable="false" src="rank-coins/shop-${s.id}.png"></i>`).join("")}
-                </div></div>
-                <span></span>
-              </div>
-              <div class="uv-prizes">
-                <div class="uv-label">Pack odds</div>
-                <div data-v-prizeodds>${wheelPrizes.map(p=>`<div data-prize="${p.id}" style="--prize-color:var(--wheel-${p.id})">
-                  <img alt="" loading="lazy" src="rank-coins/shop-${p.id}.png" draggable="false">${p.name}<b>${p.chance}%</b>
-                </div>`).join("")}</div>
-                <div role="status" data-v-spinstatus></div>
-                <button type="button" class="uv-button uv-open" data-v-spinbutton>Spin for free</button>
-              </div>
-            </div>
           </section>
           <section class="uv-product-view" data-v-product aria-label="Inspect pack" hidden></section>
-          <div class="uv-shop-tools" data-v-shoptools>
-            <button type="button" class="uv-button uv-count-action" data-v-odds>Drop rates</button>
-            <button type="button" class="uv-button uv-count-action" data-v-exchange>
-              <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true"><rect x="7" y="3" width="10" height="13" rx="1"/><path d="M5 5 1 6l3 12 8-1M9 10h6m-2-2 2 2-2 2"/></svg>
-              Trade duplicates <b data-v-dupecount></b>
-            </button>
-          </div>
           <div class="uv-sell" data-v-sell hidden>
             <div class="uv-sale-filter">
               <input type="search" data-v-salequery placeholder="Find a card…" aria-label="Find a card to sell" autocomplete="off">
@@ -10844,7 +11862,10 @@ void main(){
       const add=event.target.closest("[data-uv-add]");
       if(!add || add.disabled || exchange.review || exchange.picks.length>=TRADE_SIZE)return;
       const box=exchange.rows[add.dataset.uvAdd].copies.find(b=>!exchange.picks.includes(b));
-      if(box)exchange.picks.push(box);
+      if(box){
+        exchange.picks.push(box);
+        effects.play("place",{rate:.9+.2*Math.random()});
+      }
       updateTrade();
       if(exchange.picks.length===TRADE_SIZE)find("review").focus({preventScroll:true});
     };
@@ -10855,6 +11876,7 @@ void main(){
       updateTrade();
     };
     find("reset").onclick=()=>{exchange.picks=[];updateTrade();};
+    find("autoadd").onclick=autoAdd;
     find("review").onclick=()=>reviewTrade(true);
     find("edit").onclick=()=>reviewTrade(false);
     find("confirm").onclick=confirmTrade;
@@ -10867,6 +11889,9 @@ void main(){
       for(const name of ["refundaccept","refundcancel"])find(name).onclick=null;
       for(const name of ["refundall","refundlist"])find(name).onchange=null;
     };
+    find("openall").onclick=()=>askOpenAll(picker);
+    find("opencancel").onclick=()=>find("openprompt").close();
+    find("openprompt").oncancel=e=>{e.preventDefault();find("openprompt").close();};
     find("packinspect").onclick=()=>zoomStash(picker,true);
     find("stashback").onclick=()=>zoomStash(picker,false);
     find("stackback").onclick=()=>viewStack(picker,null);
@@ -11098,6 +12123,7 @@ void main(){
       else if(find("refund").open){event.preventDefault();find("refund").close();}
       else if(find("pricepanel").matches(":popover-open")){event.preventDefault();find("pricepanel").hidePopover();}
       else if(find("stashprompt").open){event.preventDefault();find("stashprompt").close();}
+      else if(find("openprompt")?.open){event.preventDefault();find("openprompt").close();}
       else if(find("packpicker")?.open){event.preventDefault();backStash(find("packpicker"));}
       else if(find("soundpanel")?.open){event.preventDefault();find("soundpanel").close();}
       else if (shop) { event.preventDefault(); backShop(); }
@@ -11151,6 +12177,7 @@ void main(){
     redeeming=null;
     nextRewardCheck=0;
     if(find("refund")?.open)find("refund").close();
+    if(find("openprompt")?.open)find("openprompt").close();
     if(find("packpicker")?.open){
       find("packpicker").close();
       clearStashPreview(find("packpicker"));

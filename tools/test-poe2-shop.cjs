@@ -21,7 +21,7 @@ const start=app.indexOf("function activeGame()");
 vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),ctx);
 vm.runInContext(app.slice(app.indexOf("function ninjaUniqueType("),app.indexOf("function poe1UniqueTablesFor(")),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
- "loadCatalog();window.shop={payout,chanceText,ratePercent,bestCurrencyOdds,pct,wheelPrizes,wheelSlices,spinIndex,claimSpin,dailyPrize,dailyBounties,bountyDay,quoteBounty,occupiedRanges,packRateRow,rateSummary,itemTableFor,rangeChance,refundOffers,acceptRefund,redeemReward,finishPercent,tablePrint,observeRows,holdPack,serial,jesterPack,claimJesterPack,shopProducts,doubleResin,dropInfo,canPull,nextPack,highDrop,burstStrength,burstColours,cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,packCaption,packDescription,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,stashTiles,stashEntries,stashStacks,pileWrappers,get market(){return market}};"),ctx);
+ "loadCatalog();window.shop={payout,collectPacks,autoPicks,haulPrints,wheelTicks,tableSound,chanceText,ratePercent,bestCurrencyOdds,pct,wheelPrizes,wheelSlices,spinIndex,claimSpin,dailyPrize,dailyBounties,bountyDay,quoteBounty,occupiedRanges,packRateRow,rateSummary,itemTableFor,rangeChance,refundOffers,acceptRefund,redeemReward,finishPercent,tablePrint,observeRows,holdPack,serial,jesterPack,claimJesterPack,shopProducts,doubleResin,dropInfo,canPull,nextPack,highDrop,burstStrength,burstColours,cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,packCaption,packDescription,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,stashTiles,stashEntries,stashStacks,pileWrappers,get market(){return market}};"),ctx);
 const t=ctx.window.shop;
 // Drawing the shelf must work with just Image, without creating a canvas or WebGL context.
 {
@@ -2078,3 +2078,115 @@ console.log("PASS SP reduction and pack refunds, including all 18 box balances, 
   assert.equal(t.paymentFor(cow,stock()).needed,185*SCALE);
 }
 console.log("PASS CoW payment, independent 8% threshold, Standard miss, Special tickets, locked and failed opens, replay, VF value and ownership.");
+// Open all: one save, the same cards as tearing each pack by hand, and either
+// every chosen pack opens or none does.
+{
+  const before=ctx.state,fresh=()=>{ctx.state=JSON.parse(base);};
+  const box=(i,extra)=>({at:i,uniqueBox:{seed:(i*2654435761+5)>>>0,...extra}});
+  const base=JSON.stringify({activeGame:"poe2",logs:[],poe2Cards:{elapsed:0,packs:[
+    ...Array.from({length:6},(_,i)=>box(i+1)),
+    box(20,{purchase:{type:"celestial",edition:2}}),box(21,{purchase:{type:"eclipse",edition:2}}),
+    box(22,{purchase:{type:"cow",edition:2,vampireRoll:0}}),box(23,{purchase:{type:"mirror",edition:2}}),
+    box(30,{locked:true})
+  ]}});
+  const strip=packs=>packs.map(r=>({...r.uniqueBox,openedAt:0}));
+  fresh();
+  let ready=stock().loosePacks.filter(b=>!b.locked && !t.packUnavailable(t.packFor(b)));
+  assert(ready.length>=8);
+  const seeds=ready.map(b=>b.seed);
+  for(const b of ready)assert(t.collectPack(b));
+  const single=strip(ctx.state.poe2Cards.packs);
+  fresh();
+  ready=stock().loosePacks.filter(b=>seeds.includes(b.seed));
+  let saves=0;const save=ctx.save;
+  ctx.save=()=>{saves++;save();};
+  const sealed=JSON.stringify(ctx.state);
+  // Any locked, opened, repeated or foreign receipt refuses the whole batch.
+  const held=stock().loosePacks.find(b=>b.locked);
+  assert(!t.collectPacks([...ready,held]));
+  assert(!t.collectPacks([...ready,ready[0]]));
+  assert(!t.collectPacks([...ready,{seed:1}]));
+  assert(!t.collectPacks([]));
+  ctx.state.activeGame="poe1";assert(!t.collectPacks(ready));ctx.state.activeGame="poe2";
+  assert.equal(JSON.stringify(ctx.state),sealed);assert.equal(saves,0);
+  // A failed save leaves every pack sealed.
+  fail=true;assert.throws(()=>t.collectPacks(ready),/full/);fail=false;
+  assert.equal(JSON.stringify(ctx.state),sealed);
+  saves=0;
+  const packs=t.collectPacks(ready);
+  assert.equal(saves,1);assert.equal(packs.length,ready.length);
+  assert.deepEqual(strip(ctx.state.poe2Cards.packs),single);
+  for(const p of packs){
+    assert.equal(p.cards.length,p.product.items+1);
+    assert.equal(p.chances.length,p.cards.length);
+  }
+  assert(!t.collectPacks(ready));
+  reload();
+  // Only the locked pack and the ones that cannot be priced stay sealed.
+  const left=stock().loosePacks;
+  assert.equal(left.length,JSON.parse(base).poe2Cards.packs.length-ready.length);
+  assert(left.every(b=>b.locked || t.packUnavailable(t.packFor(b))));
+  // Boxes open straight from the wrapper, but never through their lock.
+  const boxed=wrapped=>{ctx.state=JSON.parse(JSON.stringify({activeGame:"poe2",logs:[],poe2Cards:{elapsed:0,packs:wrapped}}));};
+  const carton=Array.from({length:18},(_,i)=>({at:42,uniqueBox:{seed:i,purchase:
+    i?{type:"booster"}:{type:"booster",cost:30*SCALE,unit:"divine"}}}));
+  boxed(carton);
+  const kept=stock().cartons[0];
+  assert.equal(kept.stage,"wrapped");
+  kept.receipt.locked=true;
+  assert(!t.collectPacks(kept.packets.filter(Boolean)));
+  delete kept.receipt.locked;
+  const all=t.collectPacks(stock().cartons[0].packets.filter(Boolean));
+  assert.equal(all.length,18);
+  reload();
+  assert.equal(stock().sealed,0);assert.equal(stock().cartons.length,0);
+  ctx.save=save;ctx.state=before;
+}
+// Auto add spends the cheapest duplicates first and never overfills a trade.
+{
+  const row=(name,credit,rank,n)=>({credit,rank,copies:Array.from({length:n},(_,i)=>name+i)});
+  const rows=[row("foil",5,1,3),row("dear",900,0,2),row("cheap",10,0,2),row("mid",40,0,1),row("unpriced",0,0,4)];
+  const picks=t.autoPicks(rows,[]);
+  assert.deepEqual([...picks],["cheap0","cheap1","mid0","dear0","dear1"]);
+  assert.deepEqual([...t.autoPicks(rows,["dear1","mid0"])],["dear1","mid0","cheap0","cheap1","dear0"]);
+  assert.deepEqual([...t.autoPicks(rows.slice(0,1),[])],["foil0","foil1","foil2"]);
+  assert.deepEqual([...t.autoPicks(rows,picks)],[...picks]);
+}
+// The results of Open all count every copy of a big hit once.
+{
+  const cue=undefined;
+  const pull=(id,rank)=>({item:{id},rank,cue});
+  const foils=Array.from({length:70},(_,i)=>pull("f"+i,1)),plain=Array.from({length:20},(_,i)=>pull("p"+i,0));
+  const all=t.haulPrints([...foils,...foils.slice(0,5),...plain,plain[0]]);
+  assert.equal(all.hits.length,60);
+  assert.equal(all.hidden,10);
+  assert.equal(all.won,75);
+  assert.equal(all.rest.length,0);
+  assert.deepEqual([...all.hits.slice(0,6)].map(c=>c.length),[2,2,2,2,2,1]);
+  const few=t.haulPrints([foils[0],...plain,plain[0]]);
+  assert.equal(few.hits.length,1);
+  assert.equal(few.rest.length,8);
+  assert.equal(few.rest[0].length,2);
+  assert.equal(t.haulPrints(plain).hits.length,0);
+}
+// Wheel clicks follow the disc: quick at first, slowing until it stops.
+{
+  for(const s of t.wheelSlices){
+    const ticks=t.wheelTicks(0,1800-s.angle);
+    assert(ticks.length>25 && ticks.length<100);
+    assert(ticks.every((k,i)=>k.at>=0 && k.at<=3.4 && (!i || k.at-ticks[i-1].at>.035)));
+    assert(ticks.at(-1).at-ticks.at(-2).at>.1);
+  }
+}
+// Every built-in table sound is audible, never clips and ends in silence.
+{
+  for(const name of ["tick","land","jackpot","tear","crackle","lid","place","gather","fuse","riser","boom","flick"]){
+    const wave=t.tableSound(name,44100);
+    const top=wave.reduce((n,v)=>Math.max(n,Math.abs(v)),0);
+    assert(wave.every(Number.isFinite));
+    assert(top>.25 && top<=.91,name+" peak "+top);
+    assert(Math.abs(wave.at(-1))<.03 && Math.abs(wave[0])<.05,name+" ends");
+  }
+  assert.equal(t.tableSound("missing",44100),undefined);
+}
+console.log("PASS Open all matches single pulls in one save, refuses locked or stale packs, rolls back, opens boxes; auto add, wheel clicks and table sounds.");
