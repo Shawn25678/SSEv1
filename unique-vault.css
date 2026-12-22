@@ -635,8 +635,8 @@
 #unique-vault [data-holding-orb] .uv-orb {cursor:none}
 #unique-vault .uv-stage[data-forging] {pointer-events:none;--ember:#dd0014;--heat:1.12;--spread:17px}
 #unique-vault .uv-stage[data-forging=foil] {--ember:#ff1710;--heat:1.45;--spread:32px}
-#unique-vault .uv-stage[data-forging]>.uv-holder {animation:uv-forge-glow .9s ease-out}
-#unique-vault .uv-stage[data-forging=brick]>.uv-holder {animation:uv-forge-poof .9s ease-out both}
+#unique-vault .uv-stage[data-forging]>:is(.uv-holder,.uv-solid) {animation:uv-forge-glow .9s ease-out}
+#unique-vault .uv-stage[data-forging=brick]>:is(.uv-holder,.uv-solid) {animation:uv-forge-poof .9s ease-out both}
 #unique-vault .uv-stage[data-forging]::after {
   content:"";position:absolute;inset:-9%;pointer-events:none;z-index:8;
   background:radial-gradient(ellipse at 26% 74%,#da021497,transparent 34%),
@@ -724,7 +724,15 @@
   border:1px solid #cca471;box-shadow:0 1px #130b07;
   transform:translate(calc(.82px * var(--leaf)),calc(1.87px * var(--leaf))) rotate(calc(.074deg * var(--leaf)));
 }
+/* The 3D table: one canvas under the text and the live prints. */
+#unique-vault .uv-table3d {position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#unique-vault .uv-packs>.uv-table3d {z-index:0}
+#unique-vault .uv-pull-warm {position:absolute;inset:0;opacity:.004;pointer-events:none}
+#unique-vault .uv-packs:has(>.uv-table3d) .uv-stackspace::after,
+#unique-vault .uv-packs:has(>.uv-table3d) .uv-ripper .uv-packet-stack {display:none}
 #unique-vault .uv-pack-below .uv-verso {box-shadow:0 2px 3px #0e0804b3}
+#unique-vault .uv-pack-lead {position:absolute;inset:0}
+#unique-vault .uv-pack-lead .uv-verso {transform:none;backface-visibility:visible}
 #unique-vault .uv-pull .uv-card {box-shadow:0 12px 31px #000a;}
 #unique-vault .uv-pack-magic {position:absolute;inset:-34% auto auto -110%;width:320%;height:168%;pointer-events:none;}
 #unique-vault .uv-pack-magic.uv-starburst {
@@ -733,7 +741,7 @@
 }
 #unique-vault .uv-pack-body:has(.uv-pack-spread) {grid-template-rows:81px minmax(0,1fr) 75px;}
 #unique-vault .uv-pack-tally {text-align:center;}
-/* Open all: the loot fountain fills the table under the pack bar. */
+/* The raid backup: a loot fountain fills the table under the pack bar. */
 #unique-vault .uv-packs[data-step=pouring] {
   background:radial-gradient(ellipse at 50% 84%,#7a431a66,transparent 52%),radial-gradient(ellipse at 50% 100%,color-mix(in srgb,var(--wash) 46%,#0d0a0c),#0a080b 62%);
 }
@@ -753,18 +761,173 @@
   font:600 14px var(--uv-display);color:#d9bf95;text-shadow:0 1px 3px #000,0 0 10px #000;font-variant-numeric:tabular-nums;
 }
 #unique-vault .uv-pour-count [data-v-pourworth] {font-size:clamp(20px,3.6cqh,30px);font-weight:700;color:#ffe2a0}
+#unique-vault .uv-pour-count em {font:600 clamp(15px,2.4cqh,19px) var(--uv-display);color:#c9e2a8}
 #unique-vault .uv-pour-hit {
   position:absolute;left:50%;top:calc(42% + 25cqh + 14px);transform:translate(-50%,0);opacity:0;z-index:1;text-align:center;white-space:nowrap;
   padding:7px 30px 9px;background:radial-gradient(ellipse at center,#0a0608e6 45%,transparent 76%);color:#e6d1ab;font:600 clamp(14px,2.2cqh,18px) var(--uv-display);
 }
 #unique-vault .uv-pour-hit strong {display:block;font:500 clamp(22px,4.2cqh,34px)/1.2 Georgia,serif;color:#fff3d8;text-shadow:0 0 16px var(--hit),0 2px 3px #000}
+/* Boss raids: the same table, with the 3D stage behind the cards. */
+#unique-vault .uv-raid>canvas {position:absolute;inset:0;width:100%;height:100%}
+#unique-vault .uv-raid-shade {position:absolute;inset:0;opacity:0;pointer-events:none;
+  background:radial-gradient(ellipse 34% 52% at 50% 45%,color-mix(in srgb,var(--hit,#ffb14a) 52%,transparent),transparent 74%),#050306b8}
+#unique-vault .uv-raid-numbers b {
+  position:absolute;left:0;top:0;opacity:0;white-space:nowrap;pointer-events:none;will-change:transform,opacity;
+  font:700 clamp(17px,3cqh,25px)/1 var(--uv-display);color:#ffe9bf;text-shadow:0 0 2px #000,0 2px 3px #000,0 0 12px #ff7a2c;font-variant-numeric:tabular-nums;
+}
+#unique-vault .uv-raid-numbers b[data-big] {font-size:clamp(38px,8cqh,68px);color:#fff6dd;text-shadow:0 0 3px #000,0 3px 5px #000,0 0 26px #ff9b3d}
+#unique-vault .uv-raid-numbers b:not([data-who=""])[data-who] {color:#bfe4ff;text-shadow:0 0 2px #000,0 2px 3px #000,0 0 12px #3f8fd0}
+#unique-vault .uv-raid-numbers b:not([data-who=""])[data-who]::after {content:attr(data-who);display:block;margin-top:3px;font:600 14px/1.2 var(--uv-text,sans-serif);text-align:center}
+#unique-vault .uv-raid-top {position:absolute;left:50%;top:14px;width:min(560px,46%);transform:translate(-50%,0);opacity:0;z-index:1;text-align:center;color:#e6d1ab;text-shadow:0 1px 3px #000,0 0 8px #000}
+#unique-vault .uv-raid-top strong {display:block;margin-bottom:6px;font:500 clamp(19px,3.4cqh,27px)/1.2 Georgia,serif;color:#fff0d0}
+#unique-vault .uv-raid-bar {display:block;position:relative;height:13px;overflow:hidden;background:#120807;border:1px solid #a9773f;box-shadow:0 0 0 2px #0c0705,0 2px 9px #000}
+#unique-vault .uv-raid-bar>* {position:absolute;inset:0;transform-origin:0 50%}
+#unique-vault .uv-raid-bar>i {background:linear-gradient(#ff7a4c,#c22416 48%,#7c0f0c)}
+#unique-vault .uv-raid-bar>u {background:#ffd79a;opacity:.75}
+#unique-vault .uv-raid-facts {display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:6px;font:600 14px/1.3 var(--uv-text,sans-serif);font-variant-numeric:tabular-nums}
+#unique-vault .uv-raid-loot {display:flex;align-items:center;gap:6px}
+#unique-vault .uv-raid-loot img {height:34px;width:auto}
+#unique-vault .uv-raid-banner {position:absolute;left:50%;top:47%;transform:translate(-50%,-50%);opacity:0;z-index:2;text-align:center;white-space:nowrap;padding:20px 150px 22px;pointer-events:none;
+  background:radial-gradient(ellipse 50% 50% at center,#0a0608d9 30%,#0a060880 62%,transparent);color:#ffdc97;font:600 clamp(15px,2.4cqh,20px) var(--uv-display)}
+#unique-vault .uv-raid-banner strong {display:block;margin-bottom:4px;font:500 clamp(26px,5cqh,42px)/1.2 Georgia,serif;color:#fff3d8;text-shadow:0 0 22px #ff7a2c,0 2px 4px #000}
+#unique-vault .uv-raid-banner div {display:flex;justify-content:center;gap:12px;height:clamp(120px,27cqh,210px);margin-top:14px}
+#unique-vault .uv-raid-banner img {height:100%;width:auto;filter:drop-shadow(0 8px 16px #000)}
+#unique-vault .uv-raid-line {margin:4px 0 8px;color:#cbbca9;font-size:14px}
+#unique-vault .uv-raid-line[data-won] {color:#ffdc97;font-weight:600}
 #unique-vault .uv-open-all {margin-left:auto}
 #unique-vault .uv-pack-picker .uv-open-all + .uv-shopclose {margin-left:0}
+/* Six menu buttons need the whole row when the window is narrow. */
+@media (max-width:850px) {
+  #unique-vault .uv-head .uv-modes {width:100%}
+  #unique-vault .uv-head .uv-modes button {flex:1 1 auto;min-width:0}
+}
+/* The raid area: the boss on the same stage as the fight, the party on one
+   side, the packs on the other and the way into the fight under him. */
+#unique-vault .uv-modes [data-v-lobbyopen] {color:#ff9d72}
+#unique-vault .uv-lobby:not([hidden]) {display:grid;grid-template-rows:54px minmax(0,1fr)}
+#unique-vault .uv-lobby .uv-pack-bar h3 {margin:0;font:500 22px/1.2 Georgia,serif;color:#fae5be;text-align:center}
+#unique-vault .uv-lobby-record {display:flex;gap:26px;margin:0;justify-self:end;text-align:right}
+#unique-vault .uv-lobby-record dt {color:#bfa888;font-size:12px;line-height:1.2}
+#unique-vault .uv-lobby-record dd {margin:0;color:#ffe3b0;font:500 17px/1.2 Georgia,serif;font-variant-numeric:tabular-nums}
+#unique-vault .uv-lobby h4 {margin:0;font:500 17px/1.3 Georgia,serif;color:#fae5be}
+#unique-vault .uv-lobby-body {--side:clamp(250px,25cqw,360px);position:relative;min-height:0;overflow:hidden;background:#050304}
+#unique-vault .uv-lobby-boss,#unique-vault .uv-lobby-boss>canvas,#unique-vault .uv-raid-face,#unique-vault .uv-raid-face>* {position:absolute;inset:0}
+#unique-vault .uv-lobby-boss>canvas {width:100%;height:100%}
+#unique-vault .uv-raid-face>* {background-size:cover;background-position:50% 30%}
+#unique-vault .uv-raid-face>b {background-position:55% 0;inset:0 0 -9%}
+#unique-vault .uv-lobby-boss[data-live]>.uv-raid-face {display:none}
+#unique-vault .uv-lobby-boss::after {content:"";position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(#0503048c,transparent 20%),linear-gradient(90deg,#050304b8,transparent 26% 74%,#050304b8),linear-gradient(transparent 70%,#050304cc)}
+#unique-vault .uv-raid-top.uv-lobby-plate {opacity:1;width:min(560px,calc(100% - 2*var(--side) - 96px))}
+#unique-vault .uv-lobby-plate .uv-raid-bar>i {transform:scaleX(var(--left,1))}
+#unique-vault .uv-lobby-panels {
+  position:absolute;inset:0;z-index:1;display:grid;grid-template-columns:var(--side) minmax(0,1fr) var(--side);
+  gap:20px;padding:18px 23px 22px;pointer-events:none;
+}
+#unique-vault .uv-lobby-panels>* {pointer-events:auto}
+#unique-vault .uv-lobby-party,#unique-vault .uv-lobby-bring {align-self:start;box-sizing:border-box;max-height:100%;min-height:0;padding:13px 14px;background:linear-gradient(#120b09e0,#0a0606cc);border:1px solid #7d5430;box-shadow:inset 0 0 0 1px #0b0504,0 4px 18px #000a}
+#unique-vault .uv-lobby-party {width:min(100%,300px)}
+#unique-vault .uv-lobby-party ul {display:grid;gap:8px;margin:9px 0 0;padding:0;list-style:none}
+#unique-vault .uv-lobby-seat {display:flex;align-items:center;gap:12px;min-width:0;padding:4px 9px;background:linear-gradient(100deg,#4a1a10d0,#140a08e0);border:1px solid #c4703c;color:#ffe9c2}
+#unique-vault .uv-lobby-seat b {display:block;font:500 16px/1.25 Georgia,serif}
+#unique-vault .uv-lobby-seat small {color:#dcc39c;font-size:13px}
+#unique-vault .uv-lobby-sleeve {position:relative;flex:none;display:block;width:clamp(26px,5.6cqh,42px);aspect-ratio:2/3;overflow:hidden}
+#unique-vault .uv-lobby-sleeve>* {position:absolute;inset:0;width:100%;height:100%;transform:none}
+#unique-vault .uv-lobby-party p {margin:10px 0 0;color:#bda98f;font-size:13px;line-height:1.4}
+#unique-vault .uv-lobby-party {overflow:auto}
+#unique-vault .uv-lobby-record :is(dt,dd) {white-space:nowrap}
+#unique-vault .uv-lobby-boss {transition:filter .6s}
+#unique-vault .uv-lobby-boss[data-beaten] {filter:grayscale(.8) brightness(.42)}
+/* Small rows, to leave room for the name and the top players. */
+#unique-vault .uv-lobby .uv-lobby-party ul {gap:5px}
+#unique-vault .uv-lobby .uv-lobby-sleeve {width:20px}
+#unique-vault .uv-lobby .uv-lobby-seat>span:last-child {display:flex;flex:1;align-items:baseline;justify-content:space-between;gap:8px;min-width:0}
+#unique-vault .uv-lobby .uv-lobby-seat b {overflow:hidden;font-size:15px;text-overflow:ellipsis;white-space:nowrap}
+#unique-vault .uv-lobby .uv-lobby-seat small {flex:none}
+#unique-vault .uv-lobby .uv-lobby-party>p {margin-top:8px;font-size:12px}
+#unique-vault .uv-lobby-day h4 {font-size:15px}
+#unique-vault .uv-lobby-day {margin-top:9px;padding-top:9px;border-top:1px solid #7758374d}
+#unique-vault .uv-lobby-day label {display:grid;gap:4px;margin-bottom:9px;color:#dcc39c;font-size:13px}
+#unique-vault .uv-lobby-day input {box-sizing:border-box;width:100%;padding:6px 9px;border:1px solid #7d5430;border-radius:0;background:#0c0808;color:#ffe9c2;font:500 15px/1.3 Georgia,serif}
+#unique-vault .uv-lobby-day input:focus-visible {outline:1px solid #efc485;outline-offset:1px}
+#unique-vault .uv-lobby-day ol {margin:6px 0 0;padding:0;list-style:none}
+#unique-vault .uv-lobby-day li {display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:6px;padding:2px 0;color:#dcc39c;font-size:14px;font-variant-numeric:tabular-nums}
+#unique-vault .uv-lobby-day li>b {overflow:hidden;font-weight:500;text-overflow:ellipsis;white-space:nowrap}
+#unique-vault .uv-lobby-day li>b:only-child {grid-column:1/-1;color:#a5917a}
+#unique-vault .uv-lobby-day li[data-you] {color:#ffde99}
+#unique-vault .uv-raid-wait {display:grid;place-items:center;height:100%;margin:0;color:#fae5be;font:500 22px/1.3 Georgia,serif}
+#unique-vault .uv-lobby-bring {display:flex;flex-direction:column}
+#unique-vault .uv-lobby-head {display:flex;align-items:center;justify-content:space-between;min-height:32px;margin-bottom:6px}
+#unique-vault .uv-lobby-packs {min-height:0;overflow:auto;scrollbar-gutter:stable}
+#unique-vault .uv-lobby-pack {display:grid;grid-template-columns:38px minmax(0,1fr) auto;align-items:center;gap:1px 12px;padding:9px 4px;border-bottom:1px solid #7758374d;cursor:pointer}
+#unique-vault .uv-lobby-pack img {grid-row:1/3;width:38px;height:56px;object-fit:contain}
+#unique-vault .uv-lobby-pack b {font:500 16px/1.25 Georgia,serif;color:#f8e2bb}
+#unique-vault .uv-lobby-pack small {display:block;color:#bda98f;font-size:12px}
+#unique-vault .uv-lobby-pack output {color:#ffde99;font-size:14px;font-variant-numeric:tabular-nums}
+#unique-vault .uv-lobby-pack input {grid-column:2/4;width:100%;height:20px;margin:0;padding:0;border:0;appearance:none;background:linear-gradient(#e0653a,#a93318) 0/var(--at,100%) 6px no-repeat,linear-gradient(#070403,#2a1a12) 0/100% 6px no-repeat;background-position-y:center;cursor:pointer}
+#unique-vault .uv-lobby-pack input::-webkit-slider-thumb {appearance:none;width:15px;height:15px;border-radius:50%;background:radial-gradient(circle at 38% 32%,#ffd9a0,#c8763a 58%,#6b2f14);border:1px solid #2a0f07;box-shadow:0 1px 3px #000}
+#unique-vault .uv-lobby-pack input:focus-visible {outline:1px solid #efc485;outline-offset:2px}
+#unique-vault .uv-lobby-none {margin:18px 4px;color:#cbbca9;font-size:14px}
+#unique-vault .uv-lobby-go {display:grid;gap:7px;align-self:end;justify-self:center;width:min(400px,100%);text-align:center;text-shadow:0 1px 3px #000,0 0 8px #000}
+#unique-vault .uv-lobby-go>span {color:#ffde99;font-size:15px;font-variant-numeric:tabular-nums}
+#unique-vault .uv-lobby-go small {color:#d6c3a5;font-size:13px;line-height:1.4}
+#unique-vault .uv-lobby-go small:empty {display:none}
+#unique-vault .uv-lobby-go .uv-button.uv-raid-go:not(.uv-open):not([data-away=true]) {min-height:54px;font-size:20px;border-color:#c4472c;background:linear-gradient(#7c2015,#43100c);color:#ffe3c4}
+#unique-vault .uv-lobby-go .uv-button.uv-raid-go:not(.uv-open):not([data-away=true]):hover:not(:disabled) {background:linear-gradient(#9b2a1b,#571610)}
+#unique-vault .uv-lobby-go .uv-button.uv-raid-go:not(.uv-open):disabled {filter:grayscale(.7) brightness(.7);cursor:default}
+@media (prefers-reduced-motion:no-preference) {
+  #unique-vault .uv-lobby:not([hidden]) {animation:uv-raid-enter .42s ease-out}
+  @keyframes uv-raid-enter {from {opacity:0;transform:scale(1.035)}}
+}
+@container (max-width:1180px) {
+  #unique-vault .uv-lobby-record {gap:16px}
+}
+/* Narrow: the boss keeps the top and everything else scrolls under him. */
+@container (max-width:860px) {
+  #unique-vault .uv-lobby-boss {bottom:52%}
+  #unique-vault .uv-raid-top.uv-lobby-plate {width:min(560px,84%)}
+  #unique-vault .uv-lobby-panels {top:48%;display:flex;flex-direction:column;gap:12px;overflow:auto;padding:12px 14px 18px;pointer-events:auto}
+  #unique-vault .uv-lobby-go {flex:none;align-self:center;order:-1}
+  #unique-vault .uv-lobby-party {order:1}
+  #unique-vault .uv-lobby-party,#unique-vault .uv-lobby-bring {flex:none;align-self:stretch;width:auto;max-height:none}
+  #unique-vault .uv-lobby-packs {flex:none;overflow:visible}
+  #unique-vault .uv-lobby-party ul {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #unique-vault .uv-lobby-record {gap:14px}
+}
+/* The damage meter of a raid. */
+#unique-vault .uv-raid-side {position:absolute;left:24px;top:16px;z-index:1;display:grid;gap:10px;width:clamp(190px,19cqw,262px)}
+#unique-vault .uv-raid-side>* {position:static;box-sizing:border-box;padding:10px 12px;background:linear-gradient(#120b09e0,#0a0606cc);border:1px solid #7d5430;box-shadow:inset 0 0 0 1px #0b0504,0 4px 18px #000a}
+#unique-vault .uv-dps {
+  color:#d9bf95;font:600 13px/1.35 var(--uv-text,sans-serif);font-variant-numeric:tabular-nums;contain:layout paint;
+}
+#unique-vault .uv-dps-head {display:flex;justify-content:space-between;gap:8px;white-space:nowrap}
+#unique-vault .uv-dps>b {display:block;font:700 clamp(24px,4.4cqh,36px)/1.15 var(--uv-display);color:#ffe2a0}
+#unique-vault .uv-pour .uv-dps canvas {position:static;display:block;width:100%;height:clamp(30px,6.5cqh,54px);margin:4px 0 6px;border-bottom:1px solid #7d5430}
+#unique-vault .uv-dps ol {display:grid;gap:4px;max-height:38cqh;margin:10px 0 0;padding:0;overflow:hidden auto;scrollbar-width:thin;list-style:none}
+#unique-vault .uv-dps :is(summary,details>div) {position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto 36px;align-items:center;gap:6px;padding:4px 7px;background:#050303b0;color:#fbe7c3;font:inherit;text-shadow:0 1px 2px #000}
+#unique-vault .uv-dps li>details>summary {grid-template-columns:8px minmax(0,1fr) auto 36px;border:0}
+#unique-vault .uv-dps summary::before {position:relative;z-index:1;width:5px;height:5px}
+#unique-vault .uv-dps details>div {margin-top:2px;padding:2px 7px 2px 21px;font-weight:500;font-size:12px}
+#unique-vault .uv-dps details>p {margin:4px 7px 3px 21px;color:#dcc39c;font-weight:500;font-size:12px}
+#unique-vault .uv-dps details>p:empty {display:none}
+#unique-vault .uv-dps li i {position:absolute;inset:0;transform:scaleX(0);transform-origin:0 50%;background:linear-gradient(#a8391f,#6a1a10)}
+#unique-vault .uv-dps details>div>i {background:#5b2115}
+#unique-vault .uv-dps li :is(span,b,em) {position:relative;font:inherit;text-align:right}
+#unique-vault .uv-dps li span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+#unique-vault .uv-dps li em {color:#dcc39c}
+@container (max-height:560px) {#unique-vault .uv-dps ol {display:none}}
+@container (max-width:760px) {#unique-vault .uv-dps :is(ol,canvas) {display:none}}
 #unique-vault .uv-open-all .uv-button {display:flex;align-items:center;gap:9px;padding:8px 18px;font-size:16px;white-space:nowrap}
+#unique-vault .uv-open-all .uv-button {border-color:#c4472c;background:linear-gradient(#7c2015,#43100c);color:#ffe3c4}
+#unique-vault .uv-open-all .uv-button:hover:enabled {background:linear-gradient(#9b2a1b,#571610)}
 #unique-vault .uv-open-all b {font:600 14px/1 var(--uv-text,sans-serif);padding:3px 7px;background:#1b0f08a8;border:1px solid #c08b4a;border-radius:2px;color:#ffe2a4}
-/* Open all results: the total on top, then every big hit in one grid. */
+/* Raid results: the total on top, then every big hit in one grid. */
 #unique-vault .uv-pack-body:has(.uv-haul) {grid-template-rows:auto minmax(0,1fr) 75px}
-#unique-vault .uv-haul-top {text-align:center;padding-top:10px}
+#unique-vault .uv-haul-top {display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:4px 28px;box-sizing:border-box;width:100%;padding:10px 28px 6px;text-align:center}
+#unique-vault .uv-raid-line.uv-raid-outcome {display:grid;gap:3px;margin:0;text-align:left}
+#unique-vault .uv-raid-outcome strong {font:500 clamp(18px,3cqh,26px)/1.2 Georgia,serif;color:#fae5be}
+#unique-vault .uv-raid-outcome[data-won] strong {color:#ffd27a}
+#unique-vault .uv-haul-top>dl:last-child {justify-self:end;justify-content:end;max-width:470px}
 #unique-vault .uv-haul-top h3 {margin:0;font:600 13px var(--uv-display);letter-spacing:.16em;text-transform:uppercase;color:#d9b980}
 #unique-vault .uv-haul-worth {font:700 clamp(28px,5.6cqh,46px)/1.25 var(--uv-display);color:#ffe2a0;text-shadow:0 0 18px #f2b75a55,0 2px 3px #000}
 #unique-vault .uv-haul-top dl {display:flex;flex-wrap:wrap;justify-content:center;gap:4px 28px;margin:4px 0 10px}
@@ -775,7 +938,59 @@
   --burst-room:18px;width:100%;height:100%;overflow:hidden auto;box-sizing:border-box;padding:0 28px 14px;
   border-block:1px solid #825c3466;background:#07060866;
 }
+/* The end of a raid: the dearest pulls in large, beside who did what. */
+#unique-vault .uv-raid-end {display:grid;grid-template-columns:minmax(0,2.1fr) minmax(370px,1fr);gap:0 34px;align-items:start}
+#unique-vault .uv-best-grid {
+  --burst-room:18px;display:grid;justify-content:center;align-items:end;gap:18px 22px;padding:4px 14px 6px;
+  grid-template-columns:repeat(5,minmax(0,min(40cqh,290px)));
+}
+#unique-vault .uv-pack-body .uv-haul .uv-best-grid .uv-pack-pick[data-pick] {align-self:end}
+#unique-vault .uv-best-name {display:block;margin-top:9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 clamp(13px,2cqh,18px)/1.25 Georgia,serif;color:#fae5be}
+#unique-vault .uv-best-name + .uv-pack-stamp {padding-top:2px}
+#unique-vault .uv-raid-who {margin-bottom:12px}
+#unique-vault .uv-raid-who .uv-who-head,#unique-vault .uv-raid-who summary {display:grid;grid-template-columns:minmax(0,1fr) 58px 48px 46px;align-items:center;gap:10px;padding:9px 14px;font-variant-numeric:tabular-nums}
+#unique-vault .uv-raid-who .uv-who-head {padding-block:0 4px;color:#bfa98a;font-size:13px}
+#unique-vault .uv-raid-who :is(.uv-who-head>*,summary>*,li>*)+* {text-align:right}
+#unique-vault .uv-raid-who details {margin-bottom:6px;background:#120b0ab0;border:1px solid #5d3a24}
+#unique-vault .uv-raid-who details>summary {
+  grid-template-columns:8px minmax(0,1fr) 58px 48px 46px;border:0;color:#fff0d2;font:600 16px/1.3 var(--uv-text,sans-serif);
+  background:linear-gradient(90deg,#92351d,#6a1f12) 0 0/var(--share,0%) 100% no-repeat #1a0f0c;
+}
+#unique-vault .uv-raid-who summary strong {overflow:hidden;text-align:left!important;text-overflow:ellipsis;white-space:nowrap;font:500 19px/1.3 Georgia,serif}
+#unique-vault .uv-who-more {padding:12px 14px 10px}
+#unique-vault .uv-who-more dl {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 28px;margin:0 0 12px;font-size:14px}
+#unique-vault .uv-who-more dl>div {display:flex;justify-content:space-between;gap:10px}
+#unique-vault .uv-who-more dl>div:last-child:nth-child(odd) {grid-column:1/-1}
+#unique-vault .uv-who-more dt {color:#bfa98a}
+#unique-vault .uv-who-more dd {margin:0;color:#f3dfba;font-weight:600;font-variant-numeric:tabular-nums}
+#unique-vault .uv-who-more ul {display:grid;gap:3px;margin:0;padding:0;list-style:none}
+#unique-vault .uv-who-more li {
+  display:grid;grid-template-columns:minmax(0,1fr) 58px 46px;gap:10px;padding:5px 14px;color:#e6d2ae;font-size:14px;font-variant-numeric:tabular-nums;
+  background:linear-gradient(90deg,#4a1c13 var(--share,0%),#150d0a 0);
+}
+#unique-vault .uv-who-more li b {color:#fbe7c3;font-weight:600}
+#unique-vault .uv-who-more small {color:#cdb690;font-size:13px}
+#unique-vault .uv-raid-who p {margin:2px 10px;color:#cbbca9;font-size:13px}
+@container (max-width:1140px) {
+  #unique-vault .uv-raid-end {grid-template-columns:minmax(0,1fr)}
+}
+@container (max-width:900px) {
+  #unique-vault .uv-haul-top {grid-template-columns:minmax(0,1fr);gap:2px}
+  #unique-vault .uv-raid-line.uv-raid-outcome {text-align:center}
+  #unique-vault .uv-haul-top>dl:last-child {justify-self:center;justify-content:center;max-width:none}
+}
+@container (max-width:560px) {
+  #unique-vault .uv-best-grid {grid-template-columns:repeat(6,minmax(0,1fr));gap:14px 12px}
+  #unique-vault .uv-pack-body .uv-haul .uv-best-grid .uv-pack-pick[data-pick] {grid-column:span 2}
+  #unique-vault .uv-pack-body .uv-haul .uv-best-grid .uv-pack-pick[data-pick]:nth-child(-n+2) {grid-column:span 3}
+  #unique-vault .uv-who-more dl {grid-template-columns:minmax(0,1fr)}
+}
 #unique-vault .uv-haul h4 {margin:16px 0 14px;font:normal 22px/1.2 Georgia,serif;color:#ffe0aa;text-align:center}
+#unique-vault .uv-raid-more {margin-top:20px;border-top:1px solid #6b4a2c}
+#unique-vault .uv-raid-more>summary {justify-content:center;padding:13px;color:#ffe0aa;font:500 19px/1.3 Georgia,serif}
+#unique-vault .uv-raid-more>summary b {color:#ffd27a}
+#unique-vault .uv-raid-more>summary small {color:#cbbca9;font:500 14px var(--uv-body,inherit)}
+#unique-vault .uv-raid-more>.uv-haul-grid {padding-top:12px}
 #unique-vault .uv-haul h4 small {display:block;margin-top:3px;font:500 14px var(--uv-body,inherit);color:#cbbca9}
 #unique-vault .uv-haul-grid {
   display:grid;justify-content:center;gap:18px 26px;
@@ -1371,6 +1586,11 @@
 #unique-vault .uv-stage:focus-visible .uv-turn > :is(.uv-card,.uv-verso) {
   outline:2px solid var(--focus-metal,#ffe0a1);outline-offset:-2px;
 }
+/* The 3D card. The flat one stays underneath to take the pointer. */
+#unique-vault .uv-solid {position:absolute;z-index:3;display:block;max-width:none;pointer-events:none}
+#unique-vault :is(.uv-stage,.uv-pull)[data-solid]>.uv-holder {opacity:0}
+#unique-vault :is(.uv-solid-flight>.uv-panel,.uv-solid-lid) {opacity:0}
+#unique-vault .uv-book .uv-solid {z-index:10;pointer-events:none}
 #unique-vault .uv-stage .uv-turn:has(.uv-card[data-look="mirror"]) {--focus-metal:#b9e5ff}
 #unique-vault .uv-halo {width:min(80cqh,95cqw);opacity:.42;}
 #unique-vault .uv-workpiece {

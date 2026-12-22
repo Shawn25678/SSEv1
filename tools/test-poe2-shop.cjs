@@ -2,7 +2,10 @@
 const assert=require("node:assert/strict");
 const fs=require("node:fs"),vm=require("node:vm");
 const read=file=>fs.readFileSync(file,"utf8");
-const app=read("app.js"),vault=read("unique-vault-logic.js")+"\n"+read("unique-vault.js");
+const {sse:app,cards,vaultRules,take}=require("./page-source.cjs"),
+  // These ledgers count every orb of buying, selling and trading. Raid pay has
+  // its own test, so packs pay nothing here.
+  vault=(read("unique-vault-logic.js")+"\n"+read("unique-vault.js"));
 const league="PoE 2";
 let saved,fail=false;
 const ctx=vm.createContext({
@@ -13,13 +16,9 @@ const ctx=vm.createContext({
   save(){if(fail)throw Error("full");saved=JSON.stringify(ctx.state);}
 });
 vm.runInContext(read("unique-vault-data.js"),ctx);
-vm.runInContext(app.slice(app.indexOf("const CARD_PACK_ODDS"),app.indexOf("const cardRestoreNotice")),ctx);
-vm.runInContext(app.slice(app.indexOf("function recordBossKill("),app.indexOf("async function openUniqueVault")),ctx);
+vm.runInContext(vaultRules,ctx);
 const escapeStart=app.indexOf("function esc(value)");
 vm.runInContext(app.slice(escapeStart,app.indexOf("\n}",escapeStart)+2),ctx);
-const start=app.indexOf("function activeGame()");
-vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),ctx);
-vm.runInContext(app.slice(app.indexOf("function ninjaUniqueType("),app.indexOf("function poe1UniqueTablesFor(")),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
  "loadCatalog();window.shop={payout,collectPacks,autoPicks,haulPrints,wheelTicks,tableSound,chanceText,ratePercent,bestCurrencyOdds,pct,wheelPrizes,wheelSlices,spinIndex,claimSpin,dailyPrize,dailyBounties,bountyDay,quoteBounty,occupiedRanges,packRateRow,rateSummary,itemTableFor,rangeChance,refundOffers,acceptRefund,redeemReward,finishPercent,tablePrint,observeRows,holdPack,serial,jesterPack,doubleResin,dropInfo,canPull,nextPack,highDrop,burstStrength,burstColours,cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,packCaption,packDescription,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,stashTiles,stashEntries,stashStacks,pileWrappers,grantReward,get market(){return market}};"),ctx);
 const t=ctx.window.shop;
@@ -648,10 +647,10 @@ const price=(divine,rate=100,extra={},card=item)=>{
 // thousands of characters, even when the previous clock save still fit.
 {
   const original=ctx.state, mockSave=ctx.save, priorPrices=ctx.prices;
-  const keys=app.slice(0,app.indexOf("const APP_VERSION"));
-  const saving=app.slice(app.indexOf("function save()"),app.indexOf("function restorePoe1WealthState("));
+  const keys=take(cards,"STORAGE_KEY","PRICE_CACHE_KEY","BOSS_PRICE_CACHE_KEY","ICON_CACHE_KEY","CARD_LEDGER_KEY");
+  const saving=take(cards,"save");
   const [profile,backup,primary,icons]=vm.runInContext(
-    "(()=>{"+keys+"return [STORAGE_KEY,BOSS_PRICE_CACHE_KEY,PRICE_CACHE_KEY,ICON_CACHE_KEY]})()",ctx);
+    "(()=>{"+keys+"return [CARD_LEDGER_KEY,BOSS_PRICE_CACHE_KEY,PRICE_CACHE_KEY,ICON_CACHE_KEY]})()",ctx);
   const feed="sse-poe2-card-feed-v1";
   delete ctx.prices;t.syncMarket();
   const others=[...t.pool.values()].filter(x=>x!==item && t.offerFor(x,0).ticks).slice(0,9);
@@ -668,8 +667,8 @@ const price=(divine,rate=100,extra={},card=item)=>{
     }
     cart.set(other.id+"/standard",1);
   }
-  const initial=JSON.stringify({activeGame:"poe2",logs:[],notes:{keep:1},poe2Cards:{packs,slots:{0:"Temporalis/standard"}}});
-  const files=new Map([[profile,initial],[primary,"prices"],[icons,"icons"],[feed,"feed"]]);
+  const initial=JSON.stringify({sseCardBackup:1,poe2Cards:{packs,slots:{0:"Temporalis/standard"}}});
+  const files=new Map([[profile,initial],[primary,"prices"],[icons,"icons"],[feed,"feed"],["poe2-exile-ledger-v1","SSE"]]);
   let limit=0,writes=0;
   ctx.localStorage={
     getItem:key=>files.get(key)??null,removeItem:key=>files.delete(key),
@@ -679,21 +678,21 @@ const price=(divine,rate=100,extra={},card=item)=>{
       writes++;files.set(key,value);
     }
   };
-  const useSave=beta=>vm.runInContext("(()=>{"+keys+"const standaloneBeta="+beta+";"+saving+"return save;})()",ctx);
-  const readBack=()=>{ctx.state=JSON.parse(files.get(profile));return stock();};
-  ctx.save=useSave(true);
-  readBack();delete ctx.state.notes;
+  const useSave=()=>vm.runInContext("(()=>{"+keys+saving+"return save;})()",ctx);
+  const readBack=()=>{ctx.state={activeGame:"poe2",logs:[],poe2CardsEnabled:true,poe2Cards:JSON.parse(files.get(profile)).poe2Cards};return stock();};
+  ctx.save=useSave();
+  readBack();
   const sale=t.quoteSale(cart,stock(),"stash");
   assert.equal(sale.quantity,220);assert.equal(sale.last,9);
   files.set(backup,"x".repeat(30000));limit=initial.length+30000;
   assert(t.sellCards(sale));
   const sold=readBack();
-  assert.equal(writes,1);assert(!files.has(backup));assert.equal(ctx.state.notes.keep,1);
+  assert.equal(writes,1);assert(!files.has(backup));assert.equal(files.get("poe2-exile-ledger-v1"),"SSE");
   assert.deepEqual({...sold.funds},{...sale.credits});
   assert.equal(sold.counts.get(item.id).copies,1);
   for(const x of others)assert.equal(sold.counts.get(x.id).byFinish[1].length,1);
   assert(!t.sellCards(sale));
-  ctx.prices=market();ctx.save=useSave(false);
+  ctx.prices=market();ctx.save=useSave();
   const sweep=["divine","chaos"].map(u=>t.quoteAll(u,"exalted",sold));
   files.set(backup,"x".repeat(30000));limit=files.get(profile).length+30000;
   assert(commitExchange(sweep));
@@ -1701,7 +1700,7 @@ assert.equal(pick(1,"binder").last,1);
   assert(units.includes(t.currencies.get(opened[0].item).art));
   assert(opened.slice(1).every(c=>c.foil));
   reload();
-  assert.equal(stock().sealed,1);
+  assert.equal(stock().loosePacks.length,1);
   assert.equal([...stock().acquired.keys()].filter(c=>!c.sale).length,5);
 
   // Currency cards have their own one-unit receipts, including both Mirror
@@ -1886,7 +1885,8 @@ console.log("PASS currency chimes, quantities, pull receipts, value-weighted tra
   ctx.crypto.getRandomValues=random;
   price(10,100,{},t.pool.get("Blackbraid"));
   assert.equal(t.collectPack(pack).length,5);
-  reload();assert(!t.claimSpin());assert.equal(stock().sealed,0);
+  reload();assert(!t.claimSpin());
+  assert.equal(stock().loosePacks.length,0);
   assert.equal(t.dailyPrize().type,"mirror");
 }
 
@@ -2091,7 +2091,7 @@ console.log("PASS SP reduction and pack refunds, including all 18 box balances, 
   assert.equal(t.paymentFor(cow,stock()).needed,185*SCALE);
 }
 console.log("PASS CoW payment, independent 8% threshold, Standard miss, Special tickets, locked and failed opens, replay, VF value and ownership.");
-// Open all: one save, the same cards as tearing each pack by hand, and either
+// Raid opening: one save, the same cards as tearing each pack by hand, and either
 // every chosen pack opens or none does.
 {
   const before=ctx.state,fresh=()=>{ctx.state=JSON.parse(base);};
@@ -2165,7 +2165,7 @@ console.log("PASS CoW payment, independent 8% threshold, Standard miss, Special 
   assert.deepEqual([...t.autoPicks(rows.slice(0,1),[])],["foil0","foil1","foil2"]);
   assert.deepEqual([...t.autoPicks(rows,picks)],[...picks]);
 }
-// The results of Open all count every copy of a big hit once.
+// The results of a raid count every copy of a big hit once.
 {
   const cue=undefined;
   const pull=(id,rank)=>({item:{id},rank,cue});
@@ -2202,13 +2202,17 @@ console.log("PASS CoW payment, independent 8% threshold, Standard miss, Special 
   }
   assert.equal(t.tableSound("missing",44100),undefined);
 }
-// Open all has built-in sounds for the tear and the card flow. A big pull
+// The raid backup show has built-in sounds for the tear and the card flow. A big pull
 // plays its cue alone, and a replaced sound comes before the filter's own.
 {
-  const from=vault.indexOf("  function pourLoot("),pour=vault.slice(from,vault.indexOf("\n  }",from));
-  assert.deepEqual([...new Set([...pour.matchAll(/(?:effects\.play|chatter)\("(\w+)"/g)].map(m=>m[1]))].sort(),["boom","flick","place","riser","tear"]);
-  assert.match(pour,/alerts\.cue\(star\.pull\.cue\.key\)/);
-  assert.match(pour,/clock<hush\)return/);
+  const body=name=>{const from=vault.indexOf("  function "+name+"(");assert(from>0,name);return vault.slice(from,vault.indexOf("\n  }",from));};
+  // The 3D table and the flat version make the same sounds.
+  for(const name of ["pourTable","pourLoot"]){
+    const pour=body(name)+body("pourChatter");
+    assert.deepEqual([...new Set([...pour.matchAll(/(?:effects\.play|chatter)\("(\w+)"/g)].map(m=>m[1]))].sort(),["boom","flick","place","riser","tear"],name);
+    assert.match(pour,/alerts\.cue\(star\.pull\.cue\.key\)/,name);
+    assert.match(pour,/if\(clock>=hush\)sound\(/,name);
+  }
   assert.match(vault,/const cueClip=tier=>cueFile\(tier\).*then\(file=>file \|\| profileAlert/);
 }
 // One slow reply must not replace a filter sound for the rest of the session.
@@ -2221,6 +2225,6 @@ void (async()=>{
   assert.equal((await load(6)).bytes.byteLength,3);
   await load(6);
   assert.equal(asked,2);
-  console.log("PASS Open all keeps its tear and card flow sounds, plays filter or replaced sounds alone, and retries a slow filter sound.");
+  console.log("PASS the raid backup keeps its tear and card flow sounds, plays filter or replaced sounds alone, and retries a slow filter sound.");
 })().catch(error=>{console.error(error);process.exitCode=1;});
-console.log("PASS Open all matches single pulls in one save, refuses locked or stale packs, rolls back, opens boxes; auto add, wheel clicks and table sounds.");
+console.log("PASS raid openings match single pulls in one save, refuses locked or stale packs, rolls back, opens boxes; auto add, wheel clicks and table sounds.");

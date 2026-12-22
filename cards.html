@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Still Sane, Exile? Cards</title>
+    <script>
+      if (window.sseStartup?.testerUnlocked === true) document.documentElement.classList.add("tester-unlocked");
+    </script>
+    <link rel="icon" href="still-sane-sigil.png" />
+    <link rel="stylesheet" href="styles.css?v=135" />
+  </head>
+  <body class="top-navigation view-cards">
+    <!-- SSE sends its title bar, menu and messages. Clicks go back to it. -->
+    <div class="win-chrome"></div>
+    <header class="app-menu" id="app-menu"></header>
+    <div class="shell">
+    <div class="bg-glow"></div>
+    <div class="app">
+      <main id="main"></main>
+    </div>
+    </div>
+    <div id="toast" class="toast" hidden></div>
+    <script src="shared.js"></script>
+    <script src="card-ledger.js"></script>
+    <script src="cards.js"></script>
+  </body>
+</html>

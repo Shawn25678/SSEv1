@@ -1,5 +1,5 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
-const source=fs.readFileSync('app.js','utf8');
+const source=require("./page-source.cjs").sse;
 function fn(name) {
   const start = source.indexOf(`function ${name}(`);
   assert.ok(start >= 0, name);

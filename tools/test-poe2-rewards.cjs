@@ -1,7 +1,7 @@
 // Exercise the signed feed's data contract with a temporary collection.
 const assert=require("node:assert/strict"),vm=require("node:vm"),fs=require("node:fs");
 const {webcrypto,createHash}=require("node:crypto");
-const app=fs.readFileSync("app.js","utf8"),vault=fs.readFileSync("unique-vault-logic.js","utf8")+"\n"+fs.readFileSync("unique-vault.js","utf8");
+const {vaultRules}=require("./page-source.cjs"),vault=fs.readFileSync("unique-vault-logic.js","utf8")+"\n"+fs.readFileSync("unique-vault.js","utf8");
 let saved,full=false,offline=false,rev=0,calls=0;
 const id=token=>createHash("sha256").update(token).digest("hex");
 const offer={id:id("TEST"),code:"TEST",start:100,end:500,items:{standard:2,exalt:1,divine:1,currency:1,mirror:1,booster:2,divines:2,exalts:125}};
@@ -17,10 +17,7 @@ const ctx=vm.createContext({
   },
   save(){if(full)throw Error("full");saved=JSON.stringify(ctx.state);}
 });
-vm.runInContext(app.slice(app.indexOf("const CARD_PACK_ODDS"),app.indexOf("const cardRestoreNotice")),ctx);
-vm.runInContext(app.slice(app.indexOf("function recordBossKill("),app.indexOf("async function openUniqueVault")),ctx);
-const a=app.indexOf("function activeGame()");
-vm.runInContext(app.slice(a,app.indexOf("\n}",a)+2),ctx);
+vm.runInContext(vaultRules,ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
   "window.t={parseRewards,matchingReward,grantReward,giftDescription,inventory,checkRewards,SCALE,refundOffers};"),ctx);
 const t=ctx.window.t;

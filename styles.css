@@ -7877,3 +7877,6 @@ body.cards-only.view-cards #main {min-height:0}
 .cards-reset-actions {flex-direction:column}
 .cards-only-settings #settings-reset-data-btn {color:#ffc1a4;border-color:#80543e}
 .cards-only-settings #settings-reset-data-btn:hover:enabled {background:#45251d;border-color:#de9370}
+
+/* The card game's own view covers this page. Don't animate what nobody sees. */
+body.cards-over *, body.cards-over *::before, body.cards-over *::after { animation-play-state: paused !important; }

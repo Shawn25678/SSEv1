@@ -85,7 +85,7 @@ static class Program
     }
 }
 
-sealed class TrackerWindow : Form
+sealed partial class TrackerWindow : Form
 {
     internal bool ResetLocalDataRequested { get; private set; }
     internal CardResetBackup? ResetBackup { get; private set; }
@@ -327,6 +327,7 @@ sealed class TrackerWindow : Form
         if (_renderingParked == park) return;
         _renderingParked = park;
         _web.Visible = !park;
+        if (_cards is not null) _cards.Visible = !park && _cardsShown;
     }
 
     // Paint off to the side until the game size is known. Showing at 0,0 covers
@@ -373,7 +374,7 @@ sealed class TrackerWindow : Form
         if (BetaAccess)
         {
             Activate();
-            _web.Focus();
+            FrontView.Focus();
             return;
         }
         var foreground = GetForegroundWindow();
@@ -390,8 +391,8 @@ sealed class TrackerWindow : Form
         finally { if (attached) AttachThreadInput(ours, foregroundThread, false); }
         if (_web.CoreWebView2 is not null)
         {
-            _web.Select();
-            _web.Focus();
+            FrontView.Select();
+            FrontView.Focus();
         }
     }
 
@@ -475,6 +476,7 @@ sealed class TrackerWindow : Form
     void SetCompanionWindowScale(double scale, double contentZoom)
     {
         _web.ZoomFactor = contentZoom;
+        if (_cards?.CoreWebView2 is not null) _cards.ZoomFactor = contentZoom;
         if (Math.Abs(_companionWindowScale - scale) < 0.001) return;
         _companionWindowScale = scale;
         PlaceCompanionWindow(recenter: false);
@@ -4187,6 +4189,7 @@ sealed class TrackerWindow : Form
             standalone = BetaAccess,
             hasPoe2Items = File.Exists(Poe2ItemsIndex()),
             closeWithGame = _launcher?.CloseWithGame == true,
+            raidServer = RaidServer.Ready,
 #if DEBUG || SSE_LOCAL_TEST
             devVaalOrbs = DevVaalOrbs(),
 #endif
@@ -4303,6 +4306,7 @@ sealed class TrackerWindow : Form
         return type switch
         {
             "window-drag" or "window-minimize" or "window-hide" or "ui-painted" or "beta-return" or "cards-window-size" => true,
+            "cards-link" or "cards-start" or "cards-stop" or "cards-view" or "cards-backup" => true,
             "update-check" or "update-install" or "update-download" or "reset-local-data" => true,
             "poe2-card-index" or "poe2-card-alert" or "poe2-card-rewards" or "poe2-pack-art" or "poe2-unique-art" or "poe2-items" or "rate-status" => true,
             "icon" => Value("game") == "poe2",
@@ -4323,7 +4327,9 @@ sealed class TrackerWindow : Form
             var root = doc.RootElement;
             var type = root.GetProperty("type").GetString();
             id = root.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
-            if (BetaAccess)
+            var fromCards = _cards is not null && ReferenceEquals(sender, _cards.CoreWebView2);
+            if (fromCards && (!IsCardsPage(e.Source) || !CardsMessageAllowed(type))) return;
+            if (BetaAccess && !fromCards)
             {
                 if (!IsCompanionPage(e.Source) || !BetaMessageAllowed(type, root))
                 {
@@ -4343,6 +4349,7 @@ sealed class TrackerWindow : Form
                     return;
                 }
             }
+            if (HandleCardsMessage(type, id, root, fromCards, e.WebMessageAsJson)) return;
             if (type == "cards-only")
             {
                 if (CanSwitchToCardsOnly && IsCompanionPage(e.Source)) BeginInvoke(SwitchToCardsOnly);
@@ -4580,14 +4587,22 @@ sealed class TrackerWindow : Form
             }
             if (type == "poe2-card-rewards")
             {
-                if (!IsCompanionPage(e.Source)) return;
+                if (!IsOwnPage(e.Source)) return;
                 Reply(id ?? "", true, 200, await CardRewards.ReadAsync());
+                return;
+            }
+            if (type == "poe2-raid")
+            {
+                if (!IsOwnPage(e.Source)) return;
+                var action = root.TryGetProperty("action", out var actionEl) ? actionEl.GetString() : null;
+                var raid = root.TryGetProperty("body", out var raidEl) && raidEl.ValueKind == JsonValueKind.Object ? raidEl.GetRawText() : null;
+                var (status, answer) = await RaidServer.AskAsync(AppDataDir(), action, raid);
+                Reply(id ?? "", status == 200, status, answer);
                 return;
             }
             if (type == "poe2-card-index")
             {
-                if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var cardsPage)
-                    || !cardsPage.IsFile || !SamePath(cardsPage.LocalPath, _indexPage)) return;
+                if (!IsOwnPage(e.Source)) return;
                 var cache = Path.Combine(AppDataDir(), "www", "card-art");
                 var manifest = await Task.Run(() => CardMedia.LoadIndex(cache));
                 Reply(id ?? "", true, 200, manifest);
@@ -4597,8 +4612,7 @@ sealed class TrackerWindow : Form
             {
                 // Retain personal overrides. Clean profiles use the four included alerts.
                 // Accept a number only, never a filename or a path supplied by a filter.
-                if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var dashboard)
-                    || !dashboard.IsFile || !SamePath(dashboard.LocalPath, _indexPage)) return;
+                if (!IsOwnPage(e.Source)) return;
                 if (!root.TryGetProperty("number", out var number) || number.ValueKind != JsonValueKind.Number
                     || !number.TryGetInt32(out var alert) || alert is < 1 or > 16)
                 { Reply(id ?? "", false, 400, "{}"); return; }
@@ -4615,8 +4629,7 @@ sealed class TrackerWindow : Form
             {
                 // WebView2 cannot always pass file:// images to a WebGL texture.
                 // Only serve fixed embedded prints to the local dashboard.
-                if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var sourcePage)
-                    || !sourcePage.IsFile || !SamePath(sourcePage.LocalPath, _indexPage)) return;
+                if (!IsOwnPage(e.Source)) return;
                 string WrapperImage(string name, string mime)
                 {
                     using var input = Assembly.GetExecutingAssembly().GetManifestResourceStream("www.art." + name)
@@ -4645,8 +4658,7 @@ sealed class TrackerWindow : Form
             {
                 // WebGL cannot sample file:// images in every WebView. Return just
                 // the requested local WebP to the installed dashboard, by hash.
-                if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var pageUri)
-                    || !pageUri.IsFile || !SamePath(pageUri.LocalPath, _indexPage)) return;
+                if (!IsOwnPage(e.Source)) return;
                 var hash = root.TryGetProperty("hash", out var keyEl) ? keyEl.GetString() ?? "" : "";
                 if (hash.Length != 24 || !hash.All(Uri.IsHexDigit)) { Reply(id ?? "", false, 400, "{}"); return; }
                 var webp = CardMedia.Artwork(hash);
@@ -4990,7 +5002,8 @@ sealed class TrackerWindow : Form
             body,
             rate = CurrentRate(),
         });
-        _web.CoreWebView2.PostWebMessageAsJson(payload);
+        if (_cardAsks.Remove(id)) PostToCards(payload);
+        else _web.CoreWebView2.PostWebMessageAsJson(payload);
     }
 
     void PushRate()
@@ -5354,6 +5367,7 @@ sealed class TrackerWindow : Form
         TopMost = true;
         var webOn = _web.Enabled;
         _web.Enabled = false;
+        if (_cards is not null) _cards.Enabled = false;
         try
         {
             return dlg.ShowDialog(this);
@@ -5361,6 +5375,7 @@ sealed class TrackerWindow : Form
         finally
         {
             _web.Enabled = webOn;
+            if (_cards is not null) _cards.Enabled = webOn;
             TopMost = wasTop;
             Activate();
         }
@@ -5514,6 +5529,7 @@ sealed class TrackerWindow : Form
         {
             "index.html", "overlay.html", "overlay.css", "styles.css", "app.js", "affix-ladders.js",
             "unique-vault-logic.js", "unique-vault.js", "unique-vault-data.js", "unique-vault.css",
+            "shared.js", "card-link.js", "cards.html", "cards.js", "card-ledger.js",
             "bosses.js", "icons.js", "still-sane-sigil.png",
         };
         if (File.Exists(stampPath)
@@ -5535,6 +5551,8 @@ sealed class TrackerWindow : Form
         WriteResource(asm, "www.unique-vault.js", Path.Combine(dir, "unique-vault.js"));
         WriteResource(asm, "www.unique-vault-data.js", Path.Combine(dir, "unique-vault-data.js"));
         WriteResource(asm, "www.unique-vault.css", Path.Combine(dir, "unique-vault.css"));
+        foreach (var name in new[] { "shared.js", "card-link.js", "cards.html", "cards.js", "card-ledger.js" })
+            WriteResource(asm, "www." + name, Path.Combine(dir, name));
         EnsureDirectory(coinDir);
         foreach (var name in coins)
             WriteResource(asm, name, Path.Combine(coinDir, name[coinPrefix.Length..]));

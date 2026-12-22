@@ -2,16 +2,13 @@
 const fs = require("node:fs");
 const vm = require("node:vm");
 const assert = require("node:assert/strict");
-const app = fs.readFileSync("app.js", "utf8");
+const {sse:app,vaultRules,take} = require("./page-source.cjs");
 const vault = fs.readFileSync("unique-vault-logic.js","utf8")+"\n"+fs.readFileSync("unique-vault.js", "utf8");
 const data = fs.readFileSync("unique-vault-data.js", "utf8");
 const ctx = vm.createContext({ window: {}, state: {logs:[], activeGame:"poe2"}, cardCacheReady:()=>true });
 vm.runInContext(data, ctx);
-vm.runInContext(app.slice(app.indexOf("const CARD_PACK_ODDS"),app.indexOf("const cardRestoreNotice")),ctx);
-vm.runInContext(app.slice(app.indexOf("function recordBossKill("), app.indexOf("async function openUniqueVault")), ctx);
-const start = app.indexOf("function activeGame()");
-vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),ctx);
-vm.runInContext(app.slice(app.indexOf("function ninjaUniqueType("),app.indexOf("function poe1UniqueTablesFor(")),ctx);
+vm.runInContext(vaultRules,ctx);
+vm.runInContext(take(app,"recordBossKill"),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
   "loadCatalog(); dialog = {isConnected:true}; "+
   "window.test = { setIndex(data){cardArt=data}, catalogue, instantTurns, inventory, reward, pool, finishes, tradeCopies, vaalCopy, vaalOrbs, finishBonus, priceTable, bestItemTable, mirrorTable, card, bloodmoonInk, faceName, holoPalette, lootColour, artFor, artCentre, packCards, collectPack };"), ctx);
@@ -289,6 +286,7 @@ assert.doesNotMatch(vault.slice(vault.indexOf("function paintInspectPrice("),vau
     instantTurns:()=>false,reduced:()=>false,clamp01:x=>Math.min(1,Math.max(0,x)),hideHint(){},dimReflection(){},filmLight(){},
     performance:{now:()=>0},requestAnimationFrame:fn=>{nextFrame=fn;},cancelAnimationFrame(){},
     surface:{turn(button,x){assert.equal(button,host);lean=x;},clear(){assert.fail("Lost the live item during a turn");}},
+    solid:null,pullSolid:null,
     press:{release(){},turn(panel,pose){assert.equal(panel,host);foil=pose;}}
   };
   vm.runInNewContext(vault.slice(vault.indexOf("  function bindTurn("),vault.indexOf("  function endPack("))+
@@ -483,7 +481,7 @@ const exclusive=[
     "Grand_Spectrum_Emerald","Grand_Spectrum_Ruby","Grand_Spectrum_Sapphire","The_Adorned",
     "The_Gnashing_Sash"
   ];
-const paused=["Thunderstep","Blessed_Bonds","Demigods_Virtue","Forbidden_Gaze","Forgotten_By_Time","Merit_of_Service",
+const paused=["Blessed_Bonds","Demigods_Virtue","Forbidden_Gaze","Forgotten_By_Time","Merit_of_Service",
   "The_Dancing_Dervish","The_Deepest_Tower","The_Remembered_Tales","The_Road_Warrior","The_Wailing_Wall","Wylunds_Stake"];
 for(const x of pool.values())if(!exclusive.includes(x.id) && !paused.includes(x.id))mass[x.tier??6]+=allWeights[x.tier]??12;
 const total=mass.reduce((a,b)=>a+b);
@@ -499,6 +497,7 @@ for(let i=0;i<50000;i++){
   draws[pool.get(item).tier??6]++;
 }
 assert.ok(repeated);
+assert(seen.has("Thunderstep"));
 for(const id of paused){assert(pool.has(id),id);assert(!seen.has(id),id);}
 assert.equal(seen.size,pool.size-exclusive.length-paused.length);
 assert(exclusiveDraws<2);

@@ -1,7 +1,3 @@
-const STORAGE_KEY = "poe2-exile-ledger-v1";
-const PRICE_CACHE_KEY = "poe2-exile-ledger-prices-v1";
-const BOSS_PRICE_CACHE_KEY = "poe2-exile-ledger-boss-prices-v1";
-const ICON_CACHE_KEY = "poe2-exile-ledger-icons-v1";
 const APP_VERSION = window.sseStartup?.version || "";
 let closeWithGame = window.sseStartup?.closeWithGame === true;
 const standaloneBeta = window.sseStartup?.standalone === true;
@@ -141,7 +137,6 @@ const backupInfo = { folder: "", downloads: "" };
 
 const sessionStarted = Date.now();
 let toastTimer = 0;
-const ninjaWait = new Map();
 const tradeRate = { readyAt: 0, waitMs: 0, hits: 0, max: 1, window: 5, limited: false };
 let rateBarTimer = 0;
 function emptyPoe2Prices(league = "") {
@@ -461,7 +456,7 @@ function loadState() {
     if (!raw) return defaultState();
     const parsed = JSON.parse(raw);
     if (standaloneBeta) {
-      // Legacy packs live on kill receipts. Only their card data is needed.
+      // Older saves keep cards here until the game moves them to its own save.
       return {...defaultState(),league:parsed.league,poe2Cards:parsed.poe2Cards,
         poe2CardsBetaEnabled:parsed.poe2CardsBetaEnabled,
         poe2SmoothTurns:parsed.poe2SmoothTurns,
@@ -596,9 +591,6 @@ function applyTheme() {
   }
 }
 
-// Backup validation needs the roll count before loadState runs.
-// Each of the six ten-minute slots is equally likely to be the first win.
-const CARD_PACK_ODDS = [1/6, 1/5, 1/4, 1/3, 1/2, 1];
 const cardRestoreNotice = restoreResetCards(window.sseCardRestore);
 delete window.sseCardRestore;
 let state = loadState();
@@ -609,16 +601,10 @@ function save() {
   let data = state;
   if (standaloneBeta) {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
-    saved.poe2Cards = state.poe2Cards;
     saved.poe2CardsBetaEnabled = state.poe2CardsEnabled;
     saved.poe2SmoothTurns = state.poe2SmoothTurns;
     saved.poe2ReducedEffects = state.poe2ReducedEffects;
     saved.poe2CardsWindow = state.poe2CardsWindow;
-    for (const [index, row] of state.logs.entries()) {
-      const original = saved.logs?.[index];
-      if (row.uniqueBox && original?.uniqueBox && original.id === row.id &&
-          original.uniqueBox.seed === row.uniqueBox.seed) original.uniqueBox = row.uniqueBox;
-    }
     data = saved;
   }
   const json = JSON.stringify(data);
@@ -758,18 +744,6 @@ function poe1WealthScopeId(value) {
   return "scope:" + scope.length + ":" + (hash >>> 0).toString(16);
 }
 
-function uid() {
-  if (window.crypto?.randomUUID) return crypto.randomUUID();
-  return "id-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-}
-
-function esc(value) {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
 
 function allBosses() {
   return BOSSES.concat(state.customBosses);
@@ -847,26 +821,6 @@ function ensureAffixLadders() {
   return affixLoading;
 }
 
-// Optional offline index created by tools/import-poe2-data.cjs. Only visible
-// item icons are decoded. The desktop app never scans the game or export.
-let poe2Items = null, poe2ItemsWait = null;
-function ensurePoe2Items() {
-  if (activeGame() !== "poe2" || !window.sseStartup?.hasPoe2Items || !window.chrome?.webview) return;
-  if (!poe2ItemsWait) {
-    poe2ItemsWait = webviewJson({ type: "poe2-items" }, 5000, "Local item index unavailable").then(data => {
-      if (data?.version !== 1 || !data.icons || !Array.isArray(data.fixed) || !Array.isArray(data.aliases)) return;
-      poe2Items = { icons: data.icons, fixed: new Set(data.fixed), aliases: data.aliases, classes: data.classes, lore: data.lore || {} };
-    }).catch(() => { /* The bundled catalogue still works without the optional index. */ });
-  }
-  return poe2ItemsWait;
-}
-
-function poe2ItemArt(name, variant = "") {
-  if (!poe2Items || activeGame() !== "poe2") return "";
-  // Older indexes only know the skill gem under the shared name.
-  const key = (variant && poe2Items.icons["@" + variant]) || (variant !== "Briarpatch" && poe2Items.icons[priceKey(name)]);
-  return typeof key === "string" && /^[a-f0-9]{24}$/.test(key) ? "../poe2-items/" + key + ".webp" : "";
-}
 
 function ensureIcons() {
   if (typeof ITEM_ICONS !== "undefined") return Promise.resolve();
@@ -1935,22 +1889,6 @@ function mountRankLiveIce(stage, canvas, baseImg, power = 1, rankId = "") {
   rankLiveRaf = requestAnimationFrame(tick);
 }
 
-// Share in-flight loads of local PoE 2 scripts, including on file://.
-const poe2Scripts = new Map();
-function loadPoe2Script(src) {
-  if (!poe2Scripts.has(src)) {
-    const ready = new Promise((resolve, reject) => {
-      const script = document.createElement("script");
-      script.onload = resolve;
-      script.onerror = () => { script.remove(); reject(new Error(src)); };
-      script.src = src;
-      document.head.appendChild(script);
-    });
-    poe2Scripts.set(src, ready);
-    ready.catch(() => poe2Scripts.delete(src));
-  }
-  return poe2Scripts.get(src);
-}
 
 function mountPoe2Coin(stage, canvas) {
   let disposed = false, stop;
@@ -2202,12 +2140,6 @@ function formatWhen(ts) {
   });
 }
 
-function hourStamp(ts = Date.now()) {
-  const d = new Date(ts);
-  d.setMinutes(0, 0, 0);
-  d.setMilliseconds(0);
-  return d.getTime();
-}
 
 function formatHour(ts) {
   return new Date(hourStamp(ts)).toLocaleString(undefined, {
@@ -2217,11 +2149,6 @@ function formatHour(ts) {
   });
 }
 
-function ninjaNextAt(fetchedAt = prices.fetchedAt) {
-  if (!fetchedAt) return Date.now();
-  if (hourStamp(fetchedAt) < hourStamp()) return Date.now();
-  return hourStamp(fetchedAt) + 60 * 60 * 1000;
-}
 
 function rarityLabel(rarity) {
   return (rarity || "common").replace("-", " ");
@@ -2231,28 +2158,6 @@ function recordBossKill(log) {
   state.logs.unshift(log);
 }
 
-// Track elapsed runtime, never a wall-clock timestamp from a previous session.
-// The desktop WebView starts with SSE and stays loaded when parked in the tray.
-const CARD_INTERVAL = 10 * 60 * 1000;
-function cardPackMisses() {
-  const n = state.poe2Cards?.packMisses;
-  return Number.isInteger(n) && n >= 0 && n < CARD_PACK_ODDS.length ? n : 0;
-}
-function validRewardClaim(row) {
-  return typeof row?.id === "string" && /^[a-f0-9]{64}$/.test(row.id) &&
-    Number.isInteger(row.divines) && row.divines >= 0 && row.divines <= 1000 &&
-    Number.isInteger(row.exalts) && row.exalts >= 0 && row.exalts <= 10000;
-}
-const CARD_SLEEVES = [
-  { id:"clear", name:"Clear", minutes:0 },
-  { id:"verdigris", name:"Verdigris", minutes:30 },
-  { id:"amethyst", name:"Amethyst", minutes:120 },
-  { id:"cinder", name:"Cinder", minutes:360 },
-  { id:"glacier", name:"Glacier", minutes:720 },
-  { id:"sun", name:"Sunforged", minutes:1440 },
-  { id:"prism", name:"Prismatic", minutes:3000 },
-  { id:"resin", name:"Double Resin", code:"RESIN" }
-];
 function cardEffectsSetting() {
   return '<label class="settings-check"><input type="checkbox" data-card-effects ' +
     (state.poe2ReducedEffects === true ? "checked" : "") + '><span>Reduced card effects<small class="settings-note">No particle bursts or looping animations. Faster on older PCs. Applies when Cards opens.</small></span></label>';
@@ -2265,123 +2170,10 @@ function cardTurnsSetting() {
   return '<label class="settings-check card-turns-option"><input type="checkbox" data-card-turns ' +
     (state.poe2SmoothTurns === true ? "checked" : "") + '><span>Smooth turns in Cards</span></label>';
 }
-function cardsEnabled() {
-  return state.poe2CardsEnabled === true && activeGame() === "poe2";
-}
-function cardRuntime() {
-  const ms = state.poe2Cards?.elapsed;
-  return Number.isSafeInteger(ms) && ms > 0 ? ms : 0;
-}
-function timedCardPacks() {
-  return Array.isArray(state.poe2Cards?.packs) ? state.poe2Cards.packs : [];
-}
-function collectionReceipts() {
-  // Old kill records can still hold sealed packs, cards and their transactions.
-  const packs = timedCardPacks();
-  return packs.length ? state.logs.concat(packs) : state.logs;
-}
-function paintPackCount() {
-  if (!cardsEnabled()) return;
-  const badge = document.querySelector("[data-pack-count]");
-  if (!badge) return;
-  let n = 0;
-  for (const row of collectionReceipts()) {
-    const b = row?.uniqueBox;
-    if (Number.isInteger(b?.seed) && b.seed >= 0 && b.seed < 4294967296 && !b.item && b.returned!==true) n++;
-  }
-  badge.hidden = !n;
-  badge.textContent = n;
-  badge.setAttribute("aria-label", n + (n === 1 ? " sealed pack" : " sealed packs"));
-}
-function advanceCardTime(delta) {
-  if (!cardsEnabled() || !Number.isSafeInteger(delta) || delta <= 0) return;
-  const before = cardRuntime(), elapsed = before + delta;
-  if (!Number.isSafeInteger(elapsed)) return;
-  const first = Math.floor(before / CARD_INTERVAL), last = Math.floor(elapsed / CARD_INTERVAL);
-  const packs = timedCardPacks();
-  const wins = [];
-  let packMisses = cardPackMisses();
-  for (let i = first + 1; i <= last; i++) {
-    const chance = CARD_PACK_ODDS[packMisses];
-    if (chance === 1 || Math.random() < chance) {
-      wins.unshift({at:Date.now() - (elapsed - i * CARD_INTERVAL), uniqueBox:{seed:crypto.getRandomValues(new Uint32Array(1))[0]}});
-      packMisses = 0;
-    } else {
-      packMisses++;
-    }
-  }
-  const unlocks = CARD_SLEEVES.filter(s => !s.code && s.minutes * 60000 > before && s.minutes * 60000 <= elapsed);
-  // Save the earned packs and time in the same record. A pack is never a kill.
-  state.poe2Cards = {...state.poe2Cards, elapsed, packMisses, packs:wins.length ? wins.concat(packs) : packs};
-  return {rolls:last-first, won:wins.length, unlocks};
-}
 
-let cardOwner, cardMark, cardDirty = 0, cardSaveWarning = false;
-function syncCardClock(flush = false) {
-  const now = Math.floor(performance.now());
-  if (cardOwner !== state || !cardsEnabled()) {
-    // Starting up, switching games or restoring a backup resets the timer origin.
-    cardOwner = state;
-    cardMark = now;
-    cardDirty = 0;
-    cardSaveWarning = false;
-    return;
-  }
-  const delta = now - cardMark;
-  cardMark = now;
-  const result = advanceCardTime(delta);
-  if (result) cardDirty += delta;
-  if (cardDirty && (flush || result?.rolls || cardDirty >= 30000)) {
-    // A failed write leaves the original roll in memory for the next save.
-    try {
-      save();
-      cardSaveWarning = false;
-    } catch {
-      if (!cardSaveWarning) showToast("Couldn’t save card progress. SSE will retry.");
-      cardSaveWarning = true;
-    }
-    cardDirty = 0;
-  }
-  if (result?.won) paintPackCount();
-  if (result?.won || result?.unlocks.length) {
-    const notices = result.unlocks.map(s => s.name + " sleeve ready in Rewards");
-    if (result.won) notices.unshift(result.won === 1 ? "Card pack earned" : result.won + " packs earned");
-    if (!cardSaveWarning) showToast(notices.join(" · ") + " · Cards");
-  }
-  if (ui.view === "cards") {
-    if (result?.won) globalThis.SSEVault?.refresh();
-    globalThis.SSEVault?.updateTime(result);
-  } else if (Date.now() >= cardPriceWake) {
-    cardPriceWake = Date.now()+60000;
-    globalThis.SSEVault?.refresh();
-  }
-}
-
-let cardTimer, cardPriceWake = 0;
-function loadCardSystem() {
-  // The view reads its pure rules at start-up, so they must run first.
-  return Promise.all([loadPoe2Script("unique-vault-logic.js").then(() => loadPoe2Script("unique-vault.js")),
-    loadPoe2Script("unique-vault-data.js")]);
-}
-function manageCardClock() {
-  if (!cardsEnabled()) {
-    if (cardTimer !== undefined) clearInterval(cardTimer);
-    cardTimer = cardOwner = undefined;
-    cardTradeQueue.clear();
-    return;
-  }
-  if (cardTimer !== undefined) return;
-  syncCardClock();
-  cardTimer = setInterval(syncCardClock,1000);
-  // No artwork, canvases or binder DOM are needed to keep the prices up to date.
-  loadCardSystem().then(()=>{
-    if (cardsEnabled()) window.SSEVault.refresh();
-  }).catch(error=>console.warn("Card price checks unavailable",error));
-}
 
 function setCardsEnabled(enabled) {
   if (activeGame() !== "poe2" || cardsEnabled() === enabled) return;
-  if (!enabled) syncCardClock(true);
   const previous = state.poe2CardsEnabled;
   state.poe2CardsEnabled = enabled;
   try { save(); }
@@ -2390,7 +2182,7 @@ function setCardsEnabled(enabled) {
     showToast("Couldn't save the Cards setting.");
     return;
   }
-  manageCardClock();
+  manageCardGame();
   syncCardTab();
   if (standaloneBeta) {
     if (enabled) ui.view = "cards";
@@ -2426,21 +2218,6 @@ function confirmEnableCards() {
 function syncCardTab() {
   const enabled = cardsEnabled();
   document.querySelector('[data-view="cards"]')?.toggleAttribute("hidden",!enabled);
-  if (enabled) paintPackCount();
-}
-
-async function openUniqueVault(main) {
-  if (!cardsEnabled() || ui.view !== "cards" || main.querySelector("#unique-vault, [data-cards-loading]")) return;
-  main.innerHTML = '<p class="muted" role="status" data-cards-loading>Opening collection…</p>';
-  try {
-    await Promise.all([ensurePoe2Items(),loadCardSystem()]);
-    if (cardsEnabled() && ui.view === "cards") await window.SSEVault.open();
-  } catch (error) {
-    console.warn("Unique collection unavailable", error);
-    if (ui.view !== "cards" || !cardsEnabled()) return;
-    main.innerHTML = '<p role="alert">Couldn’t open the collection. Your cards are safe.</p><button type="button" class="btn">Try again</button>';
-    main.querySelector("button").onclick = () => openUniqueVault(main);
-  }
 }
 
 function addKill(bossId, extras = {}) {
@@ -2511,17 +2288,6 @@ function ninjaFetch(path, bust = false) {
   });
 }
 
-function webviewJson(payload, timeoutMs, timeoutText, onStashWait, onStage) {
-  return new Promise((resolve, reject) => {
-    const id = uid();
-    const timer = setTimeout(() => {
-      ninjaWait.delete(id);
-      reject(new Error(timeoutText || "timed out"));
-    }, timeoutMs);
-    ninjaWait.set(id, { resolve, reject, timer, onStashWait, onStage });
-    chrome.webview.postMessage({ ...payload, id });
-  });
-}
 
 function scoutFetch(league) {
   if (!window.chrome?.webview) return Promise.resolve([]);
@@ -4448,6 +4214,10 @@ if (window.chrome?.webview) {
         return;
       }
     }
+    if (msg?.type === "cards-link") {
+      hearCards(msg.msg);
+      return;
+    }
     if (standaloneBeta && msg?.type === "cards-window-sized") {
       receiveCardsWindowSize(msg);
       return;
@@ -4469,7 +4239,7 @@ if (window.chrome?.webview) {
     }
     if (msg?.type === "companion-visibility") {
       companionVisible = !!msg.visible;
-      document.dispatchEvent(new Event("sse-companion-visibility"));
+      pushCards();
       scheduleBossUnids();
       if (!standaloneBeta) renderStats(companionVisible && (ui.view === "dash" || ui.view === "log"));
       return;
@@ -4487,10 +4257,8 @@ if (window.chrome?.webview) {
     }
     if (!standaloneBeta && msg?.type === "active-game" && (msg.game === "poe1" || msg.game === "poe2") && state.activeGame !== msg.game) {
       rememberEconPlace();
-      syncCardClock(true);
       state.activeGame = msg.game;
       syncAppScale();
-      syncCardClock();
       paintRateBar();
       restoreEconPlace();
       ui.view = lastCompanionView();
@@ -4544,38 +4312,7 @@ if (window.chrome?.webview) {
       return;
     }
     if (msg?.type === "rate-limit" || msg?.rate) applyTradeRate(msg.rate || msg);
-    if (!msg?.id || !ninjaWait.has(msg.id)) return;
-    const wait = ninjaWait.get(msg.id);
-    if (msg.type === "poe2-trade-stage") {
-      wait.onStage?.(msg.stage);
-      return;
-    }
-    if (msg.type === "poe1-stash-wait") {
-      wait.onStashWait?.(msg);
-      return;
-    }
-    ninjaWait.delete(msg.id);
-    clearTimeout(wait.timer);
-    if (!msg.ok) {
-      let errText = typeof msg.body === "string" ? msg.body : "poe.ninja failed";
-      try {
-        const parsed = typeof msg.body === "string" ? JSON.parse(msg.body) : msg.body;
-        if (parsed?.error) errText = parsed.error;
-        if (parsed?.verificationFailed === true) {
-          wait.reject(Object.assign(new Error(errText), { verificationFailed: true }));
-          return;
-        }
-      } catch {
-        /* keep raw body */
-      }
-      wait.reject(new Error(errText));
-      return;
-    }
-    try {
-      wait.resolve(typeof msg.body === "string" ? JSON.parse(msg.body) : msg.body);
-    } catch (err) {
-      wait.reject(err);
-    }
+    settleReply(msg);
   });
 }
 
@@ -4706,15 +4443,6 @@ function startRateBar() {
   }
 }
 
-function priceKey(name) {
-  return String(name || "")
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/['’]/g, "")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
 
 const ITEM_CANON = {
   "arbiter reliquary key": "The Arbiter's Reliquary Key",
@@ -8050,19 +7778,6 @@ function uniqueBaseKey(name) {
     .trim();
 }
 
-function ninjaUniqueType(className) {
-  const t = String(className || "");
-  if (/^targes?$/i.test(t) && activeGame() === "poe2") return "UniqueArmours";
-  if (/jewels?/i.test(t)) return "UniqueJewels";
-  if (/flasks?/i.test(t)) return "UniqueFlasks";
-  if (/charms?/i.test(t)) return "UniqueCharms";
-  if (/relics?/i.test(t)) return "UniqueSanctumRelics";
-  if (/tablets?|precursor/i.test(t)) return "UniqueTablets";
-  if (/body|helmet|glove|boot|shield|buckler|foci|focus|quiver/i.test(t)) return "UniqueArmours";
-  if (/amulet|belt|ring/i.test(t)) return "UniqueAccessories";
-  if (/wand|mace|sword|axe|bow|staff|spear|claw|dagger|crossbow|flail|sceptre|quarter/i.test(t)) return "UniqueWeapons";
-  return "";
-}
 
 function poe1UniqueTablesFor(className) {
   const t = String(className || "");
@@ -13055,16 +12770,6 @@ function sessionLogs() {
   return state.logs.filter((log) => log.at >= sessionStarted);
 }
 
-// Only PoE 2 boss jewels. A shared Diamond base alone cannot identify a jewel.
-// Keep Unid trade quotes out of the general market and loot totals.
-const bossJewelBases = new Map([
-  ["Prism of Belief", "Diamond"], ["From Nothing", "Diamond"],
-  ["Controlled Metamorphosis", "Diamond"], ["Megalomaniac", "Diamond"],
-  ["Flesh Crucible", "Diamond"], ["The Adorned", "Diamond"],
-  ["Heroic Tragedy", "Timeless Jewel"], ["Undying Hate", "Timeless Jewel"],
-  ["Against the Darkness", "Time-Lost Diamond"], ["Split Personality", "Ruby"],
-  ["Voices", "Sapphire"],
-]);
 // Share trade quotes with Cards, keeping them out of general prices, loot and backups.
 // Keep the original storage key so existing jewel prices survive updates.
 const BOSS_UNID_CACHE = "poe2-exile-ledger-boss-unid-v1";
@@ -13074,11 +12779,6 @@ const BOSS_UNID_KEEP = 60 * 60 * 1000;
 const CARD_QUOTE_LIMIT = 1024;
 let uniqueQuotesLoaded = false, bossUnidTimer, bossSearchAfter = 0, bossUnidBlocked = false;
 const uniqueQuotes = new Map();
-// Name and base distinguish the three Grand Spectrums. Older dashboard
-// entries have no stored base, but each of their names has a single base.
-const uniqueTradeKey = (league,name,base=bossJewelBases.get(name)) => JSON.stringify([league,name,base]);
-const CARD_TRADE_INTERVAL = 60 * 60 * 1000;
-const CARD_GAP_INTERVAL = 4 * CARD_TRADE_INTERVAL;
 // One upgrade per league. A pending timestamp survives restarts so a
 // partially completed pass resumes without rechecking its fresh quotes.
 const cardCacheLeagues = new Map();
@@ -13098,20 +12798,9 @@ function cardPriceStart(complete=false) {
   }
   return cardCacheLeagues.get(league);
 }
-function cardCacheReady(complete=false) {
-  return cardPriceStart(complete)===0;
-}
 let cardPriceRevision = 0;
 const cardTradeChecks = new Map();
-function knownJewel(name,base) {
-  return !!base && (bossJewelBases.get(name) === base ||
-    (name === "Grand Spectrum" && ["Ruby","Emerald","Sapphire"].includes(base)) ||
-    (base === "Diamond" && (name === "Heart of the Well" || name === "Pale Sovereign's Demand")));
-}
 
-// Count all Cards requests, including retries, across tabs, leagues and restarts.
-// Wait ten seconds between starts and five minutes after the third start.
-const CARD_TRADE_STEP = 10000, CARD_TRADE_PAUSE = 5 * 60 * 1000;
 const CARD_TRADE_PACE = "sse-poe2-card-trade-pace-v1";
 let cardBatch = 0, cardNext = 0;
 try {
@@ -13138,36 +12827,7 @@ function recordCardTrade() {
 }
 const cardTradeStart = (automatic = true) => Math.max(cardNext,bossSearchAfter,tradeRate.readyAt || 0,
   automatic ? tradeRate.cardReadyAt || 0 : 0);
-const cardQuoteUsable = entry => entry?.amount>0 && ["divine","exalted","chaos","mirror"].includes(entry.unit);
-const cardCheckPriced = entry => cardQuoteUsable(entry) && entry.at===entry.checkedAt;
-function cardTradeDueAt(entry,gap) {
-  // An empty search can retain a historical sale price. Only a recent
-  // successful price can clear a missing item for the pack draw.
-  if (!entry) return 0;
-  if (!gap) return entry.checkedAt+CARD_TRADE_INTERVAL;
-  if (entry.checkedAt<cardPriceStart()) return 0;
-  return entry.checkedAt + (entry.unlisted || cardCheckPriced(entry) ? CARD_GAP_INTERVAL : CARD_TRADE_PAUSE);
-}
-function cardTradeDue(item,gap=false) {
-  if (activeGame() !== "poe2" || !item || item.bonus) return false;
-  const {name,base} = item;
-  if (item.type === "Jewels" ? !knownJewel(name,base) : !window.SSEUniqueCatalog?.includes(item)) return false;
-  loadUniqueQuotes();
-  const entry = cardTradeChecks.get(uniqueTradeKey(leagueId(),name,base));
-  return Date.now() >= cardTradeDueAt(entry,gap);
-}
 
-function cardUnlisted(item) {
-  loadUniqueQuotes();
-  return cardTradeChecks.get(uniqueTradeKey(leagueId(),item.name,item.base))?.unlisted === true;
-}
-
-function cardTradeQuote(item) {
-  if (activeGame() !== "poe2" || item.bonus) return;
-  loadUniqueQuotes();
-  const quote = cardTradeChecks.get(uniqueTradeKey(leagueId(),item.name,item.base));
-  if (cardQuoteUsable(quote)) return quote;
-}
 
 function uniqueTradeUrl(url, league) {
   const prefix = "https://www.pathofexile.com/trade2/search/poe2/" + encodeURIComponent(league) + "/";
@@ -13226,17 +12886,6 @@ function saveUniqueQuotes() {
 
 // Pack checks and individual reveals share the same queue and throttle.
 const cardTradeQueue = new Map();
-function packTradeState(item) {
-  loadUniqueQuotes();
-  const key = uniqueTradeKey(leagueId(),item.name,item.base);
-  const entry = cardTradeChecks.get(key), request = uniqueQuotes.get(key);
-  const due = cardTradeDueAt(entry,true);
-  if (entry?.unlisted && due > Date.now()) return {unlisted:true,retryAt:due};
-  if (due > Date.now() && cardCheckPriced(entry)) return {priced:true,retryAt:due};
-  const status = request?.status || (entry ? (cardCheckPriced(entry) ? "Refresh due" : "No listing") : "Queued");
-  return {pending:!!request?.pending, queued:cardTradeQueue.has(key), status,
-    retryAt:Math.max(due,request?.retryAt || 0), blocked:bossUnidBlocked};
-}
 function queueCardTrade(item, eligible, gap=false) {
   if (!cardsEnabled() || (!gap && ui.view !== "cards") || !window.chrome?.webview || bossUnidBlocked ||
       window.navigator?.onLine === false || !cardTradeDue(item,gap)) return;
@@ -13463,7 +13112,7 @@ async function checkUniqueTrade(item,automatic,card,gap=false) {
   } finally {
     // Publish the price and recompute the draw table before testing the next gap.
     if ((ui.view === "cards" || gap) && leagueId() === league && cardsEnabled()) {
-      globalThis.SSEVault?.refresh(!automatic,card && automatic);
+      pushCards([!automatic, card && automatic]);
       const status = uniqueQuotes.get(key)?.status;
       if (!automatic && card && status) showToast(status + (cardTradeChecks.get(key)?.amount ? " · Keeping the last price" : ""));
     }
@@ -14101,7 +13750,7 @@ function renderEcon(page) {
   `;
 }
 
-function applyImportedState(next) {
+async function applyImportedState(next) {
   if (!next || typeof next !== "object" || Array.isArray(next)) throw new Error("Invalid file");
   if (Object.hasOwn(next, "sseCardBackup")) return importCardBackup(next);
   // Validate before touching the current session or its saved copy.
@@ -14122,21 +13771,31 @@ function applyImportedState(next) {
     throw new Error("Invalid custom boss");
   }
   validateCardProgress(next.poe2Cards);
+  // The game keeps its own save. A file without cards leaves them alone.
+  await moveCardsOut();
+  const cards = cardBackupSnapshot(next);
+  const held = cards && await readCards();
+  if (cards) await replaceCards(cards.poe2Cards);
   const imported = {
     ...defaultState(),
-    ...next,
+    ...withoutCards(next),
     // Importing a collection does not opt this device into background activity.
     poe2CardsEnabled: state.poe2CardsEnabled === true,
-    logs: next.logs || [],
+    logs: withoutCards(next).logs,
     hunted: next.hunted || [],
     customBosses: next.customBosses || [],
     notes: next.notes || {},
     claimed: next.claimed || {},
     theme: migrateTheme(next.theme),
   };
-  imported.poe2Cards = preservePackClaims(imported.poe2Cards);
-  restorePoe1WealthState(imported);
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(imported));
+  try {
+    restorePoe1WealthState(imported);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(imported));
+  } catch (error) {
+    // Restore both saves or neither.
+    if (cards) await replaceCards(held?.poe2Cards || { packs: [] });
+    throw error;
+  }
   state = imported;
   syncAppScale();
   if (state.activeGame === "poe2" && prices.league !== leagueId()) hydratePriceCache();
@@ -14144,67 +13803,10 @@ function applyImportedState(next) {
   render();
 }
 
-// Restoring an older backup must not make a spent pack code usable again.
-function preservePackClaims(cards) {
-  for (const key of ["welcomeClaimed", "tybtClaimed", "boosterBoxClaimed"]) {
-    if (state.poe2Cards?.[key]) cards = { ...cards, [key]: true };
-  }
-  // A restore replaces the wallet and packs. Carry forward only spent
-  // code IDs missing from that backup, never a second copy of the payout.
-  const current = state.poe2Cards?.rewardClaims;
-  if (Array.isArray(current) && current.length) {
-    const claims = new Map((cards?.rewardClaims || []).map(row => [row.id, row]));
-    for (const row of current) {
-      if (validRewardClaim(row) && !claims.has(row.id)) claims.set(row.id, { id: row.id, divines: 0, exalts: 0 });
-    }
-    cards = { ...cards, rewardClaims: [...claims.values()] };
-  }
-  return cards;
-}
 
-function validateCardProgress(collection) {
-  if (collection && ((!Number.isSafeInteger(collection.elapsed ?? 0) || collection.elapsed < 0) ||
-      (collection.packMisses != null && (!Number.isInteger(collection.packMisses) ||
-        collection.packMisses < 0 || collection.packMisses >= CARD_PACK_ODDS.length)) ||
-      (collection.welcomeClaimed != null && typeof collection.welcomeClaimed !== "boolean") ||
-      (collection.tybtClaimed != null && typeof collection.tybtClaimed !== "boolean") ||
-      (collection.boosterBoxClaimed != null && typeof collection.boosterBoxClaimed !== "boolean") ||
-      (collection.rewardClaims != null && (!Array.isArray(collection.rewardClaims) ||
-        !collection.rewardClaims.every(validRewardClaim) ||
-        new Set(collection.rewardClaims.map(row => row.id)).size !== collection.rewardClaims.length)) ||
-      (collection.packs != null && (!Array.isArray(collection.packs) || collection.packs.some(row =>
-        !Number.isInteger(row?.uniqueBox?.seed) || row.uniqueBox.seed < 0 || row.uniqueBox.seed >= 4294967296))))) {
-    throw new Error("Invalid card progress");
-  }
-}
-
-// Old kill rewards are real receipts. Move only their card fields to the
-// front of the pack queue, in collectionReceipts() order, with no loot logs.
-function cardBackupSnapshot(profile) {
-  const cards = profile.poe2Cards;
-  const legacy = (profile.logs || []).filter(row => row?.uniqueBox);
-  if (!cards && !legacy.length) return null;
-  validateCardProgress(cards);
-  const packs = [...legacy, ...(cards?.packs || [])].map(({ at, uniqueBox }) => ({ at, uniqueBox }));
-  const snapshot = { sseCardBackup: 1, poe2Cards: { ...cards, packs } };
-  readCardBackup(snapshot);
-  return snapshot;
-}
-
-function readCardBackup(snapshot) {
-  const cards = snapshot?.poe2Cards;
-  if (snapshot?.sseCardBackup !== 1 || !Array.isArray(cards?.packs)) throw new Error("Invalid card backup");
-  validateCardProgress(cards);
-  if ((cards.exchanges != null && !Array.isArray(cards.exchanges)) ||
-      (cards.claimedSleeves != null && !Array.isArray(cards.claimedSleeves))) throw new Error("Invalid card history");
-  return cards;
-}
-
-function requestLocalReset() {
+async function requestLocalReset() {
   try {
-    if (cardsEnabled()) syncCardClock(true);
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
-    const backup = cardBackupSnapshot(state) || cardBackupSnapshot(saved);
+    const backup = await readCards();
     window.chrome?.webview?.postMessage({ type: "reset-local-data", cardBackup: backup && JSON.stringify(backup) });
   } catch {
     showToast("Couldn’t read your card collection. Nothing was cleared.");
@@ -14215,30 +13817,19 @@ function restoreResetCards(recovery) {
   if (!recovery) return "";
   try {
     // A failed/partial profile reset must not overwrite a surviving save.
-    if (localStorage.getItem(STORAGE_KEY) !== null) throw new Error("Existing save");
+    if (localStorage.getItem(STORAGE_KEY) !== null || localStorage.getItem(CARD_LEDGER_KEY) !== null) throw new Error("Existing save");
     const cards = readCardBackup(JSON.parse(recovery.json));
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ poe2Cards: cards }));
+    localStorage.setItem(CARD_LEDGER_KEY, JSON.stringify({ sseCardBackup: 1, poe2Cards: cards }));
     return "Cards restored. Backup saved to " + recovery.path;
   } catch {
     return "Cards couldn’t be restored automatically. Your backup is in " + recovery.path;
   }
 }
 
-function importCardBackup(snapshot) {
+async function importCardBackup(snapshot) {
   const cards = readCardBackup(snapshot);
   if (!confirm("Replace your current collection, packs, wallet and rewards with this card backup? Other SSE data will stay as it is.")) return false;
-  // Restoring replaces the card ledger. Strip the old reward from each kill
-  // without losing the kill itself or duplicating its cards in the new queue.
-  const withoutCards = logs => (logs || []).map(row => {
-    if (!row?.uniqueBox) return row;
-    const { uniqueBox, ...rest } = row;
-    return rest;
-  });
-  const saved = standaloneBeta ? JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}") : state;
-  const poe2Cards = preservePackClaims(cards);
-  const next = { ...saved, logs: withoutCards(saved.logs), poe2Cards };
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-  state = standaloneBeta ? { ...state, logs: withoutCards(state.logs), poe2Cards } : next;
+  await replaceCards(cards);
   render();
   return true;
 }
@@ -14279,7 +13870,14 @@ async function withBackupLock(work) {
 }
 
 async function exportData() {
-  const json = JSON.stringify(state, null, 2);
+  let json;
+  try {
+    const cards = await readCards();
+    json = JSON.stringify({ ...withoutCards(state), ...(cards ? { poe2Cards: cards.poe2Cards } : {}) }, null, 2);
+  } catch {
+    showToast("Couldn’t read your card collection. No backup was saved.");
+    return;
+  }
   if (window.chrome?.webview) {
     await withBackupLock(async () => {
       showToast("Saving backup…");
@@ -14312,8 +13910,7 @@ async function exportData() {
 async function exportCardBackup() {
   let json;
   try {
-    if (cardsEnabled()) syncCardClock(true);
-    const snapshot = cardBackupSnapshot(state);
+    const snapshot = await readCards();
     if (!snapshot) {
       showToast("There is no card collection to back up yet.");
       return;
@@ -14379,7 +13976,7 @@ async function importBackup() {
           return;
         }
         const next = typeof res.json === "string" ? JSON.parse(res.json) : res.json;
-        if (applyImportedState(next) === false) return;
+        if (await applyImportedState(next) === false) return;
         showToast(res?.path ? "Imported from " + res.path : "Backup imported.");
       } catch {
         showToast("Could not import that file.");
@@ -14392,11 +13989,11 @@ async function importBackup() {
 
 function importData(file) {
   const reader = new FileReader();
-  reader.onload = () => {
+  reader.onload = async () => {
     try {
       const next = JSON.parse(reader.result);
       if (standaloneBeta && next?.sseCardBackup !== 1) throw new Error("Expected card backup");
-      if (applyImportedState(next) === false) return;
+      if (await applyImportedState(next) === false) return;
       showToast("Backup imported.");
     } catch {
       showToast("Could not import that file.");
@@ -14940,9 +14537,6 @@ function renderPoe1SyncSettings(draft) {
   </section>`;
 }
 
-function activeGame() {
-  return state.activeGame === "poe1" ? "poe1" : "poe2";
-}
 
 function wealthLeague() {
   if (activeGame() === "poe1") {
@@ -17840,7 +17434,7 @@ function manageBetaPrices() {
   }).catch(() => {}).finally(() => {
     if (timer !== betaPriceTimer || !cardsEnabled()) return;
     if (!prices.byName.size || prices.league!==leagueId()) hydrateCardFeed();
-    window.SSEVault?.refresh();
+    pushCards([]);
     update();
   });
 }
@@ -17915,7 +17509,7 @@ function renderBeta() {
   const cards = cardsEnabled() && ui.view === "cards";
   ui.view = cards ? "cards" : "settings";
   document.body.classList.toggle("view-cards", cards);
-  manageCardClock();
+  manageCardGame();
   manageBetaPrices();
   syncCardTab();
   document.querySelectorAll(".menu-nav [data-view]").forEach(tab => {
@@ -17925,9 +17519,7 @@ function renderBeta() {
     else tab.removeAttribute("aria-current");
   });
   const main = document.getElementById("main");
-  // Let the vault release its animation loop, graphics context and decoded
-  // artwork while its host is still connected, just like normal navigation.
-  window.SSEVault?.refresh();
+  pushCards([]);
   if (cards) {
     openUniqueVault(main);
   } else if (!main.querySelector("[data-beta-return]")) {
@@ -17979,6 +17571,7 @@ function renderBeta() {
     bindCardsWindowForm(main.querySelector("#cards-window"));
     checkAppUpdate();
   }
+  syncCardView();
 }
 
 function onBetaClick(event) {
@@ -17989,8 +17582,8 @@ function onBetaClick(event) {
   } else if (button.matches("[data-title-min]")) {
     window.chrome?.webview?.postMessage({type:"window-minimize"});
   } else if (button.matches("[data-beta-return],[data-title-quit]")) {
-    if (cardsEnabled()) syncCardClock(true);
-    window.chrome?.webview?.postMessage({type:button.matches("[data-beta-return]") ? "beta-return" : "window-hide"});
+    const type = button.matches("[data-beta-return]") ? "beta-return" : "window-hide";
+    settleCards().then(() => window.chrome?.webview?.postMessage({type}));
   } else if (button.dataset.view === "settings" || (button.dataset.view === "cards" && cardsEnabled())) {
     ui.view = button.dataset.view;
     renderBeta();
@@ -18002,8 +17595,8 @@ function render() {
   ensurePoe2Items();
   warmPoe2Stats();
   if (ui.view === "cards" && !cardsEnabled()) ui.view = activeGame()==="poe1" ? "econ" : "dash";
-  manageCardClock();
-  globalThis.SSEVault?.refresh();
+  manageCardGame();
+  pushCards([]);
   if (ui.view !== "settings" && ui.hotkeyCapture) {
     ui.hotkeyCapture = "";
     syncHotkeys();
@@ -18083,6 +17676,7 @@ function render() {
   updateBossScale();
   if (ui.view === "bosses") requestAnimationFrame(updateBossScale);
   paintPriceClock();
+  syncCardView();
 }
 
 function onClick(event) {
@@ -18747,11 +18341,13 @@ function onChange(event) {
   if (target.matches?.("[data-card-effects]")) {
     state.poe2ReducedEffects = target.checked;
     save();
+    pushCards();
     return;
   }
   if (target.matches?.("[data-card-turns]")) {
     state.poe2SmoothTurns = target.checked;
     save();
+    pushCards();
     return;
   }
   if (target.matches?.("[data-cards-enabled]")) {
@@ -18940,7 +18536,6 @@ function onChange(event) {
 }
 
 document.addEventListener("visibilitychange", scheduleBossUnids);
-document.addEventListener("sse-vault-visibility", scheduleBossUnids);
 window.addEventListener("online", scheduleBossUnids);
 window.addEventListener("offline", scheduleBossUnids);
 document.addEventListener("click", onClick);
@@ -19466,9 +19061,7 @@ function seedReliquaryLore() {
   }
 }
 
-window.addEventListener("pagehide", () => { if (cardsEnabled()) syncCardClock(true); });
 if (cardRestoreNotice) showToast(cardRestoreNotice);
-document.addEventListener("visibilitychange", () => { if (cardsEnabled()) syncCardClock(document.hidden); });
 if (standaloneBeta) {
   document.body.classList.add("cards-only", "fx-quality-" + fxQuality());
   applyCardsWindowSize();

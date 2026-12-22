@@ -1,9 +1,10 @@
 const fs = require('fs'), vm=require('vm'), assert=require('node:assert/strict');
-const source=fs.readFileSync('app.js','utf8');
+const source=require("./page-source.cjs").sse;
+(async()=>{
 function fn(name) {
   const start = source.indexOf(`function ${name}(`);
   assert.ok(start >= 0, name);
-  return source.slice(start, source.indexOf('\n}', start) + 2);
+  return source.slice(source.slice(start - 6, start) === 'async ' ? start - 6 : start, source.indexOf('\n}', start) + 2);
 }
 const priceContext=vm.createContext({activeGame:()=>'poe2',prices:{league:'Test',tables:{Currency:[{name:'Exalted Orb',divine:.01}]},fetchedAt:1},NINJA_EXCHANGE:['Currency'],leagueId:()=> 'Test', namesMatch:(a,b)=>a.toLowerCase()===b.toLowerCase(), esc:String,formatWhen:()=> 'now',overlayBarHtml:()=>'<header></header>',dropIconHtml:()=>'',valueHtml:x=>String(x)});
 Object.assign(priceContext, {ui:{}, lookupPrice:()=>null, poe1BeastPriceName:()=>'', itemIconHtml:()=>'', currencyNameForUnit:String});
@@ -56,7 +57,8 @@ assert.equal(hotkeyContext.state.hotkeyPrice,'Ctrl+F7');
 assert.equal(hotkeyContext.assignHotkey('hideout','Ctrl+C'),false);
 console.log('Hideout hotkey rebinding and conflict rejection passed.');
 
-// Standalone mode shares collection receipts with the usual installation.
+// Standalone mode shares its preferences with the usual installation. Cards
+// that have not moved to the game's own save yet must stay as they are.
 // A save must never replace the user's other preferences or kill history.
 const original = {
   activeGame:'poe1', league:'Test', hotkeyPrice:'Alt+F9', poe2CardsEnabled:false,
@@ -74,14 +76,12 @@ beta.state=beta.loadState();
 assert.equal(beta.activeGame(),'poe2');
 assert.equal(beta.state.hotkeyPrice,undefined);
 beta.state.poe2CardsEnabled=true;
-beta.state.poe2Cards.elapsed+=50;
-beta.state.logs[0].uniqueBox.item='Thunderstep';
+assert.equal(beta.state.poe2Cards.elapsed,500);
+assert.equal(beta.state.logs[0].uniqueBox.seed,11);
 beta.state.league='Another league';
 beta.save();
 const expected=structuredClone(original);
 expected.poe2CardsBetaEnabled=true;
-expected.poe2Cards.elapsed=550;
-expected.logs[0].uniqueBox.item='Thunderstep';
 assert.deepEqual(JSON.parse(saved),expected);
 assert.equal(beta.loadState().poe2CardsBetaEnabled,true);
 console.log('Cards-only save, legacy pack ownership and normal profile isolation passed.');
@@ -97,7 +97,7 @@ Object.assign(beta, {
   window:{chrome:{webview:{postMessage:message=>sent.push({...message})}}},
   document:{getElementById:id=>elements[id],querySelectorAll:()=>[elements['settings-reset-data-btn'],elements.returnButton]},
   APP_VERSION:'1.0.0', updateCache:{at:1,newer:false}, updateCheckPending:null, updateInstalling:false,
-  cardsEnabled:()=>false,
+  cardsEnabled:()=>false, readCards:async()=>beta.cardBackupSnapshot(beta.state), showToast:text=>sent.push({text}),
   checkAppUpdate:force=>sent.push({check:force}), startAppUpdate:()=>sent.push({install:true})
 });
 for (const name of ['validateCardProgress','readCardBackup','cardBackupSnapshot','requestLocalReset','handleAppAction','paintUpdatePanel','updateVersionLabel']) vm.runInContext(fn(name),beta);
@@ -128,10 +128,17 @@ beta.paintUpdatePanel();
 assert.equal(elements['settings-reset-data-btn'].disabled,false);
 beta.handleAppAction({dataset:{toast:'update-download',url:'ignored'}});
 click('settings-reset-data-btn');
+await new Promise(setImmediate);
 const reset=sent.pop();
 assert.equal(reset.type,'reset-local-data');
-assert.deepEqual(JSON.parse(reset.cardBackup),{sseCardBackup:1,poe2Cards:{elapsed:550,packs:[{at:8,uniqueBox:{seed:11,item:'Thunderstep'}}]}});
+assert.deepEqual(JSON.parse(reset.cardBackup),{sseCardBackup:1,poe2Cards:{elapsed:500,packs:[{at:8,uniqueBox:{seed:11}}]}});
 assert.deepEqual(sent,[{check:true},{install:true},{type:'update-download'}]);
+// If the collection can't be read, nothing is cleared.
+beta.readCards=async()=>{throw Error('unreadable');};
+click('settings-reset-data-btn');
+await new Promise(setImmediate);
+assert.match(sent.pop().text,/Nothing was cleared/);
+assert.equal(sent.length,3);
 assert.deepEqual(JSON.parse(saved),expected);
 console.log('Cards-only update, retry and desktop reset controls passed.');
 
@@ -165,3 +172,5 @@ beta.receiveCardsWindowSize({width:1300,height:740,custom:true});
 assert.equal(beta.state.poe2CardsWindow.width,1537);
 assert.deepEqual(sent,[]);
 console.log('Standalone window presets, custom dimensions, desktop fit and mode isolation passed.');
+
+})();

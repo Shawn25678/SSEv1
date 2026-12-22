@@ -2,7 +2,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
-const app = fs.readFileSync("app.js","utf8");
+const {vaultRules} = require("./page-source.cjs");
 const vault = fs.readFileSync("unique-vault-logic.js","utf8")+"\n"+fs.readFileSync("unique-vault.js","utf8");
 const data = fs.readFileSync("unique-vault-data.js","utf8");
 let now = 0, storage, failed=false, draws=[], randomCalls=0;
@@ -17,10 +17,7 @@ const ctx = vm.createContext({
   save(){if(failed)throw Error("full"); storage=JSON.stringify(ctx.state);}
 });
 vm.runInContext(data,ctx);
-vm.runInContext(app.slice(app.indexOf("const CARD_PACK_ODDS"),app.indexOf("const cardRestoreNotice")),ctx);
-vm.runInContext(app.slice(app.indexOf("function recordBossKill("),app.indexOf("async function openUniqueVault")),ctx);
-const active=app.indexOf("function activeGame()");
-vm.runInContext(app.slice(active,app.indexOf("\n}",active)+2),ctx);
+vm.runInContext(vaultRules,ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
   "loadCatalog(); window.test={specialOnly, inventory, recentStash, readBinder, binderSpreads, stashBinder, binderCollection, stashRows, filteredSlots, matchesLabel, fileStash, changeBinder, collectPack, tradeCopies, sleeveFor, sleeveFitFor, setSleeve, loaderFor, planSleeve, claimSleeve, CARD_SLEEVES, redeemReward, collectionSets, vampireIds, hasUpgrade, saleLimit, journalFoils};"),ctx);
 const test=ctx.window.test;
@@ -422,13 +419,14 @@ console.log("PASS stash auto-placement, best finish, filtering, manual duplicate
   };
   const progress=()=>test.binderCollection(book());
   const wands=()=>test.collectionSets(inventory().counts).find(s=>s.type==="Wands").owned;
-  assert.equal(test.vampireIds.size,501);
+  assert.equal(test.vampireIds.size,502);
+  assert(test.vampireIds.has("Thunderstep"));
   for(const finish of ["standard","holo","gold","corrupted","vampire"]){
     setup([finish,finish]);
     assert.equal(wands(),1);
     assert.equal(test.fileStash("place").size,1);
     assert.equal(progress().foilCards,Number(finish!=="standard"));
-    assert.equal(progress().foilTotal,1029);
+    assert.equal(progress().foilTotal,1030);
   }
   setup(["standard","vampire","vampire"],{6:plain});
   assert.equal(test.fileStash("upgrade").size,0);
@@ -471,7 +469,7 @@ console.log("PASS independent Vampire filing, duplicate protection, upgrades, co
 // Counts and missing rows must agree for each finish, even with only loose
 // copies. Special-only items, the promo and currency cannot be Vaaled.
 {
-  const totals={holo:513,vampire:501,corrupted:513,gold:13,mirror:2};
+  const totals={holo:513,vampire:502,corrupted:513,gold:13,mirror:2};
   const counts=new Map();
   const checklist=id=>test.stashRows(book(),counts,"missing",id,"","");
   assert.deepEqual(Object.fromEntries(test.journalFoils(counts).map(s=>[s.id,s.total])),totals);

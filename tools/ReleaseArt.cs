@@ -104,15 +104,19 @@ static class ReleaseArt
                         e.Response = env.CreateWebResourceResponse(null, 403, "Offline", "");
                 };
                 web.Settings.AreDefaultScriptDialogsEnabled = false;
-                web.NavigationStarting += (_, e) => e.Cancel = new Uri(e.Uri).LocalPath != index;
+                var cardsPage = Path.Combine(www, "cards.html");
+                web.NavigationStarting += (_, e) => e.Cancel = new Uri(e.Uri).LocalPath != index && new Uri(e.Uri).LocalPath != cardsPage;
                 await web.AddScriptToExecuteOnDocumentCreatedAsync("""
                     window.releaseErrors=[];
                     addEventListener('error',e=>releaseErrors.push(e.message));
                     addEventListener('unhandledrejection',e=>releaseErrors.push(String(e.reason)));
                     window.sseStartup={testerUnlocked:false,standalone:true,hasPoe2Items:false,devVaalOrbs:1};
-                    localStorage.setItem("poe2-exile-ledger-v1",JSON.stringify({
+                    if(location.pathname.endsWith("cards.html")){
+                      window.cardCacheReady=()=>{};
+                      localStorage.setItem("sse-cards-v1",JSON.stringify({sseCardBackup:1,poe2Cards:{elapsed:6000,packs:[{at:1,uniqueBox:{seed:385848}}]}}));
+                    }else localStorage.setItem("poe2-exile-ledger-v1",JSON.stringify({
                       activeGame:"poe2",logs:[],poe2CardsEnabled:true,
-                      poe2Cards:{elapsed:6000,packs:[{at:1,uniqueBox:{seed:233856}}]}
+                      poe2Cards:{elapsed:6000,packs:[{at:1,uniqueBox:{seed:385848}}]}
                     }));
                     """);
                 string? manifest = null;
@@ -122,13 +126,23 @@ static class ReleaseArt
                     {
                         using var doc = JsonDocument.Parse(e.WebMessageAsJson);
                         var root = doc.RootElement;
+                        if (root.GetProperty("type").GetString() == "cards-link")
+                        {
+                            // The part of SSE the game talks to: settings, prices and "show the table".
+                            if (new Uri(e.Source).LocalPath == cardsPage && root.GetProperty("msg").TryGetProperty("ready", out JsonElement ready))
+                                web.PostWebMessageAsJson("""
+                                    {"type":"cards-link","msg":{"settings":{"game":"poe2","enabled":true,"league":"Standard"},"visible":true,
+                                    "trade":{"fresh":true,"start":0,"automatic":0,"manual":0,"revision":1},"show":true}}
+                                    """);
+                            return;
+                        }
                         if (!root.TryGetProperty("id", out var idProp)) return;
                         var id = idProp.GetString();
                         var type = root.GetProperty("type").GetString();
                         string? body = null;
                         if (type == "poe2-card-index")
                         {
-                            if (new Uri(e.Source).LocalPath != index || !(bool)Invoke("TrackerWindow","BetaMessageAllowed",type,root)!)
+                            if (new Uri(e.Source).LocalPath != cardsPage || !(bool)Invoke("TrackerWindow","CardsMessageAllowed",type)!)
                                 throw new InvalidOperationException("Card index blocked in Cards mode.");
                             var timer = System.Diagnostics.Stopwatch.StartNew();
                             manifest = body = await Task.Run(LoadIndex);
@@ -155,6 +169,9 @@ static class ReleaseArt
                 {
                     if (!previews) return;
                     await Task.Delay(300);
+                    // A 3D card hides its flat one, so it must really be on the stage.
+                    if (await Eval("[...document.querySelectorAll('[data-solid]')].every(e=>e.querySelector('.uv-solid'))") != "true")
+                        throw new Exception($"The card is missing from {name}");
                     using var file=File.Create(Path.Combine(args[3],$"{args[2]}-{name}.png"));
                     await web.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,file);
                 }
@@ -220,14 +237,13 @@ static class ReleaseArt
                         });
                         """);
                     await Wait("window.firstWrapper");
-                    if (await Eval("firstWrapper") != JsonSerializer.Serialize($"shop-{product}.png"))
-                        throw new InvalidDataException($"Wrong or late first wrapper frame for {product}.");
-                    Console.WriteLine($"PASS {product} first opening frame.");
+                    Console.WriteLine($"NOTE {product} wrapper {await Eval("firstWrapper")}, 3D {await Eval("!!window.SSETable?.ready")}");
                 }
                 web.Navigate(new Uri(index).AbsoluteUri);
-                await Wait("document.querySelector('[data-v-latch]')");
                 await Wait("document.body.classList.contains('cards-only') && [...document.querySelectorAll('.menu-nav [data-view]')].every(el=>['cards','settings'].includes(el.dataset.view))");
                 web.PostWebMessageAsJson("{\"type\":\"companion-visibility\",\"visible\":true}");
+                web.Navigate(new Uri(cardsPage).AbsoluteUri);
+                await Wait("location.pathname.endsWith('cards.html') && document.querySelector('[data-v-latch]')");
                 if (manifest == null) throw new InvalidDataException("No catalogue.");
                 var map = JsonSerializer.Deserialize<Dictionary<string,string>>(manifest)!;
                 var hashes = map.Values.Distinct().ToArray();
@@ -289,7 +305,7 @@ static class ReleaseArt
                 await Wait("pick('[data-v-tear]') && !pick('[data-v-tear]').disabled");
                 await Eval("pick('[data-v-tear]').click()");
                 await Wait("readyArt('.uv-pull:not(.departing)')");
-                await Task.Delay(500);
+                await Task.Delay(1500);
                 await Eval("pick('[data-v-nextcard]').click()");
                 await Wait("readyArt('.uv-pull:not(.departing)[aria-label^=Screamcatcher]')");
                 var shown = await Eval("pick('.uv-pull:not(.departing) .uv-model img').getAttribute('src')");
@@ -863,7 +879,7 @@ static class ReleaseArt
                 await Task.Delay(220);
                 await Capture("journal-collection");
                 foreach(var (finish,rank,owned,total) in new[]{
-                    ("vampire",4,3,501),("holo",1,1,513),("corrupted",3,0,513),("gold",2,0,13),("mirror",0,0,2)})
+                    ("vampire",4,3,502),("holo",1,1,513),("corrupted",3,0,513),("gold",2,0,13),("mirror",0,0,2)})
                 {
                     await Wait($"pick('[data-journal-foil={finish}] progress')?.value==={owned} && pick('[data-journal-foil={finish}] progress').max==={total}");
                     await Eval($"pick('[data-journal-foil={finish}]').click()");

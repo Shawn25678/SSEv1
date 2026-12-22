@@ -60,7 +60,7 @@ assert.equal(L.summarizePulls([{ product: {}, cards: [{ item: unique, rank: 0, v
 const vault = fs.readFileSync("unique-vault.js", "utf8");
 assert.match(vault, /=window\.SSECardLogic;/);
 assert.doesNotMatch(vault, /function (?:rollFinish|priceRanges|mixSeed|summarizePulls)\(/);
-const app = fs.readFileSync("app.js", "utf8");
+const app = require("./page-source.cjs").cards;
 assert.match(app, /loadPoe2Script\("unique-vault-logic\.js"\)\.then\(\(\) => loadPoe2Script\("unique-vault\.js"\)\)/);
 
 // Wishlist and journal are wired into the view.
@@ -77,7 +77,7 @@ assert.match(vault, /Number\.isFinite\(c\.worth\) && c\.worth>=0 \? c\.worth :/)
 assert.match(vault, /data-v-bookworth/);
 assert.match(vault, /if\(changed\)paintBinderWorth\(\);/);
 assert.doesNotMatch(vault, /Pulls worth when opened|Collection worth now|\+" Div";/);
-assert.match(app, /data-card-backup-export/);
-assert.match(app, /data-card-effects/);
+assert.match(require("./page-source.cjs").sse, /data-card-backup-export/);
+assert.match(require("./page-source.cjs").sse, /data-card-effects/);
 
 console.log("PoE 2 card logic passed. Finish rolls, sets, pull history, wishlist and journal wiring.");

@@ -5,7 +5,7 @@ const c = vm.createContext({ console, URL, URLSearchParams, Map, Set, Date, perf
   window: { addEventListener() {} }, localStorage: { getItem() { return null; }, setItem() {} },
   document: { addEventListener() {}, getElementById() { return { dataset: {}, addEventListener() {} }; } },
   setTimeout() {}, clearTimeout() {}, setInterval() {} });
-const appSource = fs.readFileSync('app.js', 'utf8');
+const appSource = require("./page-source.cjs").sse;
 let source = appSource;
 source = source.slice(0, source.indexOf('document.addEventListener("click", onClick)')) +
   source.slice(source.indexOf('function ninjaCurrencyPrice'), source.indexOf('window.chrome?.webview?.addEventListener("message", event =>'));

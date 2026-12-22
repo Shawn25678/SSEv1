@@ -2,9 +2,11 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
-const app = fs.readFileSync("app.js","utf8");
-const start=app.indexOf("const bossJewelBases =");
-const code=app.slice(app.indexOf("function cardsEnabled("),app.indexOf("function cardRuntime("))+app.slice(start,app.indexOf("function renderDash()",start));
+const {sse:app,shared,take} = require("./page-source.cjs");
+const start=app.indexOf("const BOSS_UNID_CACHE =");
+const code=take(shared,"cardsEnabled","uniqueTradeKey","CARD_TRADE_INTERVAL","CARD_GAP_INTERVAL","CARD_TRADE_STEP","knownJewel",
+  "bossJewelBases","cardCacheReady","cardQuoteUsable","cardCheckPriced","cardTradeDueAt","cardTradeDue","cardUnlisted","cardTradeQuote","packTradeState")+
+  app.slice(start,app.indexOf("function renderDash()",start));
 const calls=[];
 // Only automatic Cards lookups may enter the background queue.
 {
@@ -109,6 +111,8 @@ async function autoChecks() {
   function launch(){
     let timer=null;
     const view=vm.createContext({
+      // SSE tells the game's page about a finished check.
+      pushCards:refresh=>refresh && view.SSEVault?.refresh(...refresh),
       state:{poe2CardsEnabled:true},game:"poe2", selectedBoss:"arbiter-of-ash", league, companionVisible:true, ui:{view:"dash"},
       window:{chrome:{webview:{}},navigator:{onLine:true}},
       document:{hidden:false,querySelectorAll:()=>[],getElementById:()=>null},
@@ -355,7 +359,7 @@ async function autoChecks() {
   const packView=()=>{
     const tab=setupCards();
     tab.window.SSECardEdition=data.window.SSECardEdition;
-    vm.runInContext(app.slice(app.indexOf("function ninjaUniqueType("),app.indexOf("function poe1UniqueTablesFor(")),tab);
+    vm.runInContext(take(shared,"ninjaUniqueType"),tab);
     const tables={};
     for(const item of catalog){
       if(missing.includes(item.id))continue;
@@ -363,7 +367,7 @@ async function autoChecks() {
       (tables[category]??=[]).push({name:item.name,baseType:item.base,divine:1,listings:15});
     }
     tab.prices={tables,league,fetchedAt:now,exaltedPerDivine:150};
-    vm.runInContext(app.slice(app.indexOf("function hourStamp("),app.indexOf("function rarityLabel(")),tab);
+    vm.runInContext(take(shared,"hourStamp","ninjaNextAt"),tab);
     vm.runInContext((fs.readFileSync("unique-vault-logic.js","utf8")+"\n"+fs.readFileSync("unique-vault.js","utf8")).replace("window.SSEVault = { open, refresh, updateTime };",
       'const nodes={};dialog={isConnected:true,querySelector:key=>nodes[key]??={matches(){return true}}};snapshot={sealed:2,queue:new Map([["standard",{}]]),next:{seed:1}};'+
       'loadCatalog();packRun={phase:"sealed"};window.gate={ready:updatePackLock,offerFor,find,view:checkCardPrice,background(){dialog=null;refresh()},get market(){return market}};'),tab);

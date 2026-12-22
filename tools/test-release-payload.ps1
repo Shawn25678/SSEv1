@@ -16,13 +16,16 @@ $external = @{}
 
 # Keep an independent inventory so that removing an include from the installer or
 # project fails the check. Reconcile totals with the catalogue on artwork changes.
-foreach ($name in 'index.html','overlay.html','overlay.css','styles.css','app.js','unique-vault-logic.js',
+foreach ($name in 'index.html','overlay.html','overlay.css','styles.css','shared.js','app.js','card-link.js',
+    'cards.html','cards.js','card-ledger.js','unique-vault-logic.js',
     'unique-vault.js','unique-vault-data.js','unique-vault.css','affix-ladders.js','bosses.js','icons.js','still-sane-sigil.png') {
     $embedded.Add("www.$name","$root/$name")
 }
 foreach ($name in 'Inter-Bold.ttf','Inter-Regular.ttf','LICENSE.txt') {
     $embedded.Add("www.fonts.$name","$root/fonts/$name")
 }
+# The game's own Arbiter model is for one private local test build only.
+if (Test-Path "$root/rank-coins/raid-arbiter-model.js") { throw 'The private game model must never be in a release.' }
 foreach ($file in Get-ChildItem "$root/rank-coins" -Filter '*.js' -File) {
     if ($file.Name -ne 'die.js') { $embedded.Add("www.rank-coins.$($file.Name)",$file.FullName) }
 }
@@ -51,7 +54,7 @@ foreach ($name in 'crystalline-egg','prismatic-hatch','refracted-free','lucent-i
     $path = "art/rank-elemental/$name.png"
     $external.Add($path,"$root/$path")
 }
-if ($external.Count -ne 97 -or $embedded.Count -ne 622) { throw 'Review changed resource inventory against the release inputs.' }
+if ($external.Count -ne 97 -or $embedded.Count -ne 638) { throw 'Review changed resource inventory against the release inputs.' }
 if ($Unpacked) {
     foreach ($file in Get-ChildItem -LiteralPath $payload -File -Recurse -Force) {
         $relative = [IO.Path]::GetRelativePath($payload,$file.FullName).Replace('\','/')
@@ -69,12 +72,13 @@ foreach ($path in $external.Keys) {
 $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes((Get-Item "$BuildDirectory/StillSaneExile.dll").FullName))
 # A release preserves the complete embedded backup as well as installed artwork.
 # Local -p:ExcludeArt=true test builds have only the essential subset.
-if ($assembly.GetManifestResourceNames().Length -ne 622 -or !$Unpacked) {
+if ($assembly.GetManifestResourceNames().Length -ne 638 -or !$Unpacked) {
     foreach ($path in $external.Keys) {
         $embedded['www.art.'+$path.Substring(4)]=$external[$path]
     }
-    if ($embedded.Count -ne 703) { throw 'Review the full artwork backup inventory.' }
+    if ($embedded.Count -ne 719) { throw 'Review the full artwork backup inventory.' }
 }
+if ($assembly.GetManifestResourceNames() -match 'raid-arbiter-model') { throw 'The private game model must never be in a release.' }
 if ($assembly.GetManifestResourceNames().Length -ne $embedded.Count) { throw 'Unexpected embedded resource count.' }
 foreach ($name in $embedded.Keys) {
     $stream = $assembly.GetManifestResourceStream($name)

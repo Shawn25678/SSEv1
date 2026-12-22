@@ -91,7 +91,7 @@ const ctx=vm.createContext({console,URL,URLSearchParams,Map,Set,Date,performance
  document:{addEventListener(){},getElementById(){return null}},
  setTimeout(){},clearTimeout(){},setInterval(){}});
 const run=text=>vm.runInContext(text,ctx);
-const code=fs.readFileSync('app.js','utf8');
+const code=require("./page-source.cjs").sse;
 run(fs.readFileSync('bosses.js','utf8'));
 run(fs.readFileSync('affix-ladders.js','utf8'));
 run((code.slice(0,code.indexOf('document.addEventListener("click", onClick)'))+code.slice(code.indexOf('function ninjaCurrencyPrice'),code.indexOf('window.chrome?.webview?.addEventListener("message", event =>'))).replace(/^applyTheme\(.*?\);$/m,''));

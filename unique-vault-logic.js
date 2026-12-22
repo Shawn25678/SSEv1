@@ -132,6 +132,31 @@
     return t<VAAL_ODDS.foil?"foil":t<VAAL_ODDS.foil+VAAL_ODDS.none?"none":"brick";
   }
 
+  // Boss raids. There is one boss of the day, shared by every player. The
+  // server keeps his health; these are the rules both sides use. Only the
+  // Arbiter for now. Olroth and the Trialmaster keep their art in
+  // rank-coins/raid-art.js until their turn comes.
+  const RAID_BOSSES=Object.freeze([
+    {id:"arbiter",name:"The Arbiter of Ash",short:"The Arbiter of Ash",health:15000,loot:["eclipse","eclipse"]}
+  ].map(Object.freeze));
+  // A Mirror Pack hits harder, close to its price. Foils hit three times as
+  // hard as a Standard card. Special and Vampire foils, and anything worth a
+  // Divine or more, are critical hits for ten times.
+  const RAID_POWER={mirror:75};
+  const raidHit=(rank,productId,{bonus=false,prized=false}={})=>{
+    const power=Object.hasOwn(RAID_POWER,productId)?RAID_POWER[productId]:1;
+    // Nearly every card in a Mirror Pack is worth a Divine.
+    return 5*power*(prized && power===1?10:bonus || !rank?1:rank===1?3:10);
+  };
+  const raidDamageOf=box=>box?.item && Number.isSafeInteger(box.raid) && box.raid>0 && box.raid<=100000?box.raid:0;
+  // Hurting a boss pays 1 Exalted Orb for every 10 damage. The pay is saved
+  // with the damage, so raids fought before it existed stay as they were.
+  const RAID_PAY=10;
+  const raidPay=damage=>Math.floor(damage/RAID_PAY);
+  const raidPayOf=box=>{
+    const damage=raidDamageOf(box);
+    return damage && Number.isSafeInteger(box.raidPay) && box.raidPay>0 && box.raidPay<=raidPay(damage)?box.raidPay:0;
+  };
   // A set is every card of one item type. A paused card counts only once it
   // is owned, so every set can still be completed.
   function collectionSets(items,owns,paused=new Set()){
@@ -166,5 +191,6 @@
 
   window.SSECardLogic=Object.freeze({finishes,foils,FOIL_CHANCE,rollFinish,savedFinish,bands,tierWeights,
     UNKNOWN_WEIGHT,PRICE_LIFETIME,exaltSteps,divineSteps,priceRanges,occupiedRanges,bestRollWeights,ratePercent,
-    bountyDay,mixSeed,nextMonday,collectionSets,summarizePulls,VAAL_ODDS,vaalOutcome});
+    bountyDay,mixSeed,nextMonday,collectionSets,summarizePulls,VAAL_ODDS,vaalOutcome,
+    RAID_BOSSES,RAID_PAY,raidPay,raidPayOf,raidHit});
 })();

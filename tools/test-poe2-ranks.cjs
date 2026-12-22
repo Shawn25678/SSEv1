@@ -2,7 +2,7 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const assert = require("node:assert/strict");
 
-const source = fs.readFileSync("app.js", "utf8");
+const source = require("./page-source.cjs").sse;
 const ctx = vm.createContext({ state: { activeGame: "poe2", logs: [] }, esc: String, window: {} });
 for (const name of ["BOSS_RANKS", "POE2_BOSS_RANKS", "RANK_ELEMENTAL"]) {
   const start = source.indexOf(`const ${name} =`);
