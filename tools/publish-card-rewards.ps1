@@ -6,6 +6,7 @@ Add -Publish to apply a change. Use -Code EXAMPLE -Disable -Publish to withdraw 
 StartsAt and EndsAt accept ISO timestamps with offsets. Use a new code for a new giveaway.
 Unlisted omits the plaintext code from the feed. Use long random codes for unlisted gifts.
 Use -CowPacks for CoW gifts. SSE v1.0.117 and earlier skip codes containing CoW.
+Use -Pack67 for the retired 67 Pack, one per collection. SSE v1.0.123 and earlier skip codes containing it.
 #>
 [CmdletBinding()]
 param(
@@ -23,14 +24,15 @@ param(
     [switch]$Unlisted,
     [switch]$Disable,
     [switch]$Publish,
-    [ValidateRange(0,100)][int]$CowPacks
+    [ValidateRange(0,100)][int]$CowPacks,
+    [switch]$Pack67
 )
 $ErrorActionPreference = 'Stop'
 $Code = $Code.ToUpperInvariant()
 if ($Code -in @('WELCOME','TYBT','BOOSTERBOX','RESIN')) { throw 'Reserved built-in reward code' }
 $items = [ordered]@{
     standard=$StandardPacks; exalt=$ExaltPacks; divine=$DivinePacks; currency=$CurrencyPacks
-    mirror=$MirrorPacks; booster=$BoosterBoxes; divines=$Divines; exalts=$Exalts; cow=$CowPacks
+    mirror=$MirrorPacks; booster=$BoosterBoxes; divines=$Divines; exalts=$Exalts; cow=$CowPacks; jester=[int][bool]$Pack67
 }
 foreach ($kind in @($items.Keys)) { if (!$items[$kind]) { $items.Remove($kind) } }
 $start = if ($StartsAt) { $StartsAt.ToUnixTimeMilliseconds() } else { 0 }
@@ -69,6 +71,10 @@ try {
         if ($feed.cowOffers -isnot [array]) { throw 'Unexpected CoW reward format' }
         $all += $feed.cowOffers
     }
+    if ($feed.PSObject.Properties['promoOffers']) {
+        if ($feed.promoOffers -isnot [array]) { throw 'Unexpected 67 Pack reward format' }
+        $all += $feed.promoOffers
+    }
     $others = @($all | Where-Object { $_.id -ne $id })
     $exists = $others.Count -ne $all.Count
     if ($Disable -and !$exists) { throw 'No such offer' }
@@ -80,9 +86,12 @@ try {
         $others = @($offer) + $others
     }
     # Keep mixed gifts atomic and invisible to clients that reject unknown items.
-    $feed.offers = @($others | Where-Object { !$_.items.cow })
-    $cowOffers = @($others | Where-Object { $_.items.cow })
+    $feed.offers = @($others | Where-Object { !$_.items.cow -and !$_.items.jester })
+    $cowOffers = @($others | Where-Object { $_.items.cow -and !$_.items.jester })
+    $promoOffers = @($others | Where-Object { $_.items.jester })
     $feed.PSObject.Properties.Remove('cowOffers')
+    $feed.PSObject.Properties.Remove('promoOffers')
+    if ($promoOffers.Count) { $feed | Add-Member -NotePropertyName promoOffers -NotePropertyValue $promoOffers }
     if ($cowOffers.Count) { $feed | Add-Member -NotePropertyName cowOffers -NotePropertyValue $cowOffers }
     $feed.revision++
     $data = ConvertTo-Json -InputObject $feed -Depth 8 -Compress

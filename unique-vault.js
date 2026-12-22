@@ -519,9 +519,6 @@
       ]];
     }
     if(p===currencyPack)return [(p.items+1)+" currency cards per pack","Draws 10–11 each keep the higher value of two rolls.",[]];
-    if(p===jesterPack)return ["The Double Resin + 1 random Holofoil · One per collection","No Special or bonus currency roll.",[
-      ["The Double Resin","100%","Promo per pack"],["Holofoil","100%","One random item per pack"]
-    ]];
     const mirror=p===mirrorPack;
     const eligible=(mirror?market.mirror:market).specials.size;
     const foil=ratePercent((100-finishPercent(p,0))/100);
@@ -550,9 +547,9 @@
   function tierOdds() {
     const p=rateProduct || packs[0],mirror=p===mirrorPack;
     for(const button of find("ratepacks").querySelectorAll("button")){
-      const product=rateProducts.find(pack=>pack.id===button.dataset.ratePack);
+      const product=offers.find(pack=>pack.id===button.dataset.ratePack);
       button.setAttribute("aria-pressed",String(p===product));
-      button.querySelector("[data-rate-price]").innerHTML=product===jesterPack?"Free":packPrice(product);
+      button.querySelector("[data-rate-price]").innerHTML=packPrice(product);
     }
     const [contents,rule,highlights]=rateSummary(p,snapshot);
     find("ratecontents").textContent=contents;
@@ -574,11 +571,11 @@
       p.bestOf?"All items use Best of 3. Regular is a single roll for comparison.":"")+
       (p.special?" Special Holofoils use a separate pool.":"");
     showHighlights(waiting?[]:highlights);
-    find("bonusroll").hidden=p===jesterPack || p===currencyPack || p===booster;
+    find("bonusroll").hidden=p===currencyPack || p===booster;
     const bonusTable=currencyRateTable(bonusUnits,currencyOdds(rates));
     find("currencyodds").innerHTML=bonusTable;
     find("tradesp").textContent=ratePercent(finishPercent(packs[0],2)/100*TRADE_FOIL_CHANCE/FOIL_CHANCE);
-    find("packrates").innerHTML=packs.filter(p=>p!==currencyPack).map(packRateRow).join("");
+    find("packrates").innerHTML=packs.filter(p=>p!==currencyPack && p!==jesterPack).map(packRateRow).join("");
     const left=find("bands"),right=find("divbands");
     left.innerHTML=right.innerHTML="";
     find("rateoverview").hidden=!!waiting || p===currencyPack || p===booster;
@@ -661,10 +658,9 @@
     ["TYBT",{claim:"tybtClaimed",packs:Array(3).fill("standard"),message:"3 Standard Packs added."}],
     ["BOOSTERBOX",{claim:"boosterBoxClaimed",box:true,message:"1 sealed Booster Box added to your Pack & Box Stash."}]
   ]);
-  // The gift has a normal pack receipt, but is never a paid order or a repeat buy.
+  // The retired 67 Pack only comes from a reward code. It keeps a normal pack
+  // receipt, but is never on sale.
   const offers=[...packs.filter(p=>p!==jesterPack),booster];
-  const rateProducts=[...offers,jesterPack];
-  const shopProducts=stock=>stock.jesterClaimed ? offers : [jesterPack,...offers];
   const packPrice=p=>money(p.unit,orderAmount(p,snapshot));
   const orderTotal=bill=>money(bill.unit,bill.cost/SCALE);
   // Legacy boxes do not have an inner pack type. Their 18 Standard
@@ -1123,6 +1119,8 @@
       // Seal a separate roll so a retry or reload cannot reroll the finish.
       if(product===cowPack)receipt.vampireRoll=crypto.getRandomValues(new Uint32Array(1))[0];
       if(product===booster)receipt.inside=boxContents[i%booster.size];
+      // Tell a 67 Pack from a code apart from the free one the shop gave out.
+      if(product===jesterPack)receipt.gift=true;
       return {at,uniqueBox:{seed:crypto.getRandomValues(new Uint32Array(1))[0],purchase:receipt}};
     });
   }
@@ -1173,13 +1171,6 @@
     return purchase;
   }
 
-  function claimJesterPack(){
-    if(!cardsEnabled() || inventory(collectionReceipts()).jesterClaimed)return false;
-    const seed=crypto.getRandomValues(new Uint32Array(1))[0];
-    const row={at:Date.now(),uniqueBox:{seed,purchase:{type:jesterPack.id}}};
-    return saveBinder({packs:[row,...timedCardPacks()]});
-  }
-
   function redeemReward(code) {
     if(activeGame()!=="poe2" || typeof code!=="string")return false;
     const token=code.trim().toUpperCase();
@@ -1205,8 +1196,16 @@
   // this page. Interpret only known reward types, never remote markup or URLs.
   const giftProducts=new Map([
     ["standard",packs[0]],["exalt",packs[1]],["divine",packs[2]],
-    ["currency",currencyPack],["mirror",mirrorPack],["booster",booster],["cow",cowPack]
+    ["currency",currencyPack],["mirror",mirrorPack],["booster",booster],["cow",cowPack],["jester",jesterPack]
   ]);
+  // Older clients reject an entire feed on an unknown item. Each later reward
+  // keeps its complete mixed bundle in a signed section those clients ignore.
+  const giftSection=items=>Object.hasOwn(items,"jester")?"promoOffers":Object.hasOwn(items,"cow")?"cowOffers":"offers";
+  // One 67 Pack per collection. A later code still pays everything else.
+  function giftFor(items,stock){
+    const {jester,...rest}=items;
+    return stock.jesterClaimed ? rest : items;
+  }
   const rewardToken=/^[A-Z0-9][A-Z0-9_-]{2,31}$/;
   const rewardClaimed=id=>state.poe2Cards?.rewardClaims?.some(row=>row.id===id);
   const rewardActive=(offer,now)=>offer.start<=now && (!offer.end || now<offer.end);
@@ -1214,34 +1213,36 @@
     const feed=JSON.parse(reply.data);
     if(!safeAmount(reply.now) || feed.version!==1 || !safeAmount(feed.revision) ||
         !Array.isArray(feed.offers) || feed.offers.length>256)throw Error("Invalid reward list");
-    // Pre-CoW clients reject an entire feed on an unknown item. Keep mixed
-    // CoW bundles together in a separate signed section those clients ignore.
-    const {cowOffers=[]}=feed;
-    if(!Array.isArray(cowOffers) || feed.offers.length+cowOffers.length>256)throw Error("Invalid reward list");
-    const offers=[...cowOffers,...feed.offers];
-    const ids=new Set(),codes=new Set();
-    for(const [i,{id,code,start,end,items}] of offers.entries()){
+    const rows=[],ids=new Set(),codes=new Set();
+    for(const section of ["promoOffers","cowOffers","offers"]){
+      const list=feed[section]===undefined?[]:feed[section];
+      if(!Array.isArray(list))throw Error("Invalid reward list");
+      rows.push(...list.map(offer=>[section,offer]));
+    }
+    if(rows.length>256)throw Error("Invalid reward list");
+    for(const [section,{id,code,start,end,items}] of rows){
       if(typeof id!=="string" || !/^[a-f0-9]{64}$/.test(id) || ids.has(id) ||
           typeof code!=="string" || (code && (!rewardToken.test(code) || codes.has(code) ||
             packRewards.has(code) || CARD_SLEEVES.some(s=>s.code===code))) ||
           !Number.isSafeInteger(start) || start<0 || start>8640000000000000 ||
           !Number.isSafeInteger(end) || (end!==0 && (end<=start || end>8640000000000000)) ||
           !items || typeof items!=="object" || Array.isArray(items) || !Object.keys(items).length ||
-          Object.hasOwn(items,"cow")!==(i<cowOffers.length))
+          giftSection(items)!==section)
         throw Error("Invalid reward");
       for(const [kind,n] of Object.entries(items)){
-        const limit=kind==="divines"?1000:kind==="exalts"?10000:kind==="booster"?10:giftProducts.has(kind)?100:0;
+        const limit=kind==="divines"?1000:kind==="exalts"?10000:kind==="booster"?10:kind==="jester"?1:giftProducts.has(kind)?100:0;
         if(!safeAmount(n) || n>limit)throw Error("Invalid reward amount");
       }
       ids.add(id);
       if(code)codes.add(code);
     }
-    return {...feed,offers,now:reply.now,received:performance.now()};
+    return {...feed,offers:rows.map(row=>row[1]),now:reply.now,received:performance.now()};
   }
   function giftDescription(items){
     return Object.entries(items).map(([kind,n])=>{
       if(kind==="exalts" || kind==="divines")return n+(kind==="exalts"?" Ex":" Div");
       const p=giftProducts.get(kind);
+      if(p===jesterPack)return p.name;
       return n+" "+p.name+(n===1?"":p===booster?"es":"s");
     }).join(" · ");
   }
@@ -1255,12 +1256,12 @@
   }
   function grantReward(offer,now){
     if(activeGame()!=="poe2" || !rewardActive(offer,now) || rewardClaimed(offer.id))return false;
-    const {divines=0,exalts=0}=offer.items,claim={id:offer.id,divines,exalts};
-    const {funds}=inventory(collectionReceipts());
-    if(!validRewardClaim(claim) || !Number.isSafeInteger(funds.divine+divines*SCALE) ||
+    const stock=inventory(collectionReceipts()),{funds}=stock,items=giftFor(offer.items,stock);
+    const {divines=0,exalts=0}=items,claim={id:offer.id,divines,exalts};
+    if(!Object.keys(items).length || !validRewardClaim(claim) || !Number.isSafeInteger(funds.divine+divines*SCALE) ||
        !Number.isSafeInteger(funds.exalted+exalts*SCALE))return false;
     const at=Date.now(),rows=[];
-    for(const [kind,n] of Object.entries(offer.items)){
+    for(const [kind,n] of Object.entries(items)){
       const p=giftProducts.get(kind);
       if(p)rows.push(...sealedOrder(p,at,n));
     }
@@ -1297,12 +1298,15 @@
       funds[swap.from]-=swap.debit;
       funds[swap.to]+=swap.credit;
     }
-    let devVaalUsed = 0, sealed = 0, next, nextAt = Infinity, foils = 0, spares = 0, carton, boxReset=0, jesterClaimed=false, standardBought=false;
+    let devVaalUsed = 0, sealed = 0, next, nextAt = Infinity, foils = 0, spares = 0, carton, boxReset=0, jesterClaimed=false, legacyPromo=false, standardBought=false;
     for (const row of logs) {
       const box = row?.uniqueBox;
       if (!validBox(box)) continue;
       // The original receipt survives opening, selling and trading, including in backups.
-      if(box.purchase?.type===jesterPack.id)jesterClaimed=true;
+      if(box.purchase?.type===jesterPack.id){
+        jesterClaimed=true;
+        if(!box.purchase.gift)legacyPromo=true;
+      }
       // Replay the paid receipt, never a free pack, wheel prize or carton slot.
       if(!standardBought && box.purchase?.type===packs[0].id && safeAmount(box.purchase.cost) &&
           row.at>=day && bountyDay(row.at)===day)standardBought=true;
@@ -1456,7 +1460,7 @@
       }
       counts.set(cardId(box.item), count);
     }
-    return { acquired, counts, sealed, next, foils, spares, queue, held, cartons, loosePacks, boxReset, jesterClaimed, standardBought,
+    return { acquired, counts, sealed, next, foils, spares, queue, held, cartons, loosePacks, boxReset, jesterClaimed, legacyPromo, standardBought,
       bountyDay:day, claimedBounties, funds, balance:funds.exalted/SCALE, devVaalUsed };
   }
 
@@ -2316,7 +2320,11 @@
         const raw=atob(data.audio),bytes=new Uint8Array(raw.length);
         for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
         return {name:"Sound "+number,bytes:bytes.buffer,local:true};
-      }).catch(()=>null);
+      }).catch(()=>{
+        // A slow reply must not replace this sound for the whole session.
+        profileAlerts.delete(number);
+        return null;
+      });
       profileAlerts.set(number,clip);
     }
     return profileAlerts.get(number);
@@ -2470,14 +2478,20 @@
       };
       node.start(context.currentTime+delay);
     }
+    function prepare(name){
+      if(buffers.has(name))return;
+      const samples=tableSound(name,44100),buffer=new AudioBuffer({length:samples.length,sampleRate:44100});
+      buffer.copyToChannel(samples,0);
+      buffers.set(name,buffer);
+    }
     function play(name,options){
       if((live.size>=28 && !options?.group && options?.gain<.6) || !wake())return;
-      if(!buffers.has(name)){
-        const samples=tableSound(name,44100),buffer=context.createBuffer(1,samples.length,44100);
-        buffer.copyToChannel(samples,0);
-        buffers.set(name,buffer);
-      }
+      prepare(name);
       start(buffers.get(name),options);
+    }
+    // Make these sounds ahead of a show, without waking the audio device.
+    function ready(names){
+      if(window.AudioBuffer && volume())names.forEach(prepare);
     }
     // The reward uses the same clip as the matching pull from a pack.
     async function alert(key){
@@ -2504,7 +2518,7 @@
         try{voice.node.stop(context.currentTime+.05);}catch{}
       }
     }
-    return {play,hush,alert:key=>void alert(key).catch(()=>{}),level:()=>{
+    return {play,ready,hush,alert:key=>void alert(key).catch(()=>{}),level:()=>{
       if(output)output.gain.setTargetAtTime(volume()/100,context.currentTime,.014);
     }};
   })();
@@ -2583,6 +2597,11 @@
       }
       return clips.get(tier);
     }
+    // Replaced sounds come first, then the filter's own.
+    function decode(file,ctx){
+      if(!buffers.has(file))buffers.set(file,ctx.decodeAudioData(file.bytes.slice(0)).catch(()=>null));
+      return buffers.get(file);
+    }
     async function play(tier){
       // A card without a sound only cancels one that hasn't started.
       waiting=null;
@@ -2593,10 +2612,7 @@
       const file=await load(tier);
       if(waiting!==token || run!==packRun || !volume)return;
       let buffer;
-      if(file){
-        if(!buffers.has(file))buffers.set(file,ctx.decodeAudioData(file.bytes.slice(0)).catch(()=>null));
-        buffer=await buffers.get(file);
-      }
+      if(file)buffer=await decode(file,ctx);
       if(waiting!==token || run!==packRun || !volume)return;
       if(!buffer){
         const group=cueByKey.get(tier);
@@ -2687,6 +2703,11 @@
     return {cue,prime:()=>{
       const first=pullCue(currencies.get(run.cards[0]?.item));
       if(volume && first){wake();void load(first.key);}
+    },ready(cues){
+      // Have every big drop's sound decoded before the fountain starts.
+      const ctx=volume && wake();
+      if(ctx)for(const tier of new Set(cues.map(c=>c?.key)))if(cueByKey.has(tier))
+        void load(tier).then(file=>file && decode(file,ctx)).catch(()=>{});
     },dispose(){
       stop();if(settings.open)settings.close();
       context?.close().catch(()=>{});
@@ -3592,10 +3613,33 @@
     run.frame=requestAnimationFrame(light);
   }
 
+  // A long list draws the prints on screen first, then the rest over the next
+  // frames, so the results open without a pause.
+  function showTiles(body){
+    const list=body.querySelector(".uv-haul"),tiles=[...list.querySelectorAll("[data-undrawn]")];
+    const bottom=list.getBoundingClientRect().bottom;
+    const first=tiles.filter(tile=>tile.getBoundingClientRect().top<bottom).length; // They are in reading order.
+    const show=tile=>tile.removeAttribute("data-undrawn");
+    tiles.splice(0,first).forEach(show);
+    const more=()=>{
+      if(!list.isConnected)return;
+      const start=performance.now();
+      do{
+        const tile=tiles.shift();
+        if(!tile)return;
+        show(tile);
+        void tile.firstElementChild.offsetHeight;
+      }while(performance.now()-start<3);
+      requestAnimationFrame(more);
+    };
+    requestAnimationFrame(more);
+  }
   function packSummary(run) {
     if(!run.cards || run.phase==="summary" || run!==packRun)return;
     clearTimeout(run.timer);cancelAnimationFrame(run.frame);run.resumeSpark=null;
     run.pour?.stop();
+    // Take the poured cards away first, or every change below restyles them.
+    find("pour")?.remove();
     run.sleeve?.dispose();
     surface?.clear();
     // Reveal all plays only the highest alert among unseen cards.
@@ -3620,7 +3664,7 @@
       if(!c.sale)checkCardPrice(item);
       return `<button type="button" class="uv-pack-pick" ${effectsOff()?"":`style="--deal:${i}"`} ${i===highlight && jackpot?"data-jackpot":""} data-pick="${i}" data-print="${finishes[rank].id}"
         aria-describedby="uv-pick-value-${i}" aria-label="${esc(item.name)} · ${faceName(item,rank)}${copies>1?" · "+copies+" copies":""} · Inspect">
-        <span class="uv-pack-thumb">${card(item,rank,false,"")}${wantedBadge(item)}${copies>1?'<b class="uv-haul-copies">×'+copies+'</b>':""}</span>
+        <span class="uv-pack-thumb"${haul && !rank?" data-undrawn":""}>${card(item,rank,false,"")}${wantedBadge(item)}${copies>1?'<b class="uv-haul-copies">×'+copies+'</b>':""}</span>
         <span class="uv-pack-stamp">${mirrorFoil(item)?"Mirror foil":item.bonus && run.product!==currencyPack?"Currency bonus":rank?faceName(item,rank):run.fresh[i]?"New":"Duplicate"}</span>
         <span class="uv-card-value" id="uv-pick-value-${i}" data-pull-price="${i}"></span>
       </button>`;
@@ -3640,6 +3684,7 @@
     body.querySelector(".uv-pack-done").prepend(done);
     paintPullPrices();
     applyPrints(scene);
+    if(haul)showTiles(body);
     if(find("rebuy"))find("rebuy").onclick=()=>openShop({repeatPack:repeatProduct});
     bindNextPack(run);
     const peek=find("packpeek"),bursts=new Map();
@@ -3735,6 +3780,27 @@
     };
     panel.showModal();
     warmPrints();
+    warmPour();
+  }
+  // The graphics driver prepares each kind of print the first time it is drawn,
+  // which would stall the fountain. Draw one of each while the question is on
+  // screen, too faint to see. Once per session is enough.
+  let pourWarm=false;
+  function warmPour(){
+    if(pourWarm || effectsOff())return;
+    pourWarm=true;
+    const layer=find("pourwarm"),kinds=[],seen=new Set();
+    for(const item of [...[...currencies.values()].slice(0,2),...[...pool.values()].slice(0,2)])
+      for(let rank=0;rank<(item.bonus?1:3);rank++){
+        const key=item.id+"/"+faceRank(item,rank);
+        if(!seen.has(key)){seen.add(key);kinds.push(card(item,rank,false,""));}
+      }
+    kinds.push(cardBack(true),cardBack());
+    layer.innerHTML=[105,300].map(width=>kinds.map((html,i)=>'<span class="uv-pour-star" data-drawn style="--star:'+width+'px;opacity:.004;transform:translate('+
+      i*9+'px,0) rotate('+(.2+i*.31).toFixed(2)+'rad)">'+html+'</span>').join("")).join("");
+    applyPrints(layer);
+    setTimeout(()=>effects.ready(["riser","boom","tear","flick","place"]),60);
+    setTimeout(()=>{layer.innerHTML="";},2500);
   }
   // Results of Open all: one tile per print, dearest first. Big hits are the
   // loudest drops and every foil. With only a few, a row of the next best follows.
@@ -4023,19 +4089,21 @@
       }else next.forEach((text,i)=>{if(worthText[i].data!==text.data)worthText[i].data=text.data;});
     }
 
-    // --- sound, with the busy layers capped so the big pulls stay clear
-    let nextFlick=0,nextThud=0,loud=0;
+    // --- sound: the packs tearing and the cards flowing out. A big pull plays
+    // only its filter sound, or the player's replacement, while it is on show.
+    let nextFlick=0,nextThud=0,hush=0;
+    alerts.ready(hits.map(pull=>pull.cue));
     const pan=x=>Math.max(-.7,Math.min(.7,(x-cx)/W*1.5));
     function chatter(kind,x){
-      const quiet=clock<loud?.35:1;
+      if(clock<hush)return;
       if(kind==="flick"){
         if(clock<nextFlick)return;
         nextFlick=clock+.042+.03*Math.random();
-        effects.play("flick",{gain:(.3+.25*Math.random())*quiet,rate:.8+.5*Math.random(),pan:pan(x)});
+        effects.play("flick",{gain:.3+.25*Math.random(),rate:.8+.5*Math.random(),pan:pan(x)});
       }else{
         if(clock<nextThud)return;
         nextThud=clock+.05+.04*Math.random();
-        effects.play("place",{gain:(.25+.2*Math.random())*quiet,rate:.75+.4*Math.random(),pan:pan(x)});
+        effects.play("place",{gain:.25+.2*Math.random(),rate:.75+.4*Math.random(),pan:pan(x)});
       }
     }
 
@@ -4059,6 +4127,7 @@
     function emit(){
       const pull=shown[poured++];
       if(!pull)return;
+      prepare(nodes.get(pull));
       launch({node:nodes.get(pull),full:cardH,size:cardH*between(.9,1.1),jester:jesterBacks.get(pull)},H*between(.34,.8),spread());
       chatter("flick",cx);
     }
@@ -4083,14 +4152,36 @@
     const nodes=new Map(shown.map((pull,i)=>[pull,deck.children[i]]));
     const spareBacks=[...deck.children].slice(shown.length,shown.length+BACKS);
     const jesterBacks=new Map(flipped.map((pull,i)=>[pull,deck.children[shown.length+BACKS+i]]));
-    // Drawing a print for the first time is slow. Draw the first wave and the
-    // big pulls before the show, too faint to see, then hide them again.
+    // Laying out and drawing a print for the first time is slow, so every card
+    // starts undrawn. Prepare the big pulls and the first wave before the show
+    // and the rest a few at a time, always ahead of the pour. Each is drawn
+    // once too faint to see, then hidden again.
     const opening=Math.ceil(shown.length*.13);
-    const rehearsal=[...spareBacks,...jesterBacks.values(),...[...deck.children].slice(0,opening),...[...stage.children].slice(0,stars.length+1)];
-    for(const [i,node] of rehearsal.entries()){
+    const waiting=[...[...stage.children].slice(0,stars.length+1),...spareBacks,...jesterBacks.values(),...[...deck.children].slice(0,shown.length)];
+    const firstWave=waiting.length-shown.length+opening,prepared=new Set(),drying=[];
+    function prepare(node){
+      if(prepared.has(node))return;
+      const i=prepared.size;
+      prepared.add(node);
+      node.dataset.drawn="";
       node.style.transform=posture(W*(.1+.8*(i*.618%1)),H*(.25+.5*(i*.382%1)),1,0);
       node.style.opacity=.004;
+      drying.push({node,frames:0});
     }
+    let queued=0;
+    function rehearse(budget){
+      while(drying.length && drying[0].frames>=8)drying.shift().node.style.opacity=0;
+      for(const card of drying)card.frames++;
+      const start=performance.now();
+      while(queued<waiting.length && performance.now()-start<budget){
+        const node=waiting[queued++];
+        prepare(node);
+        // Lay this card out now, so its real cost counts towards the budget.
+        void node.firstElementChild.offsetHeight;
+      }
+    }
+    // Foil is printed at the card's real size, so those need their layout now.
+    for(const node of waiting)if(node.querySelector(".uv-engrave canvas,.uv-seal"))node.dataset.drawn="";
     applyPrints(host);
     function drawStar(star){
       const t=clock-star.at,rise=.34,hold=star.final?1.5:plan.hold;
@@ -4107,10 +4198,9 @@
         return;
       }
       if(!star.struck){
-        star.struck=true;freeze=.075;bigBack.style.opacity=0;loud=clock+(star.final?1.6:.5);
+        star.struck=true;freeze=.075;bigBack.style.opacity=0;hush=clock+hold;
         shownHits++;wonWorth+=star.pull.worth;count(true);
         if(star.pull.cue)alerts.cue(star.pull.cue.key);
-        effects.play("fuse",{group:"pour",gain:star.final?.8:.5,rate:star.final?.92:1.12});
         jolt(host);
         const n=star.final?90:42;
         for(let i=0;i<n;i++)spark(i%3?star.colour:"#ffffff",cx,slotY,between(.35,1.25)*H,rand()*tau,between(.4,1),between(5,14));
@@ -4264,10 +4354,11 @@
         // Let the prints and their foil finish before anything moves.
         begun??=now;
         light("#ffb14a",cx,mouth,W*.22,H*.2,.1);
-        const wet=deck.querySelector('.uv-card:not([data-print="standard"],.uv-printed)');
+        rehearse(9);
+        const wet=queued<firstWave || drying.some(card=>card.frames<2) && queued===firstWave ||
+          deck.querySelector('.uv-card:not([data-print="standard"],.uv-printed)');
         if(now-begun<900 && (now-begun<250 || wet)){frameId=requestAnimationFrame(frame);return;}
         ready=true;
-        for(const node of rehearsal)node.style.opacity=0;
         effects.play("riser",{group:"pour"});
       }
       let dt=last===null?0:Math.min(.04,(now-last)/1000);
@@ -4282,6 +4373,7 @@
       // The rest of the loot slows down around the best pull.
       const star=stars.at(-1),slow=star.struck && !star.done?.35:1;
       setPace(freeze>0 && (star.struck || clock<windup+.1)?0:slow);
+      rehearse(3);
       if(dt)step(dt*slow);
       count();
       draw();
@@ -5004,21 +5096,6 @@ void main(){
     };
     face.src=src+".png";
     node.appendChild(face);
-    const preview=product===jesterPack && node.closest(".uv-preview-pack");
-    if(!preview)return;
-    let pose=0;
-    function showPose(next){
-      if(next===pose)return;
-      pose=next;
-      node.style.setProperty("--jester-pose",pose*50+"%");
-    }
-    preview.onpointermove=e=>{
-      if(instantTurns())return;
-      const rect=preview.getBoundingClientRect();
-      const x=(e.clientX-rect.left)/rect.width;
-      showPose(x<.38?0:x<.62?1:2);
-    };
-    preview.onpointerleave=()=>showPose(0);
   }
 
   // Reuse a single detached renderer for rapid pack browsing. There is no
@@ -5319,7 +5396,7 @@ void main(){
       '<span class="uv-collected-type">'+esc(d.type)+'</span>';
     const base=d.lore?d.type:d.category || item.type;
     const series=index===VAMPIRE?"VF":item===doubleResin?"67 Series":mark.startsWith("S")?"Special Series":mirrorFoil(item)?"Mirror Foil":"SSE";
-    const faction=index===VAMPIRE?"Vampire foil":item===doubleResin?'<span>Promo</span>':title?'<span class="uv-ensign"></span><span>'+esc(finishes[index].id==="holo"?faceName(item,index):title)+'</span>':'<span>'+esc(item.bonus?'Currency':finishes[index].name)+'</span>';
+    const faction=index===VAMPIRE?"Vampire foil":item===doubleResin?'<span>'+promoName()+'</span>':title?'<span class="uv-ensign"></span><span>'+esc(finishes[index].id==="holo"?faceName(item,index):title)+'</span>':'<span>'+esc(item.bonus?'Currency':finishes[index].name)+'</span>';
     const model=artFor(item),alt=model.base && model.src===model.base;
     return '<span class="uv-imprint" data-collector="'+(index===VAMPIRE?"VF":"")+mark+'" style="--script-size:'+fs+'cqw">' +
       '<span class="uv-type-line">'+esc(base)+(alt?' · Base art':'')+'</span>'+
@@ -5358,8 +5435,10 @@ void main(){
   // The Mirror series has an intrinsic foil. Store it as one currency,
   // so an old Mirror still stacks and neither card earns a foil multiplier.
   const faceRank=(item,rank)=>mirrorFoil(item)?2:rank;
+  // The Double Resin from the shop's free 67 Pack, before it became a code reward.
+  const promoName=()=>snapshot?.legacyPromo?"Legacy promo":"Promo";
   function faceName(item,rank){
-    if(item===doubleResin)return "Promo";
+    if(item===doubleResin)return promoName();
     if(mirrorFoil(item))return "Mirror foil";
     const finish=finishes[rank];
     const faction=standards[edition[item.id]?.faction];
@@ -8071,7 +8150,7 @@ void main(){
   function productArt(p,inspectable=false){
     const art=p===booster ? displayBox(booster.size) : wrapArt(false);
     return inspectable ?
-      `<button type="button" class="uv-preview-pack" data-inspect-pack="${p.id}" aria-label="Inspect ${p.name}" title="Inspect ${p.name}${p===booster?"":p===jesterPack?" · The Double Resin + 1 Holofoil":" · "+(p.items+1)+" cards per pack"}">
+      `<button type="button" class="uv-preview-pack" data-inspect-pack="${p.id}" aria-label="Inspect ${p.name}" title="Inspect ${p.name}${p===booster?"":" · "+(p.items+1)+" cards per pack"}">
         <span class="uv-product-art">${art}</span>
         <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="m12 12 6 6M5 8h6M8 5v6"/></svg>
       </button>` :
@@ -8180,7 +8259,6 @@ void main(){
     return (p.bestSlots?p.bestSlots.length+" boosted":(p.items+1)+" cards")+" · "+chanceText((p.holo+p.special)/100)+" foil";
   }
   function packDescription(p){
-    if(p===jesterPack)return "The Double Resin (67 Series 1/1, cannot be sold) and one random Holofoil. Tilt the pack to move the skeleton.";
     if(p===booster)return boxMix+'<span data-box-offer></span>. Resets Monday at midnight.';
     if(p===cowPack)return `1 currency + 10 items. One ${p.vampire}% roll per pack for a Vampire Foil on the final item (4.5× base value). Otherwise, Standard Pack rates.`;
     if(p===mirrorPack)return "1 currency + 4 Holofoil or better. Each item starts at 5 Div before foil bonuses.";
@@ -8213,7 +8291,7 @@ void main(){
   }
   function shopWallet(receive){
     const restore={mode:shop.mode,quantities:shop.quantities,direct:shop.direct,review:shop.confirm?.id,
-      product:shop.confirm?.fromPreview || shopProducts(snapshot).find(p=>p.id===shop.product?.id)};
+      product:shop.confirm?.fromPreview || offers.find(p=>p.id===shop.product?.id)};
     restore.receive=receive || offers.find(p=>p.id===(restore.review || restore.product?.id))?.unit;
     closeShop();
     openWallet(restore);
@@ -8228,17 +8306,6 @@ void main(){
     link.textContent="Need "+amountText(bill.unit,bill.needed/SCALE,"needed")+" · Exchange";
     link.onclick=()=>shopWallet(bill.unit);
     el.replaceChildren(link);
-  }
-  function takeJesterPack(){
-    if(!shop || shop.mode!=="buymode" || shop.confirm)return;
-    try {
-      if(!claimJesterPack())return;
-    } catch {
-      shopNote("Couldn’t save the 67 Pack. Try again.");
-      return;
-    }
-    clearProduct();
-    finishPackOrder(jesterPack,1);
   }
   // The receipt is already in the collection. Only an explicit Open action
   // may leave the shop or the previous pack's results for an opening.
@@ -8259,14 +8326,13 @@ void main(){
     }else{
       shopNote(message);
       find("stock").querySelector('[data-inspect-pack="'+product.id+'"]')?.focus({preventScroll:true});
-      if(product===jesterPack)find("buymode").focus({preventScroll:true});
     }
   }
   function inspectProduct(p,quantity=shop?.quantities.get(p?.id)||1){
     if(!shop || shop.confirm || shop.mode!=="buymode" || !p)return;
     clearProduct();
     const host=find("product"),box=p===booster;
-    const products=shopProducts(snapshot),index=products.indexOf(p);
+    const products=offers,index=products.indexOf(p);
     if(index<0)return paintShop();
     shop.product={id:p.id};
     find("stock").hidden=find("shoptools").hidden=find("daily").hidden=true;
@@ -8282,7 +8348,7 @@ void main(){
         <button type="button" class="uv-back" data-v-productback>Back to packs</button>
         <button type="button" class="uv-button" data-v-productrates>Drop rates</button>
         <h4>${p.name}</h4>
-        ${p===jesterPack?'<strong>Free · One per collection</strong>':quantityControl(p,quantity)}
+        ${quantityControl(p,quantity)}
         <p>${packDescription(p)}</p>
         ${box?'<button type="button" class="uv-button" data-v-lookinside>Inspect inside</button>':""}
         ${p===cowPack?'<button type="button" class="uv-button" data-v-cowopen>Preview Vampire foils</button>':""}
@@ -8304,11 +8370,7 @@ void main(){
       previewLid(wrap,find("lookinside"));
     }
     const buy=find("productbuy");
-    if(p===jesterPack){
-      buy.textContent="Claim free pack";
-      buy.onclick=takeJesterPack;
-      shop.product.update=()=>{buy.disabled=snapshot.jesterClaimed;};
-    }else shop.product.update=bindOrder(host,p,(bill,note)=>{
+    shop.product.update=bindOrder(host,p,(bill,note)=>{
       buy.disabled=!!note;
       buy.innerHTML=bill?"Buy · "+orderTotal(bill):p===booster && snapshot.boxReset>Date.now()?"Sold out":"Buy";
       orderHint(find("orderhint"),bill,note);
@@ -8481,14 +8543,7 @@ void main(){
     if (confirm) return;
     if (bounties) return paintBounties();
     if (selling) return paintSales();
-    find("stock").innerHTML=`<div class="uv-offers">${shopProducts(snapshot).map(p=>{
-        if(p===jesterPack)return `<article data-pack="${p.id}">
-          ${productArt(p,true)}
-          <h4>${p.name}</h4><strong>1 promo + 1 foil</strong>
-          <div class="uv-unit-price"><b>One per collection</b></div>
-          <button type="button" class="uv-button uv-open" data-claim-jester>Claim free pack</button>
-          <div class="uv-pack-options"></div>
-        </article>`;
+    find("stock").innerHTML=`<div class="uv-offers">${offers.map(p=>{
         const n=snapshot.queue.get(p.id)?.count||0;
         return `<article data-pack="${p.id}">
           ${productArt(p,true)}
@@ -9051,7 +9106,7 @@ void main(){
   }
 
   function openDropRates(){
-    if(shop?.product)rateProduct=rateProducts.find(p=>p.id===shop.product.id);
+    if(shop?.product)rateProduct=offers.find(p=>p.id===shop.product.id);
     closeShop();
     showRates(true);
   }
@@ -9100,8 +9155,7 @@ void main(){
     find("stock").onclick=e=>{
       const button=e.target.closest("button");
       if(!button || button.disabled)return;
-      if(button.hasAttribute("data-claim-jester"))takeJesterPack();
-      else if(button.dataset.inspectPack)inspectProduct(shopProducts(snapshot).find(p=>p.id===button.dataset.inspectPack));
+      if(button.dataset.inspectPack)inspectProduct(offers.find(p=>p.id===button.dataset.inspectPack));
       else if(button.dataset.ownedpack){closeShop();unseal(button.dataset.ownedpack);}
       else if(button.dataset.buy)reviewShop(button.dataset.buy);
     };
@@ -10345,7 +10399,7 @@ void main(){
     if(rewardFeed){
       const now=rewardNow(rewardFeed);
       for(const offer of rewardFeed.offers){
-        if(!offer.code || rewardClaimed(offer.id))continue;
+        if(!offer.code || rewardClaimed(offer.id) || !Object.keys(giftFor(offer.items,snapshot||{})).length)continue;
         if(offer.start>now)rewardBoundary=Math.min(rewardBoundary,offer.start);
         if(!rewardActive(offer,now))continue;
         if(offer.end)rewardBoundary=Math.min(rewardBoundary,offer.end);
@@ -10360,7 +10414,7 @@ void main(){
     panel.hidden=!active.length;
     if(tray!=="rewards")return;
     const list=find("gifts");
-    const key=rewardFeed?.revision+"-"+active.map(offer=>offer.id).join("-");
+    const key=rewardFeed?.revision+"-"+!!snapshot?.jesterClaimed+"-"+active.map(offer=>offer.id).join("-");
     if(list.dataset.offers===key)return;
     list.dataset.offers=key;
     list.replaceChildren();
@@ -10368,7 +10422,7 @@ void main(){
       const line=document.createElement("div");
       line.innerHTML='<div><b></b><span></span><small></small></div><button type="button" class="uv-button uv-open">Claim</button>';
       line.querySelector("b").textContent=offer.code;
-      line.querySelector("span").textContent=giftDescription(offer.items);
+      line.querySelector("span").textContent=giftDescription(giftFor(offer.items,snapshot||{}));
       if(offer.end)line.querySelector("small").textContent="Ends "+new Date(offer.end).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"});
       const claim=line.querySelector("button");
       claim.dataset.gift=offer.code;
@@ -10676,7 +10730,9 @@ void main(){
           const now=rewardNow(feed);
           if(offer.start>now)return invalid("This giveaway hasn’t started yet.");
           if(!rewardActive(offer,now))return invalid("This giveaway has ended.");
-          gift=offer;
+          const items=giftFor(offer.items,inventory(collectionReceipts()));
+          if(!Object.keys(items).length)return invalid("You already have the 67 Pack. It’s one per collection.");
+          gift={...offer,items};
         }catch{
           if(current())invalid("Couldn’t verify this reward. Try again.");
           return;
@@ -11481,7 +11537,7 @@ void main(){
         </div>
         <div class="uv-rate-table">
           <div class="uv-rate-packs" data-v-ratepacks role="group" aria-label="Choose a pack to see its drop rates">
-            ${rateProducts.map(p=>`<button type="button" class="uv-button" data-rate-pack="${p.id}">
+            ${offers.map(p=>`<button type="button" class="uv-button" data-rate-pack="${p.id}">
               ${rateArt(p)}
               <span>${p.name}<b data-rate-price></b></span></button>`).join("")}
           </div>
@@ -11650,6 +11706,7 @@ void main(){
         <p id="uv-open-question" data-v-openquestion></p>
         <div><button type="button" class="uv-button" data-v-opencancel>Cancel</button>
           <button type="button" class="uv-button uv-open" data-v-openconfirm autofocus>Open all</button></div>
+        <span class="uv-pour-cards" data-v-pourwarm aria-hidden="true"></span>
       </dialog>
       <section class="uv-cinema uv-packs" data-v-pack aria-label="Card pack" hidden></section>
       <section class="uv-cinema" data-v-cinema aria-label="Card reveal" hidden></section>
@@ -11844,7 +11901,7 @@ void main(){
       if(!button)return;
       if(button.getAttribute("aria-pressed")==="true")return;
       for(const section of find("rates").querySelectorAll("details"))section.open=false;
-      rateProduct=rateProducts.find(p=>p.id===button.dataset.ratePack);
+      rateProduct=offers.find(p=>p.id===button.dataset.ratePack);
       syncMarket();
       tierOdds();
     };

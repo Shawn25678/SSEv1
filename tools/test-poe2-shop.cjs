@@ -21,7 +21,7 @@ const start=app.indexOf("function activeGame()");
 vm.runInContext(app.slice(start,app.indexOf("\n}",start)+2),ctx);
 vm.runInContext(app.slice(app.indexOf("function ninjaUniqueType("),app.indexOf("function poe1UniqueTablesFor(")),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
- "loadCatalog();window.shop={payout,collectPacks,autoPicks,haulPrints,wheelTicks,tableSound,chanceText,ratePercent,bestCurrencyOdds,pct,wheelPrizes,wheelSlices,spinIndex,claimSpin,dailyPrize,dailyBounties,bountyDay,quoteBounty,occupiedRanges,packRateRow,rateSummary,itemTableFor,rangeChance,refundOffers,acceptRefund,redeemReward,finishPercent,tablePrint,observeRows,holdPack,serial,jesterPack,claimJesterPack,shopProducts,doubleResin,dropInfo,canPull,nextPack,highDrop,burstStrength,burstColours,cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,packCaption,packDescription,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,stashTiles,stashEntries,stashStacks,pileWrappers,get market(){return market}};"),ctx);
+ "loadCatalog();window.shop={payout,collectPacks,autoPicks,haulPrints,wheelTicks,tableSound,chanceText,ratePercent,bestCurrencyOdds,pct,wheelPrizes,wheelSlices,spinIndex,claimSpin,dailyPrize,dailyBounties,bountyDay,quoteBounty,occupiedRanges,packRateRow,rateSummary,itemTableFor,rangeChance,refundOffers,acceptRefund,redeemReward,finishPercent,tablePrint,observeRows,holdPack,serial,jesterPack,doubleResin,dropInfo,canPull,nextPack,highDrop,burstStrength,burstColours,cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,packCaption,packDescription,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,stashTiles,stashEntries,stashStacks,pileWrappers,grantReward,get market(){return market}};"),ctx);
 const t=ctx.window.shop;
 // Drawing the shelf must work with just Image, without creating a canvas or WebGL context.
 {
@@ -80,25 +80,26 @@ const item=t.pool.get("Temporalis");
 assert.deepEqual(Array.from(t.packs,p=>p.price),[185,2,4,2,100,undefined,185]);
 assert.equal(t.packs[0].dailyPrice,100);
 assert.deepEqual(Array.from(t.offers,p=>p.unit),["exalted","divine","divine","divine","divine","exalted","divine"]);
-// The 67 Pack has one durable free receipt, an exclusive promo and one normal Holofoil.
+// The 67 Pack is a one-time code reward with an exclusive promo and one normal Holofoil.
 {
   const prior=ctx.state, priorRate=t.market.exaltedPerDivine;
   const {jesterPack:gift,doubleResin:promo}=t;
+  let codes=0;
+  const claim=()=>t.grantReward({id:(++codes).toString(16).padStart(64,"0"),code:"",start:0,end:0,items:{jester:1}},1);
   ctx.state={activeGame:"poe2",poe2CardsEnabled:false,logs:[],poe2Cards:{packMisses:5}};
-  assert(!t.claimJesterPack());
   ctx.state.poe2CardsEnabled=true;
-  assert(t.shopProducts(stock()).includes(gift));
+  assert(!t.offers.includes(gift));
   assert(!t.paymentFor(gift,stock()));
   assert(!t.buyPack(gift.id,{id:gift.id,cost:0,needed:0,quantity:1,funds:stock().funds}));
   fail=true;
-  assert.throws(()=>t.claimJesterPack(),/full/);
+  assert.throws(()=>claim(),/full/);
   assert.equal(stock().sealed,0);
   fail=false;
-  assert(t.claimJesterPack());
-  assert(!t.claimJesterPack());
+  assert(claim());
+  assert(!claim());
   reload();
   assert.equal(stock().sealed,1);
-  assert(!t.shopProducts(stock()).includes(gift));
+  assert(!stock().legacyPromo);
   assert.equal(t.packFor(stock().next),gift);
   assert.equal(ctx.cardPackMisses(),5);
   assert(Object.values(stock().funds).every(v=>v===0));
@@ -127,7 +128,7 @@ assert.deepEqual(Array.from(t.offers,p=>p.unit),["exalted","divine","divine","di
   reload();
   assert.equal(stock().counts.size,2);
   assert.equal(stock().sealed,0);
-  assert(!t.claimJesterPack());
+  assert(!claim());
   assert.equal(stock().counts.get(promo.id).copies,1);
   assert.deepEqual({...t.serial(promo,0)},{mark:"1",total:"1"});
   assert.notEqual(t.serial(t.pool.get(cards[1].item),1).total,"1");
@@ -154,17 +155,29 @@ assert.deepEqual(Array.from(t.offers,p=>p.unit),["exalted","divine","divine","di
   assert(!t.quoteSale(new Map([[key,1]]),stock(),0));
   assert.equal(stock().funds.exalted,0);
   assert.equal(stock().counts.size,2);
-  assert(!t.claimJesterPack());
+  assert(!claim());
   assert(t.sellCards(quote(foilKey)));
   reload();
   assert.equal(stock().counts.size,1);
   assert.equal(stock().counts.get(promo.id).copies,1);
   assert.equal(t.readBinder(stock().counts).slots.get(0),key);
-  assert(!t.claimJesterPack());
+  assert(!claim());
   assert.equal(ctx.state.poe2Cards.packMisses,5);
+  // One claimed from the shop before the pack was retired stays, opened or
+  // sealed, and marks its Double Resin as Legacy.
+  delete ctx.state.poe2Cards.packs.find(row=>row.uniqueBox.purchase?.type===gift.id).uniqueBox.purchase.gift;
+  assert(stock().legacyPromo);
+  assert.equal(stock().counts.get(promo.id).copies,1);
+  assert(!claim());
+  ctx.state={activeGame:"poe2",poe2CardsEnabled:true,logs:[],poe2Cards:{packs:[{at:1,uniqueBox:{seed:9,purchase:{type:gift.id}}}]}};
+  assert(stock().legacyPromo && stock().sealed===1);
+  assert(!claim());
+  assert.equal(t.collectPack(stock().next)[0].item,promo.id);
+  reload();
+  assert(stock().legacyPromo && stock().counts.get(promo.id).copies===1);
   ctx.state=prior;
   t.market.exaltedPerDivine=priorRate;
-  console.log("PASS 67 Pack free claim, rollback, protected 1/1, 67 Ex collector value, regular Holofoil, sales and persistence.");
+  console.log("PASS 67 Pack code claim, Legacy promo, rollback, protected 1/1, 67 Ex collector value, regular Holofoil, sales and persistence.");
 }
 // One tile per stack and a separate lock per copy, even at identical times.
 {
@@ -1509,9 +1522,9 @@ assert.equal(pick(1,"binder").last,1);
   assert.match(t.rateSummary(t.packs[2]).join(" "),/Best of 3 on all 10 items.*9–10 guaranteed foils/);
   assert.match(t.rateSummary(t.packs[0],stock())[0],/100 Ex.*185 Ex/);
   for(const p of t.packs){
+    if(p===t.jesterPack)continue;
     const [,rule,rows]=t.rateSummary(p,stock());
     if(p===t.currencyPack){assert.match(rule,/10–11/);continue;}
-    if(p===t.jesterPack){assert.match(rule,/No Special/);continue;}
     if(p.id==="cow"){
       assert.equal(rows[0][1],"8%");
       assert.equal(rows[1][1],"17.2%");
@@ -1926,7 +1939,7 @@ console.log("PASS currency chimes, quantities, pull receipts, value-weighted tra
   assert.equal(stock().counts.get(rare).foil,1);assert.equal(stock().counts.get(rare).copies,1);
   assert.equal(stock().funds.divine,451400000);assert.equal(stock().funds.exalted,40*SCALE);
   assert.equal(stock().claimedBounties.size,2);
-  for(const pack of t.packs.filter(p=>p!==t.currencyPack)){
+  for(const pack of t.packs.filter(p=>p!==t.currencyPack && p!==t.jesterPack)){
     const sig=t.packRateRow(pack);
     assert.doesNotMatch(sig,/≈|1 in /);
     assert.doesNotMatch(t.rateSummary(pack,stock()).join(" "),/≈|1 in /);
@@ -2189,4 +2202,25 @@ console.log("PASS CoW payment, independent 8% threshold, Standard miss, Special 
   }
   assert.equal(t.tableSound("missing",44100),undefined);
 }
+// Open all has built-in sounds for the tear and the card flow. A big pull
+// plays its cue alone, and a replaced sound comes before the filter's own.
+{
+  const from=vault.indexOf("  function pourLoot("),pour=vault.slice(from,vault.indexOf("\n  }",from));
+  assert.deepEqual([...new Set([...pour.matchAll(/(?:effects\.play|chatter)\("(\w+)"/g)].map(m=>m[1]))].sort(),["boom","flick","place","riser","tear"]);
+  assert.match(pour,/alerts\.cue\(star\.pull\.cue\.key\)/);
+  assert.match(pour,/clock<hush\)return/);
+  assert.match(vault,/const cueClip=tier=>cueFile\(tier\).*then\(file=>file \|\| profileAlert/);
+}
+// One slow reply must not replace a filter sound for the rest of the session.
+void (async()=>{
+  const start=vault.indexOf("  const profileAlerts=new Map();"),code=vault.slice(start,vault.indexOf("  // Original chimes remain",start));
+  let asked=0;
+  const load=Function("window","webviewJson","atob",code+"return profileAlert;")({chrome:{webview:{}}},
+    async()=>{if(!asked++)throw Error("slow");return {audio:"AAEC"};},atob);
+  assert.equal(await load(6),null);
+  assert.equal((await load(6)).bytes.byteLength,3);
+  await load(6);
+  assert.equal(asked,2);
+  console.log("PASS Open all keeps its tear and card flow sounds, plays filter or replaced sounds alone, and retries a slow filter sound.");
+})().catch(error=>{console.error(error);process.exitCode=1;});
 console.log("PASS Open all matches single pulls in one save, refuses locked or stale packs, rolls back, opens boxes; auto add, wheel clicks and table sounds.");

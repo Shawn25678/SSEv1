@@ -2848,7 +2848,7 @@ function foldTradeMatcher(text, game = activeGame()) {
     .replace(/#%/g, "#%")
     .replace(/%(\S)/g, "% $1")
     .replace(/\s+/g, " ")
-    .replace(/\+#/g, "#")
+    .replace(game === "poe2" ? /[+-]#/g : /\+#/g, "#")
     .replace(/^\+/, "")
     .trim();
 }
@@ -2858,6 +2858,8 @@ function distinctiveTradePhrase(fold) {
   if (ring) return "bonuses gained from equipped " + ring[1] + " ring";
   if (/additional enemies to be surrounded/.test(fold || "")) return "additional enemies to be surrounded";
   if (/magic utility flasks you use apply/.test(fold || "")) return "magic utility flasks you use apply";
+  if (/^wind skills which can be boosted by elemental ground surfaces have (?:an average )?#% chance/.test(fold || "")) return "wind skills which can be boosted by elemental ground surfaces have #% chance";
+  if (/^wind skills which can be boosted by elemental ground surfaces count as being boosted by/.test(fold || "")) return "wind skills which can be boosted by elemental ground surfaces count as being boosted by";
   if (/utility flasks cannot be used/.test(fold || "")) return "magic utility flasks cannot be used";
   return "";
 }
@@ -3098,6 +3100,101 @@ function localTradeFold(key) {
   return base ? base + " (local)" : "";
 }
 
+// Trade lists some PoE 2 wordings under more than one ID. The item type settles
+// these. Attack weapons roll their own critical hit chance.
+const POE2_STAT_SLOTS = {
+  2375316951: /^weapon\./, 587431675: /^(?!weapon\.)|^weapon\.(?:wand|staff|sceptre)$/,
+  2886964002: /^weapon\.staff$/, 586295982: /^weapon\.wand$/, 3217704906: /^armour\.focus$/,
+};
+const POE2_TEXT_SLOTS = {
+  weapons: /^weapon\./, armour: /^armour\./, jewellery: /^accessory\./, jewel: /^jewel$/, flask: /^flask$/, charm: /^flask\.charm$/,
+};
+const POE2_SLOT_LABEL = /\s*\((weapons|armour|jewellery|jewel|flask|charm|gold piles)\)$/i;
+
+// When the item type cannot settle it, keep every match so trade accepts any.
+function settlePoe2Stat(list, hit, className) {
+  const wording = (row) => String(row.text || "").replace(POE2_SLOT_LABEL, "").replace(/\s+/g, " ").trim().toLowerCase();
+  const same = hit ? list.filter((row, i) => row.type === hit.type && wording(row) === wording(hit) &&
+    list.findIndex((other) => other.id === row.id) === i) : [];
+  if (same.length < 2) return hit;
+  const slot = tradeCategory(className);
+  const fits = !slot ? same : same.filter((row) => {
+    const label = String(row.text || "").match(POE2_SLOT_LABEL)?.[1].toLowerCase();
+    const rule = POE2_TEXT_SLOTS[label] || POE2_STAT_SLOTS[String(row.id).split(".stat_")[1]];
+    return !rule || rule.test(slot);
+  });
+  const rows = fits.length ? fits : same;
+  const first = rows.includes(hit) ? hit : rows[0];
+  const also = rows.filter((row) => row !== first).map((row) => row.id).slice(0, 5);
+  return also.length ? { ...first, also } : first;
+}
+
+// The game rewords a mod to suit its roll: "an additional Curse", "2 metres",
+// "Lose 1% of maximum Life", "Minions Revive 30% slower". Trade keeps one
+// wording, so compare both in the same plain form.
+function loosePoe2Key(fold) {
+  return String(fold || "")
+    .replace(/\b(?:in|within) (?:your |affected |this )?(?:maps?|areas?)\b/g, " ")
+    .replace(/\b(?:your maps|areas with powerful map bosses|area)\b/g, "map")
+    .replace(/\bhave\b/g, "has").replace(/\bare\b/g, "is")
+    .replace(/\ban? additional\b/g, "# additional")
+    .replace(/\bslower\b/g, "faster").replace(/\b(?:lose|recover)\b/g, "gain")
+    .replace(/^# (life|mana|energy shield) gained\b/, "gain # $1")
+    .replace(/\bcauses? bleeding\b/g, "inflict bleeding")
+    .replace(/\bin the last\b/g, "in the past").replace(/\b(?:always|surpassing)\b/g, " ")
+    .replace(/\bunlucky\b/g, "lucky").replace(/\brare or unique enemy\b/g, "rare or unique")
+    .replace(/\bevery second\b/g, "every # second").replace(/# additional aftershock\b/g, "an aftershock")
+    .replace(/^attacks with this weapon penetrate\b/, "hits with this weapon penetrate")
+    // Extra detail the item prints but trade leaves out.
+    .replace(/, lowering total [a-z ]+ by #%$/, "").replace(/\. ?#% to this value when used$/, "")
+    .replace(/\b([a-z]+)ies\b/g, "$1y").replace(/\b([a-z]+(?:ch|sh|ss|x))es\b/g, "$1")
+    .replace(/\b([a-z]{2,}[a-rt-z])s\b/g, (word, stem) => word === "has" ? word : stem)
+    .replace(/\s+/g, " ").trim();
+}
+
+const loosePoe2Books = new WeakMap();
+function loosePoe2Book(index) {
+  let book = loosePoe2Books.get(index);
+  if (book) return book;
+  book = { same: new Map(), sure: new Map() };
+  const add = (map, key, row) => { const list = map.get(key); if (list) list.push(row); else map.set(key, [row]); };
+  for (const [fold, list] of index) {
+    if (/\(local\)$/.test(fold)) continue;
+    const key = loosePoe2Key(fold);
+    // At 100% the game drops the chance and just says what happens.
+    const sure = key.replace(/^#% (?:surpassing )?chance for (.+?) to /, "$1 ")
+      .replace(/(?:\bhas )?#% (?:surpassing |global )?chance to /, "").replace(/^#% of /, "");
+    for (const row of list) {
+      add(book.same, key, row);
+      if (sure !== key && sure.length >= 8 && !/^wind skill/.test(key)) add(book.sure, sure, row);
+    }
+  }
+  loosePoe2Books.set(index, book);
+  return book;
+}
+
+function loosePoe2Stat(index, text, kind, choose) {
+  const key = loosePoe2Key(foldTradeMatcher(text));
+  const book = loosePoe2Book(index);
+  for (const sure of [false, true]) {
+    const rows = (sure ? book.sure : book.same).get(key);
+    const found = rows && choose(rows);
+    const hit = found && { ...found };
+    if (!hit) continue;
+    // Never guess between two IDs that read the same. Accept either.
+    const also = [...new Set(rows.filter((row) => row.type === hit.type && row.id !== hit.id).map((row) => row.id))].slice(0, 5);
+    if (sure) { if (also.length) continue; return { ...hit, aliasAmount: 100 }; }
+    if (also.length) hit.also = also;
+    const lost = (value) => /\b(?:slower|lose)\b/i.test(value);
+    const count = String(text).match(/(\d+(?:\.\d+)?) additional\b/i);
+    const next = { ...hit, flipped: lost(text) !== lost(hit.text) };
+    if (/# additional\b/i.test(hit.text) && !count && /\ban? additional\b/i.test(text) && hit.text.split("#").length === 2) next.aliasAmount = 1;
+    else if (!hit.text.includes("#") && count) next.aliasAmount = Number(count[1]);
+    return next;
+  }
+  return null;
+}
+
 function findTradeStat(index, text, kind, extra) {
   if (!index?.size) return null;
   const poe1 = activeGame() === "poe1";
@@ -3121,15 +3218,23 @@ function findTradeStat(index, text, kind, extra) {
         const category = tradeCategory(extra?.className);
         const hits = rows.filter(row => Array.isArray(categories(row)) && categories(row).some(name =>
           name === extra?.className || (category && tradeCategory(name) === category)));
-        return hits.length && hits.every(row => row.id === hits[0].id) ? hits[0] : null;
+        if (hits.length && hits.every(row => row.id === hits[0].id)) return hits[0];
       }
     }
   }
   const tagged = !poe1 && (kind === "desecrated" || kind === "crafted");
-  const numbers = poe1 ? tradeNumberTokens(text).map(Number) : [];
+  const numbers = tradeNumberTokens(text).map(Number);
   const pick = (list) => {
-    if (tagged) return list?.find(row => row.type === kind) || null;
-    if (!poe1 || !list?.length) return pickTradeStat(list, kind, statOnly);
+    if (tagged) return settlePoe2Stat(list || [], list?.find(row => row.type === kind) || null, extra?.className);
+    if (!list?.length) return null;
+    if (!poe1) {
+      // Some mods differ only by a fixed number, such as "every 4 seconds".
+      const fits = list.length < 2 ? [] : list.map(row => ({ row, tokens: tradeNumberTokens(row.text) }))
+        .filter(({ tokens }) => tokens.length !== numbers.length || tokens.every((token, i) => token === "#" || Number(token) === numbers[i]))
+        .sort((a, b) => b.tokens.filter(token => token !== "#").length - a.tokens.filter(token => token !== "#").length);
+      const rows = fits.length ? fits.map(({ row }) => row) : list;
+      return settlePoe2Stat(rows, pickTradeStat(rows, kind, statOnly), extra?.className);
+    }
     const scored = [];
     for (const row of list) {
       const tokens = tradeNumberTokens(row.text);
@@ -3152,6 +3257,10 @@ function findTradeStat(index, text, kind, extra) {
     const hit = pick(index.get(key));
     if (hit) return hit;
   }
+  if (!poe1) {
+    const hit = loosePoe2Stat(index, text, kind, pick);
+    if (hit) return hit;
+  }
   if (tagged) return null;
   if (poe1 && keys[0] === "bathed in the blood of # sacrificed in the name of mazcotl") {
     // Trade still indexes the renamed Mazcotl variant under Ahuana.
@@ -3165,6 +3274,9 @@ function findTradeStat(index, text, kind, extra) {
   let bestLocal = false;
   for (const [fold, list] of index) {
     const local = /\(local\)\s*$/i.test(fold);
+    // Never drop the condition from a PoE 2 mod, such as "while Shocked".
+    if (!poe1 && keys.some((key) => key.startsWith(fold + " ") &&
+      /^(?:if|while|when|during|per|with|against|for|on|from|until|after|of)\b/.test(key.slice(fold.length + 1)))) continue;
     if (keys.some((key) => fold === key || (key.length >= 12 && (fold.startsWith(key + " ") || key.startsWith(fold + " "))))) {
       const hit = pick(list);
       if (hit && (fold.length > bestLen || (fold.length === bestLen && preferLocal && local && !bestLocal))) {
@@ -3332,6 +3444,23 @@ async function ensureTradeStats() {
   return tradeStatWait[game];
 }
 
+// Reading a PoE 2 item needs the catalogue. Load it once at startup, and give
+// the first price check a moment to have it.
+let poe2StatsWarm = false;
+function warmPoe2Stats() {
+  if (poe2StatsWarm || standaloneBeta || activeGame() !== "poe2" || !window.chrome?.webview) return;
+  poe2StatsWarm = true;
+  void ensureTradeStats();
+}
+let poe2StatsWaitAfter = 0;
+function poe2StatsReady() {
+  if (activeGame() !== "poe2" || tradeStatIndexes.poe2 || !window.chrome?.webview) return null;
+  // If trade is down, do not hold up every price check.
+  if (Date.now() < poe2StatsWaitAfter) return null;
+  poe2StatsWaitAfter = Date.now() + 60000;
+  return Promise.race([ensureTradeStats(), new Promise((resolve) => setTimeout(resolve, 1500))]);
+}
+
 function isTradeableRoll(text, kind, extra) {
   const t = stripAdvancedRanges(parseAffixStrings(String(text || ""))).trim();
   if (/^\d+\s+uses? remaining$/i.test(t)) return false;
@@ -3369,7 +3498,9 @@ function parseRollHit(hit) {
 }
 
 function parseRollSpan(raw) {
-  const t = parseAffixStrings(String(raw || ""));
+  let t = parseAffixStrings(String(raw || ""));
+  // A fixed PoE 2 number changed by corruption is copied as "+50(60)".
+  if (activeGame() === "poe2") t = t.replace(/(\d)\(\s*(-?\d+(?:\.\d+)?)\s*\)/g, "$1($2-$2)");
   const hits = [...t.matchAll(/(-?\d+(?:\.\d+)?)\s*\(\s*(-?\d+(?:\.\d+)?)\s*[-–—]\s*(-?\d+(?:\.\d+)?)\s*\)/g)];
   const first = parseRollHit(hits[0]);
   if (!first) return null;
@@ -3624,7 +3755,20 @@ function mapByTier(fromTiers, value, toTiers) {
   return t.lo + pos.u * (t.hi - t.lo);
 }
 
+/** Decimal places a PoE 2 roll needs, so 9.8 on an (8-12) mod is not searched as 10. */
+function poe2RollDecimals(roll) {
+  const nums = [roll?.lo, roll?.hi, roll?.spanLo, roll?.spanHi, roll?.value, ...(roll?.extra || []).map((ex) => ex?.value)];
+  for (const t of parseSpanTiers(roll?.spanTiers)) nums.push(t.lo, t.hi);
+  return Math.max(0, ...nums.map((n) => Number.isFinite(n) ? [0, 1, 2].find((d) => Math.abs(n * 10 ** d - Math.round(n * 10 ** d)) < 0.001) ?? 2 : 0));
+}
+
+function rollStep(roll) {
+  if (activeGame() === "poe2") return ["1", "0.1", "0.01"][poe2RollDecimals(roll)];
+  return rollUsesDecimals(roll) ? "0.1" : "1";
+}
+
 function rollUsesDecimals(roll) {
+  if (activeGame() === "poe2") return poe2RollDecimals(roll) > 0;
   const nums = [roll?.lo, roll?.hi, roll?.spanLo, roll?.spanHi];
   for (const t of parseSpanTiers(roll?.spanTiers)) nums.push(t.lo, t.hi);
   return nums.some((n) => Number.isFinite(n) && Math.abs(n - Math.round(n)) > 0.001);
@@ -3632,6 +3776,7 @@ function rollUsesDecimals(roll) {
 
 function snapRollNum(n, roll) {
   if (!Number.isFinite(n)) return n;
+  if (activeGame() === "poe2") return Number(n.toFixed(poe2RollDecimals(roll)));
   return rollUsesDecimals(roll) ? Math.round(n * 10) / 10 : Math.round(n);
 }
 
@@ -3945,8 +4090,32 @@ function expandRollSpan(row, ctx, siblings) {
 }
 
 function expandRollSpans(rows, ctx) {
-  for (const row of rows || []) expandRollSpan(row, ctx, siblingRolls(rows, row));
+  for (const row of rows || []) reachActualRoll(expandRollSpan(row, ctx, siblingRolls(rows, row)), ctx);
   return rows;
+}
+
+/** Corrupting a PoE 2 item can push a roll past its printed range. Stretch the slider to reach it. */
+function reachActualRoll(row, ctx) {
+  if (activeGame() !== "poe2" || !row || row.flatAvg) return row;
+  // Added elemental damage on weapons picks whole tiers, so its ranges stay as they are.
+  if (rollUsesTierSnap(row, ctx)) return row;
+  // Remember a unique's lowered roll, so its search can leave out copies with a normal one.
+  if (ctx?.corrupted === true && (row.unique || /unique/i.test(String(ctx.rarity || ""))) && row.value < row.lo &&
+    (row.extra || []).every((ex) => ex.value === row.value && ex.lo === row.lo)) row.belowRange = true;
+  for (const part of [row, ...(Array.isArray(row.extra) ? row.extra : [])]) {
+    const value = part.value;
+    if (!Number.isFinite(value) || !Number.isFinite(part.spanLo) || !Number.isFinite(part.spanHi)) continue;
+    const tiers = parseSpanTiers(part.spanTiers);
+    const nearest = tiers[tierPos(tiers, value)?.i];
+    if (nearest) {
+      nearest.lo = Math.min(nearest.lo, value);
+      nearest.hi = Math.max(nearest.hi, value);
+      part.spanTiers = tiers;
+    }
+    part.spanLo = Math.min(part.spanLo, value);
+    part.spanHi = Math.max(part.spanHi, value);
+  }
+  return row;
 }
 
 function applyRollSpan(row, raw) {
@@ -3999,6 +4168,17 @@ function tradeStatVariable(raw, statText) {
         tokens.every((token, i) => token === "#" || Number(token) === Number(numbers[i]))) {
       const value = Number(numbers[variableAt]);
       if (Number.isFinite(value)) return value;
+    }
+  }
+  if (activeGame() === "poe2") {
+    const tokens = tradeNumberTokens(stat);
+    const numbers = tradeNumberTokens(raw).map(Number);
+    if (tokens.some((token) => token !== "#") && tokens.length === numbers.length &&
+        tokens.every((token, i) => token === "#" || Number(token) === numbers[i])) {
+      // Trade compares the average when a mod rolls more than one number.
+      const rolled = numbers.filter((_, i) => tokens[i] === "#");
+      const average = rolled.reduce((sum, n) => sum + n, 0) / rolled.length;
+      return rolled.every(Number.isInteger) ? Math.floor(average) : average;
     }
   }
   const literals = new Set([...stat.matchAll(/\d+(?:\.\d+)?/g)].map((m) => m[0]));
@@ -4093,8 +4273,9 @@ function mapRollsToTradeFilters(rolls, index, exact = false, extra = {}) {
     }
     if (!hit?.id || (viscera && !/^(?:implicit|explicit)\./.test(String(hit.id)))) continue;
     extra.matched?.add(roll);
-    const inverted = invertedTradeRoll(raw);
+    const inverted = invertedTradeRoll(raw) || hit.flipped === true;
     const row = grouped.get(hit.id) || { id: hit.id, text, n: 0, option: String(hit.id).includes("|") };
+    if (hit.also) row.also = hit.also;
     row.n += 1;
     const passiveCount = poe1 && kind === "enchant" ? clusterPassiveCount(text) : null;
     if (passiveCount != null) {
@@ -4107,11 +4288,14 @@ function mapRollsToTradeFilters(rolls, index, exact = false, extra = {}) {
       grouped.set(hit.id, row);
       continue;
     }
-    if (poe1 && !hit.text.includes("#")) {
+    // A mod with no variable number is either on the item or not.
+    if (!hit.text.includes("#") && hit.aliasAmount == null) {
       grouped.set(hit.id, row);
       continue;
     }
-    const variable = hit.aliasAmount ?? tradeStatVariable(raw, hit.text);
+    let variable = hit.aliasAmount ?? tradeStatVariable(raw, hit.text);
+    // Follow the slider when the mod's only rolled number has moved.
+    if (!poe1 && variable != null && variable === Number(roll?.value) && Number.isFinite(roll?.wantMin)) variable = Number(roll.wantMin);
     let amount = variable != null
       ? (inverted && variable > 0 ? -variable : variable)
       : Number.isFinite(roll?.wantMin)
@@ -4120,13 +4304,18 @@ function mapRollsToTradeFilters(rolls, index, exact = false, extra = {}) {
     if (!Number.isFinite(amount) && Number.isFinite(roll?.wantMin)) amount = Number(roll.wantMin);
     if (!Number.isFinite(amount)) amount = firstClipboardRoll(raw, inverted);
     if (inverted && Number.isFinite(amount) && amount > 0) amount = -amount;
-    if (Number.isFinite(amount)) amount = snapRollNum(amount, roll);
+    if (Number.isFinite(amount)) amount = !poe1 && variable != null ? Math.floor(amount * 100 + 0.001) / 100 : snapRollNum(amount, roll);
+    if (!poe1 && roll?.belowRange && !hit.text.startsWith("-#")) {
+      const want = Number.isFinite(roll.wantMin) ? Number(roll.wantMin) : Number(roll.value);
+      if (want < roll.lo && Math.abs(amount) === Math.abs(want)) row.below = snapRollNum(roll.lo - Number(rollStep(roll)), roll);
+    }
+    if (!poe1 && hit.text.startsWith("-#")) amount = Math.abs(amount);
     if (Number.isFinite(amount)) {
       if (poe1 && hit.id.endsWith(".stat_3917489142") && isPoe1ItemRarityAffix(roll)) {
         rarityAffixCount += 1;
         rarityAffixTotal += amount;
       }
-      if (poe1 && timelessJewelSeedStat(hit)) {
+      if (poe1 ? timelessJewelSeedStat(hit) : /\.stat_3418580811\|\d+$/.test(hit.id)) {
         row.min = amount;
         row.max = amount;
       } else if (inverted) {
@@ -4148,11 +4337,17 @@ function mapRollsToTradeFilters(rolls, index, exact = false, extra = {}) {
   }
   return rows.map((row) => {
     const next = { id: row.id };
+    if (row.also) next.also = row.also;
     if (activeGame() === "poe1" && /^Added Small Passive Skills Grant:/i.test(row.text || "")) return next;
     if (row.option && row.n > 1) next.min = row.n;
     else {
       if (Number.isFinite(row.min)) next.min = row.min;
       if (Number.isFinite(row.max)) next.max = row.max;
+      // Lowered by corruption: stop just short of the normal range.
+      if (Number.isFinite(row.below) && row.n === 1) {
+        if (Number.isFinite(row.min)) next.max = row.below;
+        else next.min = -row.below;
+      }
     }
     return next;
   });
@@ -7696,10 +7891,61 @@ function isPoe1MapRuleLine(text, className) {
   return isPoe1Map(className) && /^(?:area (?:contains|has|is)|monsters|players)\b/i.test(text);
 }
 
+// The current trade catalogue has a filter for exactly this wording.
+function poe2KnownMod(text) {
+  const index = activeGame() === "poe2" ? tradeStatIndexes.poe2 : null;
+  if (!index) return false;
+  const fold = foldTradeMatcher(text);
+  if (foldKeyVariants(fold).some((key) => index.has(key))) return true;
+  const loose = loosePoe2Key(fold), book = loosePoe2Book(index);
+  return loose.length >= 8 && (book.same.has(loose) || book.sure.has(loose));
+}
+
+// PoE 2 copies long mods over several lines, but trade has one filter for the
+// whole mod. Put those lines back together before reading them.
+function joinPoe2ModLines(block) {
+  if (activeGame() !== "poe2") return block;
+  // Named rolls carry their range too, such as Vorana(Vorana-Olroth).
+  const lines = String(block || "").split("\n").map((line) => line.trim()
+    .replace(/([a-z])\([A-Z][A-Za-z' ]*[-–—][A-Z][A-Za-z' ]*\)/g, "$1"));
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\[?.*wind skills\]? which can be boosted by .*have:$/i.test(lines[i])) {
+      const grounds = [];
+      while (/\bchance to count as being boosted by\b/i.test(lines[i + 1] || "")) grounds.push(lines[++i]);
+      const line = poe2WindGroundLine(grounds);
+      if (line) out.push(line);
+      continue;
+    }
+    let size = 1;
+    for (let n = Math.min(4, lines.length - i); n > 1 && size === 1; n--) {
+      const part = lines.slice(i, i + n);
+      if (part.every((line) => line && !/^\{|\buses? remaining$/i.test(line)) && poe2KnownMod(part.join(" "))) size = n;
+    }
+    out.push(lines.slice(i, i + size).join(" "));
+    i += size - 1;
+  }
+  return out.join("\n");
+}
+
+// The Taming rolls a chance for each ground, but trade filters their average.
+// Round down so the item always matches its own search.
+function poe2WindGroundLine(lines) {
+  const rolls = lines.map((line) => parseAffixStrings(line)
+    .match(/^(\d+(?:\.\d+)?)(?:\((\d+(?:\.\d+)?)\s*[-–—]\s*(\d+(?:\.\d+)?)\))?% chance to count as being boosted by (\w+) Ground/i)).filter(Boolean);
+  if (!rolls.length) return "";
+  const average = (at) => Math.floor(rolls.reduce((sum, roll) => sum + Number(roll[at]), 0) / rolls.length);
+  const range = rolls.every((roll) => roll[2]) ? "(" + average(2) + "-" + average(3) + ")" : "";
+  const names = rolls.map((roll) => roll[4]);
+  const list = names.length > 1 ? names.slice(0, -1).join(", ") + " and " + names.at(-1) : names[0];
+  return "Wind Skills which can be boosted by Elemental Ground Surfaces have " + (names.length > 1 ? "an average " : "") +
+    average(1) + range + "% chance to count as being boosted by " + list + " Ground";
+}
+
 function poe2FixedRoll(text) {
   if (activeGame() !== "poe2" || /[\d%+]/.test(text)) return false;
   const key = text.toLowerCase().replace(/\s*\((?:implicit|enchant|crafted|fractured|desecrated|rune)\)\s*$/, "");
-  return key === "bleeding you inflict is aggravated" || !!poe2Items?.fixed.has(key) || !!tradeStatIndexes.poe2?.has(key);
+  return key === "bleeding you inflict is aggravated" || !!poe2Items?.fixed.has(key) || poe2KnownMod(text);
 }
 
 function isFlavourLine(raw, extra) {
@@ -8327,8 +8573,9 @@ function parseClipboardMods(blocks, rarity, corrupted, itemName = "", itemBase =
   let afterFooter = false;
   let ravenTouched = false;
   let itemFractured = false;
-  for (const block of blocks || []) {
+  for (const part of blocks || []) {
     if (afterFooter) break;
+    const block = joinPoe2ModLines(part);
     if (isFlavourBlock(block, context)) continue;
     let sectionKind = "explicit";
     let sectionSlot = "";
@@ -8393,7 +8640,8 @@ function parseClipboardMods(blocks, rarity, corrupted, itemName = "", itemBase =
         sawHeader = true;
         continue;
       }
-      if (/^(requirements|sockets|item level|quality|armour|evasion rating|energy shield|ward|stack size|level:|str:|dex:|int:|note:|requires:)/i.test(rawLine)) continue;
+      if (/^(requirements|sockets|item level|quality|armour|evasion rating|energy shield|ward|stack size|level:|str:|dex:|int:|note:|requires:)/i.test(rawLine) &&
+          !(activeGame() === "poe2" && (poe2KnownMod(rawLine) || /^(?:armour|evasion rating|energy shield|ward)\b[^:]*$/i.test(rawLine)))) continue;
       if (isRavenTouchedLine(rawLine)) {
         ravenTouched = true;
         continue;
@@ -8432,8 +8680,8 @@ function parseClipboardMods(blocks, rarity, corrupted, itemName = "", itemBase =
       if (poe1VisceraCategory(rawLine)) continue;
       const tagged = kindFromLineTag(rawLine);
       if (!(activeGame() === "poe1" && (sawHeader || /^Added Small Passive Skills (?:also )?Grant:/i.test(rawLine))) &&
-          !tagged && /:\s/.test(rawLine) && !/^[+\-\d({]/.test(rawLine) && !isGrantedSkillRoll(rawLine) && !poe2FixedRoll(parseAffixStrings(rawLine))) continue;
-      if (rawLine.length > 160) continue;
+          !tagged && /:\s/.test(rawLine) && !/^[+\-\d({]/.test(rawLine) && !isGrantedSkillRoll(rawLine) && !poe2FixedRoll(parseAffixStrings(rawLine)) && !poe2KnownMod(rawLine)) continue;
+      if (rawLine.length > 160 && !poe2KnownMod(rawLine)) continue;
       const lineKind = tagged || sectionKind;
       const kind = corruptedJewel && lineKind === "implicit" ? "corrupt" : lineKind;
       const fractured = lineHasFracturedTag(rawLine) || (sawHeader && sectionFractured);
@@ -8548,7 +8796,7 @@ function stripAdvancedRanges(text) {
 
 function isUsefulRoll(text, kind, extra) {
   const t = stripReminderText(stripAdvancedRanges(parseAffixStrings(String(text || ""))).trim());
-  if (!t || t.length > 160) return false;
+  if (!t || t.length > 160 && !poe2KnownMod(t)) return false;
   if (activeGame() === "poe1" && poe1EldritchItemMarker(t)) return false;
   if (/^(shaper|elder|crusader|hunter|redeemer|warlord)\s+item$/i.test(t)) return false;
   if (/^\([^()]{8,}\)$/.test(t)) return false;
@@ -8569,11 +8817,11 @@ function isUsefulRoll(text, kind, extra) {
   if (/^\d+\s+uses? remaining$/i.test(t)) return false;
   if (/flask/i.test(String(extra?.className || "")) && isFlaskBaseEffectLine(t)) return false;
   // Charge state is not a trade filter
-  if (/^consumes\b.+\bcharges?\b/i.test(t)) return false;
+  if (/^consumes\b.+\bcharges?\b/i.test(t) && !poe2KnownMod(t)) return false;
   if (/^currently has\b.+\bcharges?\b/i.test(t)) return false;
   if (/^\{/.test(t)) return false;
   if (!isBaseModKind(kind)) {
-    if (/^has\b.*\b(charm slot|socketable)/i.test(t)) return false;
+    if (/^has\b.*\b(charm slot|socketable)/i.test(t)) return !/belt/i.test(String(extra?.className || "")) && poe2KnownMod(t);
     if (/socketable/i.test(t) && !/per socket/i.test(t)) return false;
     if (/flask recovery applied instantly/i.test(t)) return false;
     if (/^grants skill/i.test(t)) return false;
@@ -9218,8 +9466,14 @@ function rollKindClass(roll) {
   return cls;
 }
 
+// PoE 2 timeless jewels search for their exact number, so they have no slider.
+function isPoe2SeedRoll(roll) {
+  return activeGame() === "poe2" && /\bPassives in radius are Conquered by the /i.test(String(roll?.text || ""));
+}
+
 function overlayModText(roll) {
   const text = String(roll?.text || "");
+  if (isPoe2SeedRoll(roll)) return text.replace(/ (?=Passives in radius are Conquered|Desecration makes this item)/g, " · ");
   if (isGrantedSkillRoll(text)) return text.replace(/^grants skill:\s*/i, "").trim();
   return text;
 }
@@ -9227,6 +9481,7 @@ function overlayModText(roll) {
 function formatRollNum(n, step) {
   if (!Number.isFinite(n)) return "";
   if (step === "0.1") return String(Math.round(n * 10) / 10);
+  if (step === "0.01") return String(Math.round(n * 100) / 100);
   return String(Math.round(n));
 }
 
@@ -9359,8 +9614,28 @@ function overlaySliderValue(roll) {
   return snapRollNum(Math.min(hi, Math.max(lo, v)), roll);
 }
 
+/** PoE 2 shows the item's own numbers until a slider moves, then the exact minimum it was moved to. */
+function poe2ShownRoll(roll, extra) {
+  if (activeGame() !== "poe2" || rollUsesTierSnap(roll)) return NaN;
+  const driver = sliderDriver(roll).extra;
+  const w = Number.isFinite(roll?.wantMin) ? Number(roll.wantMin) : Number(roll?.value);
+  const moved = driver ? Number.isFinite(driver.wantMin) : w !== Number(roll?.value);
+  if (!moved) return snapRollNum(Number((extra || roll)?.value ?? NaN), roll);
+  const lo = Number(roll.spanLo);
+  const hi = Number(roll.spanHi);
+  if (driver) {
+    if (extra === driver) return snapRollNum(Number(driver.wantMin), roll);
+    if (extra || parseSpanTiers(driver.spanTiers).length) return NaN;
+    const from = Number(driver.spanLo);
+    return snapRollNum(lo + ((Number(driver.wantMin) - from) / (Number(driver.spanHi) - from)) * (hi - lo), roll);
+  }
+  return extra || !(hi > lo) ? NaN : snapRollNum(Math.min(hi, Math.max(lo, w)), roll);
+}
+
 function extraLiveValue(roll, extra) {
   if (roll?.flatAvg) return overlayLiveValue(roll);
+  const shown = poe2ShownRoll(roll, extra);
+  if (Number.isFinite(shown)) return shown;
   const extraTiers = parseSpanTiers(extra?.spanTiers);
   const pos = overlayDivPos(roll);
   if (Number.isFinite(pos) && extraTiers.length) {
@@ -9391,6 +9666,8 @@ function overlayLiveValue(roll) {
     if (Number.isFinite(w)) return snapRollNum(w, roll);
     return snapRollNum(Number(roll.value), roll);
   }
+  const shown = poe2ShownRoll(roll);
+  if (Number.isFinite(shown)) return shown;
   const pos = overlayDivPos(roll);
   const first = parseSpanTiers(roll?.spanTiers);
   if (Number.isFinite(pos) && first.length) {
@@ -9445,7 +9722,8 @@ function overlayModValuesHtml(roll) {
   const extras = Array.isArray(roll.extra) ? roll.extra : [];
   const values = [n, ...extras.map((ex) => extraLiveValue(roll, ex))];
   const rid = Number.isInteger(roll.rid) && roll.rid > 0 ? String(roll.rid) : "";
-  const step = rollUsesDecimals(roll) ? "0.1" : "1";
+  const step = rollStep(roll);
+  const stepAttr = activeGame() === "poe2" && step !== "1" ? ` data-roll-step="${step}"` : "";
   const re = /([+-]?)(\d+(?:\.\d+)?)/g;
   let out = "";
   let last = 0;
@@ -9461,7 +9739,7 @@ function overlayModValuesHtml(roll) {
       const tiers = encodeSpanTiers(parseSpanTiers(roll.spanTiers));
       const tierAttr = tiers ? ` data-span-tiers="${esc(tiers)}"` : "";
       const signAttr = signed ? ` data-signed="1"` : "";
-      out += `<b data-roll-live="${esc(rid)}" data-span-lo="${lo}" data-span-hi="${hi}"${tierAttr}${signAttr}>${esc(shown)}</b>`;
+      out += `<b data-roll-live="${esc(rid)}" data-span-lo="${lo}" data-span-hi="${hi}"${tierAttr}${signAttr}${stepAttr}>${esc(shown)}</b>`;
     } else {
       const ex = extras[i - 1];
       const elo = Number.isFinite(ex?.spanLo) ? Number(ex.spanLo) : Number(ex?.lo);
@@ -9469,7 +9747,7 @@ function overlayModValuesHtml(roll) {
       const tiers = encodeSpanTiers(parseSpanTiers(ex?.spanTiers));
       const tierAttr = tiers ? ` data-span-tiers="${esc(tiers)}"` : "";
       const signAttr = signed ? ` data-signed="1"` : "";
-      out += `<b data-roll-extra="${esc(rid)}" data-extra-lo="${elo}" data-extra-hi="${ehi}"${tierAttr}${signAttr}>${esc(shown)}</b>`;
+      out += `<b data-roll-extra="${esc(rid)}" data-extra-lo="${elo}" data-extra-hi="${ehi}"${tierAttr}${signAttr}${stepAttr}>${esc(shown)}</b>`;
     }
     last = hit.index + hit[0].length;
     i += 1;
@@ -11238,6 +11516,13 @@ function tradeSiteQuery(drop, filters) {
       return next;
     });
   const stats = [{ type: "and", filters: statsRows }];
+  // The same wording can have two IDs. Accept a listing with either.
+  for (const row of filters || []) {
+    const at = row.also?.length ? statsRows.findIndex((next) => next.id === row.id) : -1;
+    if (at < 0) continue;
+    const [first] = statsRows.splice(at, 1);
+    stats.push({ type: "count", value: { min: 1 }, filters: [row.id, ...row.also].map((id) => ({ ...first, id })) });
+  }
   if (wantsRavenTouched(drop)) {
     stats.push({
       type: "count",
@@ -11643,6 +11928,7 @@ function priceOverlayHtml(log, drop) {
     return `<span class="price-overlay-q-edit"><input type="text" inputmode="decimal" pattern="[0-9.]*" autocomplete="off" spellcheck="false" class="price-overlay-q-input" min="0" max="99999" value="${esc(shown)}" data-span-rid="${roll.rid}" data-span-dec="${rollUsesDecimals(roll) ? "1" : "0"}" ${mark} /></span>`;
   }
   function rollSpanHtml(roll) {
+    if (isPoe2SeedRoll(roll)) return "";
     if (rollIsRuneMod(roll) || (activeGame() === "poe1" && isClusterGrantEnchant(roll))) return "";
     if (roll?.flatAvg) return "";
     const d = sliderDriver(roll);
@@ -11657,7 +11943,7 @@ function priceOverlayHtml(log, drop) {
     const inMin = divs ? 0 : lo;
     const inMax = divs ? (flat ? n - 1 : n) : hi;
     const inVal = Number.isFinite(clamped) ? clamped : divs ? 0 : lo;
-    const step = flat ? "1" : divs ? "0.01" : String(lo).includes(".") || String(hi).includes(".") || String(inVal).includes(".") ? "0.1" : "1";
+    const step = flat ? "1" : divs ? "0.01" : activeGame() === "poe2" ? rollStep(roll) : String(lo).includes(".") || String(hi).includes(".") || String(inVal).includes(".") ? "0.1" : "1";
     const w = Number(hi) - Number(lo) > 0 ? Number(hi) - Number(lo) : 1;
     const t0 = rollHasAffixTiers(roll) && Number(roll.tier) > 0 ? Number(roll.tier) : "";
     const v0 = Number.isFinite(inVal) ? inVal : Number.isFinite(roll.value) ? Number(roll.value) : lo;
@@ -12116,10 +12402,10 @@ function paintOverlaySpanLive(input) {
   const driverTiers = parseSpanTiers(input.dataset.spanTiers);
   const divs = Number(input.dataset.spanDivs);
   const u = Number.isFinite(min) && Number.isFinite(max) && max > min ? (value - min) / (max - min) : 0;
-  function showAt(n, lo, hi, signed) {
+  function showAt(n, lo, hi, signed, step) {
     return formatSignedRollNum(
       n,
-      String(lo).includes(".") || String(hi).includes(".") ? "0.1" : "1",
+      step || (String(lo).includes(".") || String(hi).includes(".") ? "0.1" : "1"),
       !!signed
     );
   }
@@ -12128,11 +12414,11 @@ function paintOverlaySpanLive(input) {
     const signed = el.dataset.signed === "1";
     if (divs > 1 && lineTiers.length) {
       const n = divToDamage(lineTiers, value);
-      if (Number.isFinite(n)) return showAt(n, elo, ehi, signed);
+      if (Number.isFinite(n)) return showAt(n, elo, ehi, signed, el.dataset.rollStep);
     }
     const n = mapByTier(driverTiers, value, lineTiers);
-    if (Number.isFinite(n)) return showAt(n, elo, ehi, signed);
-    if (ehi > elo) return showAt(elo + u * (ehi - elo), elo, ehi, signed);
+    if (Number.isFinite(n)) return showAt(n, elo, ehi, signed, el.dataset.rollStep);
+    if (ehi > elo) return showAt(elo + u * (ehi - elo), elo, ehi, signed, el.dataset.rollStep);
     return "";
   }
   for (const el of scope ? scope.querySelectorAll("[data-roll-live]") : []) {
@@ -12149,7 +12435,7 @@ function paintOverlaySpanLive(input) {
     const ehi = Number(el.dataset.extraHi);
     const text = mapped(el, elo, ehi);
     if (text) el.textContent = text;
-    else if (ehi > elo) el.textContent = showAt(elo + u * (ehi - elo), elo, ehi, el.dataset.signed === "1");
+    else if (ehi > elo) el.textContent = showAt(elo + u * (ehi - elo), elo, ehi, el.dataset.signed === "1", el.dataset.rollStep);
   }
   const em = host.querySelector("em");
   if (em) em.textContent = shown;
@@ -12742,17 +13028,22 @@ function handleAppHotkey(msg) {
   }
   if (msg?.action === "log-item" || msg?.action === "price-item") {
     const mode = msg.action === "price-item" ? "price" : "log";
-    try {
-      ingestClipboardItem(msg.text || "", mode);
-    } catch (error) {
-      console.error("SSE item hotkey failed", error);
-      if (mode === "price") {
-        const detail = String(error?.message || error || "Unknown error").replace(/\s+/g, " ").slice(0, 180);
-        overlayNotice("Could not open this item (" + detail + ").");
-      } else {
-        showToast("Could not read this item. Try the hotkey again.");
+    const read = () => {
+      try {
+        ingestClipboardItem(msg.text || "", mode);
+      } catch (error) {
+        console.error("SSE item hotkey failed", error);
+        if (mode === "price") {
+          const detail = String(error?.message || error || "Unknown error").replace(/\s+/g, " ").slice(0, 180);
+          overlayNotice("Could not open this item (" + detail + ").");
+        } else {
+          showToast("Could not read this item. Try the hotkey again.");
+        }
       }
-    }
+    };
+    const wait = poe2StatsReady();
+    if (wait) void wait.then(read);
+    else read();
   }
 }
 
@@ -17709,6 +18000,7 @@ function onBetaClick(event) {
 function render() {
   if (standaloneBeta) return renderBeta();
   ensurePoe2Items();
+  warmPoe2Stats();
   if (ui.view === "cards" && !cardsEnabled()) ui.view = activeGame()==="poe1" ? "econ" : "dash";
   manageCardClock();
   globalThis.SSEVault?.refresh();

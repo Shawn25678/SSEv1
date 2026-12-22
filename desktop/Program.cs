@@ -1799,7 +1799,7 @@ sealed class TrackerWindow : Form
         }
     }
 
-    sealed record RollFilter(string Id, double? Min, double? Max = null, string? Option = null);
+    sealed record RollFilter(string Id, double? Min, double? Max = null, string? Option = null, string? Also = null);
 
     static readonly Dictionary<string, string> EquipTradeIds = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -1940,6 +1940,7 @@ sealed class TrackerWindow : Form
             ? ":roll:" + string.Join("|", mapped.Select(f =>
             {
                 var id = f.Id;
+                if (f.Also is string also) id += "+" + also;
                 if (f.Option is string option) id += "=" + Uri.EscapeDataString(option);
                 if (f.Min is double lo) id += ">" + lo.ToString("G", System.Globalization.CultureInfo.InvariantCulture);
                 if (f.Max is double hi) id += "<" + hi.ToString("G", System.Globalization.CultureInfo.InvariantCulture);
@@ -2047,7 +2048,13 @@ sealed class TrackerWindow : Form
                     row.TryGetProperty("option", out var optionEl) && optionEl.ValueKind == JsonValueKind.String
                     ? optionEl.GetString() : null;
                 if (option is { Length: > 120 } || option?.Any(char.IsControl) == true) continue;
-                list.Add(new RollFilter(fid, min, max, option));
+                // Some PoE 2 wordings have more than one stat ID. Accept any of them.
+                var also = !poe1 && !equip && row.TryGetProperty("also", out var alsoEl) && alsoEl.ValueKind == JsonValueKind.Array
+                    ? string.Join(",", alsoEl.EnumerateArray()
+                        .Select(el => el.ValueKind == JsonValueKind.String ? el.GetString() ?? "" : "")
+                        .Where(x => x != fid && Regex.IsMatch(x, @"^[a-z]{4,12}\.[a-z0-9_]{4,60}(?:\|\d{1,8})?$")).Distinct().Take(5))
+                    : "";
+                list.Add(new RollFilter(fid, min, max, option, also.Length > 0 ? also : null));
             }
         }
         if (root.TryGetProperty("filtersJson", out var jsonEl) && jsonEl.ValueKind == JsonValueKind.String)
@@ -2364,25 +2371,27 @@ sealed class TrackerWindow : Form
         {
             var arr = new JsonArray();
             foreach (var filter in filters)
-            {
-                if (EquipTradeIds.ContainsKey(filter.Id)) continue;
-                var obj = new JsonObject { ["id"] = filter.Id, ["disabled"] = false };
-                JsonObject? value = null;
-                if (filter.Min is double min)
-                {
-                    if (relax && min > 0) min = Math.Floor(min * 0.9);
-                    value = new JsonObject { ["min"] = min };
-                }
-                if (filter.Max is double max)
-                {
-                    if (relax && max < 0) max = Math.Ceiling(max * 0.9);
-                    value ??= new JsonObject();
-                    value["max"] = max;
-                }
-                if (value is not null) obj["value"] = value;
-                arr.Add(obj);
-            }
+                if (filter.Also is null && !EquipTradeIds.ContainsKey(filter.Id)) arr.Add(StatFilter(filter, filter.Id));
             return arr;
+        }
+
+        JsonObject StatFilter(RollFilter filter, string id)
+        {
+            var obj = new JsonObject { ["id"] = id, ["disabled"] = false };
+            JsonObject? value = null;
+            if (filter.Min is double min)
+            {
+                if (relax && min > 0) min = Math.Floor(min * 0.9);
+                value = new JsonObject { ["min"] = min };
+            }
+            if (filter.Max is double max)
+            {
+                if (relax && max < 0) max = Math.Ceiling(max * 0.9);
+                value ??= new JsonObject();
+                value["max"] = max;
+            }
+            if (value is not null) obj["value"] = value;
+            return obj;
         }
 
         JsonObject MiscFilters()
@@ -2466,6 +2475,18 @@ sealed class TrackerWindow : Form
                     ["filters"] = FilterArray(),
                 },
             };
+            foreach (var filter in filters)
+            {
+                if (filter.Also is null || EquipTradeIds.ContainsKey(filter.Id)) continue;
+                var either = new JsonArray();
+                foreach (var id in filter.Also.Split(',').Prepend(filter.Id)) either.Add(StatFilter(filter, id));
+                stats.Add(new JsonObject
+                {
+                    ["type"] = "count",
+                    ["value"] = new JsonObject { ["min"] = 1 },
+                    ["filters"] = either,
+                });
+            }
             if (ravenTouched)
             {
                 stats.Add(new JsonObject

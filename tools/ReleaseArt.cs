@@ -527,7 +527,7 @@ static class ReleaseArt
                 await Wait("!document.getAnimations().some(a=>a.playState==='running' && /^tester-(gold-|tab-ripple|sigil-shimmer)/.test(a.animationName))");
                 await Wait("!pick('[data-v-shopnav] [data-v-odds]') && pick('[data-v-shoptools] [data-v-odds]').textContent==='Drop rates'");
                 await Eval("window.cowBefore=collectionSnapshot();pick('[data-v-odds]').click()");
-                await Wait("!pick('[data-v-rates]').hidden && document.querySelectorAll('[data-rate-pack]').length===8");
+                await Wait("!pick('[data-v-rates]').hidden && document.querySelectorAll('[data-rate-pack]').length===7 && !pick('[data-rate-pack=jester]')");
                 await Eval("pick('[data-v-return]').click()");
                 await Wait("pick('[data-v-shop]').open && pick('[data-inspect-pack=cow]')");
                 await Eval("pick('[data-inspect-pack=cow]').click();pick('[data-v-productrates]').click()");
@@ -637,8 +637,8 @@ static class ReleaseArt
                 await Wait("collectionSnapshot()===cowBefore");
                 Console.WriteLine("PASS CoW preview, Bloodmoon motion and pause, VF401, VF025 and unchanged Cards data.");
                 await Eval("pick('[data-v-odds]').click()");
-                await Wait("!pick('[data-v-rates]').hidden && document.querySelectorAll('[data-rate-pack]').length===8");
-                foreach (var pack in new[]{"standard","celestial","eclipse","currency","mirror","cow","booster","jester"})
+                await Wait("!pick('[data-v-rates]').hidden && document.querySelectorAll('[data-rate-pack]').length===7 && !pick('[data-rate-pack=jester]')");
+                foreach (var pack in new[]{"standard","celestial","eclipse","currency","mirror","cow","booster"})
                 {
                     await Eval($"pick('[data-rate-pack={pack}]').click()");
                     await Wait($"pick('[data-rate-pack={pack}]').getAttribute('aria-pressed')==='true' && !pick('[data-v-rates] details[open]')");

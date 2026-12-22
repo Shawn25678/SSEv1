@@ -608,9 +608,10 @@
           if (v < parts[parts.length - 1].lo) return { i: parts.length - 1, u: 0 };
           return { i: parts.length - 1, u: 0 };
         }
-        function showAt(n, lo, hi, signed) {
-          const mag =
-            String(lo).includes(".") || String(hi).includes(".")
+        function showAt(n, lo, hi, signed, step) {
+          const mag = step
+            ? String(Number(Math.abs(n).toFixed(step === "0.01" ? 2 : 1)))
+            : String(lo).includes(".") || String(hi).includes(".")
               ? String(Math.round(Math.abs(n) * 10) / 10)
               : String(Math.round(Math.abs(n)));
           if (signed) return (n < 0 ? "-" : "+") + mag;
@@ -680,8 +681,8 @@
             if (pos && lineTiers[pos.i]) n = lineTiers[pos.i].lo + pos.u * (lineTiers[pos.i].hi - lineTiers[pos.i].lo);
             else if (ehi > elo) n = elo + u * (ehi - elo);
           }
-          if (Number.isFinite(n)) el.textContent = showAt(n, elo, ehi, signed);
-          else if (el.getAttribute("data-roll-live") === rid) el.textContent = showAt(value, min, max, signed);
+          if (Number.isFinite(n)) el.textContent = showAt(n, elo, ehi, signed, el.dataset.rollStep);
+          else if (el.getAttribute("data-roll-live") === rid) el.textContent = showAt(value, min, max, signed, el.dataset.rollStep);
         }
         for (const el of scope ? scope.querySelectorAll("[data-roll-extra]") : []) {
           const elo = Number(el.dataset.extraLo);
@@ -695,7 +696,7 @@
             if (pos && extraTiers[pos.i]) n = extraTiers[pos.i].lo + pos.u * (extraTiers[pos.i].hi - extraTiers[pos.i].lo);
             else if (ehi > elo) n = elo + u * (ehi - elo);
           }
-          if (Number.isFinite(n)) el.textContent = showAt(n, elo, ehi, signed);
+          if (Number.isFinite(n)) el.textContent = showAt(n, elo, ehi, signed, el.dataset.rollStep);
         }
         const em = host.querySelector("em");
         if (em) em.textContent = shown;

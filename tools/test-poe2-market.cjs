@@ -266,7 +266,8 @@ async function checkTradeMapping() {
     assert.equal(matched.id,'explicit.stat_'+hash);
     assert.equal(matched.min,24);
   }
-  assert.equal(ctx.findTradeStat(index,'24% more Spell Damage','explicit'),null);
+  const anySpell=ctx.findTradeStat(index,'24% more Spell Damage','explicit');
+  assert.equal(new Set([anySpell.id,...anySpell.also]).size,3,'an unknown item type accepts any of the matching IDs');
   const tagged=['desecrated','crafted','fractured'].map(tag=>{
     const item=ctx.parsePoeItem('Item Class: Body Armours\nRarity: Rare\nSol Blood\nHermit Garb\n--------\nItem Level: 64\n--------\n+54 to maximum Life ('+tag+')');
     assert.equal(item.mods[0][tag],true);

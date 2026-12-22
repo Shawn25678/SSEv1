@@ -97,6 +97,31 @@ const stock=()=>t.inventory(ctx.collectionReceipts());
   const rolls=ctx.state.poe2Cards.packs.map(p=>p.uniqueBox.purchase).filter(p=>p.type==="cow");
   assert.equal(rolls.length,3);
   assert(rolls.every(p=>Number.isInteger(p.vampireRoll) && p.vampireRoll>>>0===p.vampireRoll && !p.cost));
+  // Clients up to v1.0.123 reject unknown items, so 67 Pack bundles have their own section.
+  const promo={...offer,id:id("PROMO"),code:"PROMO",items:{jester:1,cow:1,exalts:5}};
+  const promos=(promoOffers,cowOffers=[cow],offers=[offer])=>({data:JSON.stringify({version:1,revision:4,offers,cowOffers,promoOffers}),now:100});
+  for(const bad of [null,{},[offer],[cow],[promo,promo],[{...promo,items:{jester:2}}],[{...promo,items:{jester:0}}],Array(256).fill(promo)])
+    assert.throws(()=>t.parseRewards(promos(bad)),/Invalid/);
+  assert.throws(()=>t.parseRewards(reply([promo])),/Invalid/);
+  assert.throws(()=>t.parseRewards(mixed([promo])),/Invalid/);
+  assert.equal(t.parseRewards(promos([promo])).offers.length,3);
+  assert.match(t.giftDescription(promo.items),/^67 Pack · 1 CoW pack · 5 Ex$/);
+  const before=stock().sealed;
+  full=true;assert.throws(()=>t.grantReward(promo,100),/full/);full=false;
+  assert.equal(stock().sealed,before);
+  assert(t.grantReward(promo,100));
+  ctx.state=JSON.parse(saved);
+  assert.equal(stock().sealed,before+2);
+  assert(stock().jesterClaimed && !stock().legacyPromo);
+  // A second code pays the rest of its bundle. On its own it stays unclaimed.
+  assert(t.grantReward({...promo,id:id("PROMO2"),code:"PROMO2"},100));
+  assert.equal(stock().sealed,before+3);
+  assert.equal(stock().queue.get("jester").count,1);
+  assert.equal(stock().funds.exalted,245*t.SCALE);
+  const claims=ctx.state.poe2Cards.rewardClaims.length;
+  assert(!t.grantReward({...promo,id:id("PROMO3"),code:"PROMO3",items:{jester:1}},100));
+  assert.equal(ctx.state.poe2Cards.rewardClaims.length,claims);
+  console.log("PASS signed 67 Pack section, one per collection, mixed bundles and rollback");
   console.log("PASS signed CoW section, atomic mixed rewards, sealed Vampire rolls, rollback and replay");
   console.log("PASS reward schedules, private lookup, bad feeds, rollback, mixed grants, wallet, cooldowns and reload");
 })().catch(error=>{console.error(error);process.exitCode=1;});
