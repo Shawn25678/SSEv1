@@ -21,7 +21,7 @@ for(const name of ["function esc(value)","function activeGame()"]){
   vm.runInContext(app.slice(at,app.indexOf("\n}",at)+2),ctx);
 }
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
-  "loadCatalog();syncMarket();window.t={goingIn,bringPacks,setLobby(v){lobby=v},dayLimit(n){const had=dailyBoss.you.packsLeft;dailyBoss.you.packsLeft=n;return had},packs,packFor,packUnavailable,inventory,collectionReceipts,collectPack,collectPacks,openedCards,bossAway,readBoss,sendRaid,joinBoss,claimBosses,visitBoss,raidParty,raidPlan,cardHit,raidOutcome,lobbyBoss,cleanRaidName,refundOffers,currencyPack,savedFinish};"),ctx);
+  "loadCatalog();syncMarket();window.t={goingIn,bringPacks,setLobby(v){lobby=v},dayLimit(n){const had=dailyBoss.you.packsLeft;dailyBoss.you.packsLeft=n;return had},payParty,readAllies,keepName,nameless,packs,packFor,packUnavailable,inventory,collectionReceipts,collectPack,collectPacks,openedCards,bossAway,readBoss,sendRaid,joinBoss,claimBosses,visitBoss,raidParty,raidPlan,cardHit,raidOutcome,lobbyBoss,cleanRaidName,refundOffers,currencyPack,savedFinish};"),ctx);
 const t=ctx.window.t,L=ctx.window.SSECardLogic;
 
 assert.deepEqual(plain(L.RAID_BOSSES.map(b=>[b.id,b.loot])),[["arbiter",{divine:2}]]);
@@ -69,7 +69,7 @@ for(const p of t.packs){
 // --- the boss of the day. This stands in for the server and counts like it.
 (async()=>{
   const day="2026-12-22",server={health:20000,left:9000,seen:new Map(),party:[],rewards:[],lose:0,calls:[]};
-  const look=()=>({day,boss:"arbiter",health:server.health,left:server.left,beaten:!server.left,now:1,ends:9e6,players:2,you:{damage:0,packsLeft:400},top:[],party:server.party,rewards:server.rewards,...(server.won?{won:server.won,loot:server.loot}:{})});
+  const look=()=>({...(server.profile?{profile:server.profile}:{}),day,boss:"arbiter",health:server.health,left:server.left,beaten:!server.left,now:1,ends:9e6,players:2,you:{damage:0,packsLeft:400},top:[],party:server.party,rewards:server.rewards,...(server.won?{won:server.won,loot:server.loot}:{})});
   ask=async({type,action,body})=>{
     assert.equal(type,"poe2-raid");
     server.calls.push({action,body});
@@ -109,7 +109,7 @@ for(const p of t.packs){
   saves=0;
   const opened=t.collectPacks(sealed().slice(0,20),true);
   assert.equal(opened.length,20);assert.equal(saves,1);
-  const raidOf=packs=>({damage:packs.reduce((n,p)=>n+p.opened.raid,0),allies:[]}),raid=raidOf(opened);
+  const raidOf=packs=>({damage:packs.reduce((n,p)=>n+p.opened.raid,0),pay:packs.reduce((n,p)=>n+p.opened.raidPay,0),opened:{},allies:[]}),raid=raidOf(opened);
   assert.equal(raid.damage,opened.reduce((n,p)=>n+p.cards.reduce((m,c)=>m+t.cardHit(c,p.product),0),0));
   assert(opened.every(p=>p.opened.raidPay===Math.floor(p.opened.raid/10) && L.raidPayOf(p.opened)===p.opened.raidPay));
   // Without the pay, only the currency bonus cards change the wallet.
@@ -130,22 +130,33 @@ for(const p of t.packs){
   assert.deepEqual(sent[0],sent[1]);
   assert.deepEqual(Object.keys(sent[0]).sort(),["id","name","packs"],"Nothing else leaves the PC");
   assert.equal(sent[0].name,"Exile");
-  // Others who raided since join with the damage the server counted for them.
+  // Alone, only you are shown, even if an older server sends other raiders.
   server.party=[{name:"Bex",damage:700,kinds:[["celestial",6,66,700],["made-up",1,1,5]],packs:[{product:"celestial",cards:[["Voices",1],["No_such_card",0]]}]}];
   await t.visitBoss();
-  const [bex]=t.raidParty();
+  const [bex]=t.raidParty(t.readAllies(server.party));
   assert.deepEqual([bex.name,bex.damage,bex.pay,bex.packs,bex.cards,bex.pulls.length],["Bex",700,70,6,66,1]);
   assert.equal(bex.pulls[0].rank,1);
   const more=t.collectPacks(sealed().slice(0,20),true),next=raidOf(more),had=server.left;
-  next.allies=[bex];await t.joinBoss(next);
-  assert.equal(next.from,server.health-had-700);assert.equal(next.to,server.health-server.left);
-  assert.equal(next.to-next.from,next.damage+700);
+  await t.joinBoss(next);
+  assert.deepEqual([next.allies.length,next.from,next.to],[0,server.health-had,server.health-server.left]);
+  assert.equal(next.to-next.from,next.damage);
   const pulls=more.flatMap(p=>p.cards.map((card,index)=>({card,item:ctx.window.SSEUniqueCatalog[0],rank:0,worth:0,origin:{pack:p,index}})));
   const plan=t.raidPlan(pulls,next);
   assert.equal(plan.kill,false);assert(plan.throws.at(-1).final);assert.equal(plan.throws.reduce((n,x)=>n+x.damage,0),next.damage);
+  // What each friend in a live party adds. Pack odds have no part in it.
+  {
+    const never=()=>.999,always=()=>0,bonus=(...a)=>plain(L.partyBonus(...a));
+    assert.deepEqual([0,1,2,3,9].map(n=>bonus(n,1000,{a:5},never)),[0,200,400,600,600].map(exalts=>({exalts,packs:{}})));
+    assert.deepEqual(bonus(0,1000,{a:5},always),{exalts:0,packs:{}},"Alone there is no luck to have");
+    assert.deepEqual(bonus(1,4,{a:2,b:3},always),{exalts:0,packs:{a:2,b:3}});
+    for(const bad of [undefined,NaN,-3,"x"])assert.deepEqual(bonus(bad,1000,{a:5},always),{exalts:0,packs:{}});
+    let seed=1,n=0;const random=()=>(seed=seed*16807%2147483647)/2147483647;
+    for(let i=0;i<200;i++)n+=bonus(3,0,{a:300},random).packs.a || 0;
+    assert(Math.abs(n/60000-.06)<.004,"6 in 100 with three friends, not "+n/600);
+  }
   // A live party: the whole party's fight is shown, not just your own part.
   {
-    const live={code:"BCDFG",fight:3},mine=raidOf(t.collectPacks(sealed().slice(0,2),true)),was=server.left;mine.length=6;
+    const live={code:"BCDFG",fight:3},mine=raidOf(t.collectPacks(sealed().slice(0,2),true)),was=server.left,base=mine.pay;mine.length=6;
     const id=ctx.state.poe2Cards.dailyRaid.id,top=server.health;
     server.party_=body=>{
       assert.deepEqual(body,{do:"fight",code:"BCDFG",fight:3,raid:id,length:6});
@@ -155,6 +166,22 @@ for(const p of t.packs){
     assert.deepEqual([mine.live,mine.length,mine.allies.length,mine.allies[0].name],[true,11,1,"Bex"]);
     assert.deepEqual([mine.from,mine.to,mine.left],[top-was-400,top-server.left+300,server.left-300]);
     assert(mine.startAt>ctx.performance.now());
+    // One friend was there: 20% more Ex, in the wallet, once.
+    const claims=ctx.state.poe2Cards.rewardClaims.length,ex=()=>t.inventory(t.collectionReceipts()).funds.exalted;
+    assert.equal(mine.pay-base,Math.floor(base/5));assert.match(mine.bonus,/Exalted Orb/);
+    const before=ex(),again={...mine,pay:base,bonus:undefined,allies:server.party.map(a=>({...a,pay:10}))};
+    await t.payParty(again,id);
+    assert.deepEqual([ex(),ctx.state.poe2Cards.rewardClaims.length,again.bonus],[before,claims,undefined],"The same fight never pays twice");
+    // Every kind of pack that can be won arrives under its own name.
+    const kept=JSON.stringify(ctx.state);
+    const maths=vm.runInContext("Math",ctx),luck=maths.random;maths.random=()=>0;
+    try{
+      const had=sealed().length,kinds=t.packs.filter(p=>p.id!=="jester"),lucky={pay:10,opened:Object.fromEntries(t.packs.map(p=>[p.id,1])),allies:[{pay:10}]};
+      await t.payParty(lucky,"another fight");
+      const now=t.collectionReceipts().map(row=>row?.uniqueBox).filter(b=>b && !b.item).map(b=>t.packFor(b).id);
+      for(const p of kinds)assert(now.includes(p.id),p.id+" is missing");
+      assert.match(lucky.bonus,/Pack/);assert(sealed().length>had);assert.equal(lucky.allies[0].pay,12);
+    }finally{maths.random=luck;ctx.state=JSON.parse(kept);}
     // The party can't be reached, or sends nonsense: your own fight goes on.
     for(const answer of [()=>{throw Error("party_late");},()=>({health:5,before:9}),()=>({})]){
       const own=raidOf(t.collectPacks(sealed().slice(0,1),true)),before=server.left;own.length=4;
@@ -167,14 +194,24 @@ for(const p of t.packs){
     assert.match(t.raidOutcome({...won,blow:"you"}).detail,/^You landed the killing blow/);
     assert.match(t.raidOutcome({...won,blow:"Bex"}).detail,/^Bex landed .* added to your stash\.$/);
   }
+  // The profile name: kept from the server, and gone after the owner's reset.
+  {
+    const name=()=>ctx.state.poe2Cards.raidName;
+    ctx.state.poe2Cards.raidName="Old";
+    t.keepName(undefined);t.keepName({name:null,reset:false});assert.equal(name(),"Old","An unset name is only offered");
+    server.profile={name:"Shawn",reset:false};await t.visitBoss();assert.equal(name(),"Shawn");assert.equal(t.nameless(),false);
+    server.profile={name:null,reset:true};await t.visitBoss();assert.equal(name(),undefined);assert.equal(t.nameless(),true);
+    delete server.profile;await t.visitBoss();assert.equal(t.nameless(),false,"A server without names never asks");
+  }
   // The killing blow pays two Divine Packs, once, whatever the server repeats.
   server.left=50;
+  const paidBefore=ctx.state.poe2Cards.rewardClaims.length;
   const last=raidOf(t.collectPacks(sealed().slice(0,5),true));await t.joinBoss(last);
   assert.equal(last.killed,true);assert.equal(last.left,0);assert.match(t.raidOutcome(last).detail,/Divine Pack ×2 added/);
   const divine=()=>sealed().filter(b=>b.purchase.type==="eclipse").length,held=divine();
   server.rewards=[{day,packs:["eclipse","eclipse"]},{day,packs:[]},{day:"x"}];
   await t.visitBoss();await t.visitBoss();
-  assert.equal(divine(),held);assert.equal(ctx.state.poe2Cards.rewardClaims.length,1);
+  assert.equal(divine(),held);assert.equal(ctx.state.poe2Cards.rewardClaims.length,paidBefore+1);
   // One you only helped with pays on the next visit. A failed save pays later.
   server.rewards=[{day:"2026-12-21",packs:["eclipse","eclipse"]}];
   fail=true;await t.visitBoss();fail=false;assert.equal(divine(),held);

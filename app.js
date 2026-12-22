@@ -993,6 +993,7 @@ function rankIconHtml(rankId, className = "rank-icon", alt = "", tier = null) {
 let rankLiveRaf = 0;
 let rankLiveAlive = false;
 let companionVisible = !window.chrome?.webview;
+let windowMinimized = false;
 let stopPoe2Coin = null;
 
 /** Auto FX budget for lower-end PCs (rank canvas is the heavy path). */
@@ -4235,6 +4236,11 @@ if (window.chrome?.webview) {
     if (msg?.type === "hotkey") {
       if (standaloneBeta) signalUiPainted();
       else handleAppHotkey(msg);
+      return;
+    }
+    if (msg?.type === "window-minimized") {
+      windowMinimized = !!msg.minimized;
+      pushCards();
       return;
     }
     if (msg?.type === "companion-visibility") {

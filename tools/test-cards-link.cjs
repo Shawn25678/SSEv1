@@ -23,7 +23,7 @@ function desktop({ stored = {}, standalone = false } = {}) {
     const button = { clicks: 0, click() { this.clicks++; } };
     return { button, node, on: {}, document: {
       querySelector: key => /dialog/.test(key) ? d.dialog || null : node(key), querySelectorAll: () => [], getElementById: id => node("#" + id),
-      documentElement: node("html"), body: node("body"), hidden: false, head: { appendChild() {} }, createElement: () => ({}),
+      documentElement: Object.assign(node("html"), { marks: {}, toggleAttribute(name, on) { this.marks[name] = on; } }), body: node("body"), hidden: false, head: { appendChild() {} }, createElement: () => ({}),
       addEventListener() {}, dispatchEvent() {}, activeElement: null }, listeners };
   };
   const base = p => ({
@@ -38,7 +38,7 @@ function desktop({ stored = {}, standalone = false } = {}) {
   const a = d.a = page([]), b = page([]);
   let running = false;
   const ctx = d.sse = vm.createContext({ ...base(a),
-    state: { activeGame: "poe2", poe2CardsEnabled: true, logs: [] }, ui: { view: "dash" }, standaloneBeta: standalone, companionVisible: true,
+    state: { activeGame: "poe2", poe2CardsEnabled: true, logs: [] }, ui: { view: "dash" }, standaloneBeta: standalone, companionVisible: true, windowMinimized: false,
     prices: { league, fetchedAt: Date.now(), exaltedPerDivine: 150, chaosPerDivine: 25, status: "ready", tables: {
       Currency: [{ name: "Divine Orb", divine: 1 }], UniqueWeapons: [{ name: "Axe", divine: 2, icon: "axe.png" }], Runes: [{ name: "Not for Cards", divine: 9 }] } },
     leagueId: () => ctx.state.league || league, cardFeedTypes: ["UniqueWeapons"], uniqueQuotes: new Map(), cardTradeChecks: new Map(),
@@ -74,7 +74,7 @@ function desktop({ stored = {}, standalone = false } = {}) {
     vm.runInContext(shared + "\n" + ledger + `
       loadPoe2Script = () => Promise.resolve();
       ensurePoe2Items = () => {};
-    ` + read("cards.js")+ "\nthis.checkUniqueTrade = checkUniqueTrade; this.peek = () => ({state, prices, ui, cardWanted, cardTradeQueue, cardPace, cardTradeChecks, uniqueQuotes, started, companionVisible, bossUnidBlocked, cardPriceRevision});", game);
+    ` + read("cards.js")+ "\nthis.checkUniqueTrade = checkUniqueTrade; this.peek = () => ({state, prices, ui, cardWanted, cardTradeQueue, cardPace, cardTradeChecks, uniqueQuotes, started, companionVisible, windowMinimized, bossUnidBlocked, cardPriceRevision});", game);
     game.SSEVault = { open: async () => { d.opens++; }, refresh: () => { if (!game.peek().ui.view) d.closes++; d.refreshes++; }, updateTime() {} };
   };
   d.held = () => JSON.parse(d.store.get(CARDS)).poe2Cards;
@@ -109,6 +109,15 @@ function desktop({ stored = {}, standalone = false } = {}) {
   await settle(); let quiet = d.traffic.length;
   await new Promise(r => setTimeout(r, 120));
   assert.equal(d.traffic.length, quiet, "An idle connection is silent");
+  // Minimizing stops the drawing only. The game still counts as shown.
+  d.sse.windowMinimized = true; d.sse.pushCards();
+  await d.until(() => d.game.peek().windowMinimized === true, "the game hears that it is minimized");
+  assert.equal(d.game.document.documentElement.marks["data-minimized"], true, "Decorations pause");
+  assert.equal(g.companionVisible, true);
+  d.sse.windowMinimized = false; d.sse.pushCards();
+  await d.until(() => d.game.peek().windowMinimized === false, "and that it is back");
+  assert.equal(d.game.document.documentElement.marks["data-minimized"], false);
+  quiet = d.traffic.length;
   // The same price tables are not sent twice. A changed status is one small message.
   d.sse.prices = { ...d.sse.prices, status: "loading" };
   d.sse.pushCards();

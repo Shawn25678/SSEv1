@@ -2,7 +2,7 @@
 // SSE owns prices, trade checks, settings and the window. The two only talk
 // through sendToApp() here and card-link.js in SSE.
 let state = { activeGame: "poe2", poe2CardsEnabled: false, logs: [] };
-let companionVisible = false;
+let companionVisible = false, windowMinimized = false;
 const ui = { view: "" };
 const prices = { league: "", fetchedAt: 0, tables: {}, status: "idle" };
 
@@ -196,6 +196,11 @@ function hearApp(msg) {
   }
   if (msg.visible !== undefined && msg.visible !== companionVisible) {
     companionVisible = msg.visible;
+    document.dispatchEvent(new Event("sse-companion-visibility"));
+  }
+  if (msg.minimized !== undefined && msg.minimized !== windowMinimized) {
+    windowMinimized = msg.minimized;
+    document.documentElement?.toggleAttribute("data-minimized", windowMinimized);
     document.dispatchEvent(new Event("sse-companion-visibility"));
   }
   if (msg.prices) {

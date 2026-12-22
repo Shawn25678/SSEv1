@@ -6,7 +6,7 @@
   const {finishes,foils,FOIL_CHANCE,rollFinish,savedFinish,bands,tierWeights,UNKNOWN_WEIGHT,PRICE_LIFETIME,
     exaltSteps,divineSteps,priceRanges,occupiedRanges,bestRollWeights,ratePercent,bountyDay,mixSeed,nextMonday,
     collectionSets:setsFor,summarizePulls,VAAL_ODDS,vaalOutcome,
-    RAID_BOSSES,RAID_PAY,raidPay,raidPayOf,raidHit}=window.SSECardLogic;
+    RAID_BOSSES,RAID_PAY,raidPay,raidPayOf,raidHit,PARTY_PAY,PARTY_LUCK,partyBonus}=window.SSECardLogic;
 
   let dialog, pool, filter = "all", page = 0, snapshot;
   const find = name => dialog.querySelector("[data-v-" + name + "]");
@@ -1792,7 +1792,10 @@
   let packRun=null;
   // The desktop host can park a still-visible WebView off screen. Listen
   // for both signals, independently of the collection clock and price cache.
-  const cardHidden=()=>document.hidden || (typeof companionVisible!=="undefined" && !companionVisible);
+  // A minimized card window still counts as visible to the browser, so that
+  // prices and earned packs go on. Only the drawing stops.
+  const cardHidden=()=>document.hidden || (typeof companionVisible!=="undefined" && !companionVisible) ||
+    (typeof windowMinimized!=="undefined" && windowMinimized);
   function onCardVisibility(listener,options){
     document.addEventListener("visibilitychange",listener,options);
     document.addEventListener("sse-companion-visibility",listener,options);
@@ -3839,6 +3842,7 @@
       <div class="uv-haul" tabindex="0" role="region" aria-label="What you opened">
         <div class="uv-raid-end">
           <section class="uv-raid-best"><h4>Best pulls</h4><div class="uv-best-grid">${pulls.slice(0,top).join("")}</div></section>
+          ${raid?.bonus?'<p class="uv-raid-bonus"><b>Party bonus</b> '+esc(raid.bonus)+"</p>":""}
           ${raid?raidBoard(raidSides(raid,haul).map((side,i)=>({...side,meter:raid.meter?.party[i]})),duplicates):
             '<section class="uv-raid-who"><h4>What you opened</h4><div class="uv-who-more"><dl>'+[["Packs",numbers(haul.packs)],["Cards",numbers(haul.cards.length)],["Duplicates",numbers(duplicates)],["Worth per pack","<span data-v-hauleach></span>"]]
               .map(([name,value])=>"<div><dt>"+name+"</dt><dd>"+value+"</dd></div>").join("")+"</dl></div></section>"}
@@ -3940,12 +3944,39 @@
     const clean=typeof name==="string"?name.normalize("NFKC").replace(/[^\p{L}\p{N} _.'-]/gu,"").replace(/\s+/g," ").trim():"";
     return [...clean].slice(0,20).join("") || "Exile";
   }
+  // The name is chosen once and kept by the server. Only a reset by the owner
+  // brings the box back, and then the old name isn't offered again.
+  const nameless=()=>raidOnline() && dailyBoss?.profile?.name===null;
+  function keepName(profile){
+    if(!profile || profile.name===null && !profile.reset)return;
+    const name=profile.name===null?undefined:cleanRaidName(profile.name);
+    if(state.poe2Cards?.raidName!==name)try{saveBinder({raidName:name});}catch(error){console.warn("Raid name:",error.message);}
+  }
+  const nameNews={name_taken:"Someone already has that name.",bad_name:"Choose another name, with letters or numbers.",name_set:"You already have a name.",slow_down:"Too many tries. Wait a minute."};
+  async function chooseName(){
+    const input=find("raidname"),word=find("nameword"),button=find("namesave"),typed=input.value.trim();
+    if(!typed || button.disabled)return word.textContent=typed?word.textContent:"Type a name first.";
+    button.disabled=true;word.textContent="";
+    try{
+      const {name}=await askServer("name",{name:cleanRaidName(typed)});
+      if(typeof name!=="string")throw Error("offline");
+      // An answer to an older question may still say there is no name.
+      await dailyLook;
+      if(dailyBoss)dailyBoss.profile={name,reset:false};
+      keepName({name});
+      if(lobby){find("lobbygo").focus({preventScroll:true});paintBoss();paintLobby();void visitBoss();}
+    }catch(error){
+      word.textContent=nameNews[error.message] || "Your name can’t be saved right now. Try again.";
+      if(error.message==="name_set")void visitBoss();
+    }
+    button.disabled=false;
+  }
   // Beaten bosses to be paid for. A server without chosen loot only sends days.
   const wonBosses=(r,days)=>Array.isArray(r.won)?r.won:days.map(({day})=>({day}));
   function readBoss(r){
     const boss=RAID_BOSSES.find(b=>b.id===r.boss);
     if(!boss || !/^\d{4}-\d\d-\d\d$/.test(r.day) || ![r.health,r.left,r.now,r.ends,r.players,r.you?.damage,r.you?.packsLeft].every(wholeAmount) ||
-       !r.health || r.left>r.health || ![r.top,r.party,r.rewards].every(Array.isArray))throw Error("offline");
+       !r.health || r.left>r.health || !Array.isArray(r.rewards))throw Error("offline");
     return {...r,boss:{...boss,health:r.health,loot:readLoot(r.loot)},won:wonBosses(r,r.rewards),received:performance.now()};
   }
   // The raid that is saved but not counted yet. The server counts each raid
@@ -3997,6 +4028,7 @@
         await sendRaid().catch(error=>{if(error.message==="offline")throw error;});
         dailyBoss=readBoss(await askServer("boss"));
         dailyDown=false;
+        keepName(dailyBoss.profile);
         if(await claimBosses(dailyBoss.won) && lobby)fillLobby();
       }catch(error){dailyDown=true;console.warn("Boss of the day:",error.message);}
     })().finally(()=>{
@@ -4005,7 +4037,7 @@
     });
   }
   // Sends this raid, and works out what the fight has to show: the health lost
-  // to the party's earlier raids and to yours.
+  // to you, and in a live party to your friends. Nobody else is shown.
   async function joinBoss(raid,live){
     const seen=dailyBoss,id=state.poe2Cards?.dailyRaid?.id;
     let reply=null;
@@ -4016,18 +4048,13 @@
       if(error.message!=="too_fast")break;
       await new Promise(ok=>setTimeout(ok,3000));
     }
-    if(reply && String(reply.day).slice(0,10)!==seen.day)raid.allies=[];
     const health=reply?reply.health:seen.health,before=reply?reply.before:seen.left;
     // Without an answer, never show a win that may not be one.
     const left=reply?reply.after:Math.max(Math.min(1,before),before-raid.damage),boss={...seen.boss,health,loot:reply?.loot?readLoot(reply.loot):seen.boss.loot};
     Object.assign(raid,{boss,left,sent:!!reply,killed:reply?.killed===true,
-      from:Math.max(0,health-before-raid.allies.reduce((n,ally)=>n+ally.damage,0)),to:health-left});
+      from:Math.max(0,health-before),to:health-left});
     if(raid.killed)raid.paid=await claimBosses(wonBosses(reply,[reply])).catch(()=>0);
-    if(live){
-      raid.allies=[];
-      raid.from=Math.max(0,health-before);
-      if(reply)await joinParty(raid,live,id);
-    }
+    if(live && reply)await joinParty(raid,live,id);
     dailyNews="";
   }
   // Your raid is counted. Now wait for the rest of the party, and show all of
@@ -4045,8 +4072,25 @@
     Object.assign(raid,{live:true,boss,left:line.after,killed:line.killed===true,blow:typeof line.blow==="string"?line.blow.slice(0,20):"",
       from:line.health-line.before,to:line.health-line.after,allies:raidParty(readAllies(line.allies)).filter(ally=>ally.damage),
       length:Math.min(60,Math.max(raid.length,Number(line.length) || 0)),startAt:performance.now()+Math.min(5000,line.startsIn)});
+    await payParty(raid,id).catch(error=>console.warn("Party bonus:",error.message));
     // The killing blow may have paid already. Every boss still pays only once.
     if(raid.killed)raid.paid=await claimBosses(line.won).catch(()=>0)+(raid.paid || 0);
+  }
+  // Saved like a reward, under the raid's own id, so one fight pays it once.
+  async function payParty(raid,id){
+    const others=raid.allies.length;
+    if(!others || !id)return;
+    const {exalts,packs:lucky}=partyBonus(others,raid.pay,raid.opened || {}),items={};
+    if(exalts)items.exalts=Math.min(exalts,giftLimit("exalts"));
+    // One 67 Pack per collection, so it is never a bonus.
+    for(const [kind,product] of giftProducts)if(product!==jesterPack && lucky[product.id])items[kind]=Math.min(lucky[product.id],giftLimit(kind));
+    for(const ally of raid.allies)ally.pay+=partyBonus(others,ally.pay,{}).exalts;
+    if(!Object.keys(items).length)return;
+    const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode("sse party bonus "+id));
+    const claim=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");
+    if(!grantReward({id:claim,start:0,end:0,items},Date.now()))return;
+    raid.pay+=items.exalts || 0;raid.bonus=lootNames(items);
+    paintPackCount();
   }
   // --- the live party: up to four players with a room code. The server keeps
   // the room. SSE asks it for news, and the answer waits until something changes.
@@ -4158,7 +4202,6 @@
   }
   // The latest raids of players who fought since your last one. The server
   // sends some of their cards and the damage it counted for them.
-  const dailyParty=()=>readAllies(dailyBoss && !dailyBoss.beaten?dailyBoss.party:[]);
   const readAllies=list=>list.map(({name,damage,kinds,packs:theirs})=>({name,damage,kinds,
     packs:(Array.isArray(theirs)?theirs:[]).map(({product,cards})=>({product,cards:(Array.isArray(cards)?cards:[]).map(([item,rank])=>({item,foil:rank>0,finish:finishes[rank]?.id}))}))}));
 
@@ -4168,7 +4211,7 @@
     if(lobby || packRun || opening || exchange || view || shop || sleeveDrag || turn || dragging || activeGame()!=="poe2")return;
     hideHint();surface?.clear();press?.release();
     refresh();
-    lobby={bring:new Map(),kinds:new Map()};
+    lobby={bring:new Map(),kinds:new Map(),events:new AbortController()};
     find("lobbynote").textContent="";
     fillLobby();
     find("main").hidden=true;
@@ -4185,8 +4228,8 @@
   // Going into a fight keeps the binder away. The pack scene takes over.
   function closeLobby(fight=false){
     if(!lobby)return;
-    const {scene,frame,poll}=lobby;
-    lobby=null;dailyNews="";clearInterval(poll);
+    const {scene,frame,poll,events}=lobby;
+    lobby=null;events.abort();dailyNews="";clearInterval(poll);
     // You stay in the party, but it can't start with you while you're away.
     if(!fight && party){party.told="";tellParty({ready:false});}
     cancelAnimationFrame(frame);scene?.close();
@@ -4255,11 +4298,10 @@
     const record=dailyBoss?[["Players",numbers(dailyBoss.players)],["Your damage",numbers(dailyBoss.you.damage)],[dailyBoss.beaten?"New boss in":"Leaves in",bossLeaves()]]:[];
     find("lobbyrecord").innerHTML=record.map(([name,value])=>"<div><dt>"+name+"</dt><dd>"+value+"</dd></div>").join("");
     find("lobbyboss").toggleAttribute("data-beaten",!!dailyBoss?.beaten);
-    if(document.activeElement!==find("raidname"))find("raidname").value=raidName();
-    const rows=(dailyBoss?.top || []).slice(0,10).map((row,i)=>({...row,place:i+1}));
-    const shown=rows.filter((row,i)=>i<5 || row.you);
-    find("lobbytop").innerHTML=shown.map(({name,damage,you,place})=>'<li'+(you?" data-you":"")+'><span>'+place+'</span><b>'+esc(String(name).slice(0,20))+(you?" (you)":"")+'</b><span>'+numbers(Number(damage) || 0)+'</span></li>').join("") ||
-      '<li><b>Nobody has hurt him yet.</b></li>';
+    const box=find("namebox"),ask=nameless();
+    // A name from before names were kept is offered, not taken.
+    if(ask && box.hidden){find("raidname").value=dailyBoss.profile.reset || raidName()==="Exile"?"":raidName();find("nameword").textContent="";}
+    box.hidden=!ask;
   }
   // How many of each kind really go in. The server says how many he still takes.
   function goingIn(){
@@ -4307,6 +4349,7 @@
   // The party panel, and the big button while you are in a party. Only real
   // players are shown. Returns what the button is waiting for.
   function paintParty(count,cant){
+    const own=dailyBoss?.profile?.name?esc(raidName())+" (you)":"You";
     const seat=(name,note,mark="")=>'<li class="uv-lobby-seat"'+mark+'><span class="uv-lobby-sleeve" aria-hidden="true">'+cardBack()+'</span><span><b>'+name+'</b><small>'+note+'</small></span></li>';
     const go=find("lobbygo"),view=party?.view,me=partyMine();
     find("partyjoin").hidden=!!party || !raidOnline();
@@ -4314,28 +4357,33 @@
     find("partytitle").textContent=party?"Your party":"Raiding with you";
     find("partyopen").disabled=find("partyenter").disabled=partyBusy;
     find("partyword").textContent=partyWord;
+    // Only your party is listed. The other players stay a number.
+    const hurt=(view?.members || []).filter(m=>Number.isSafeInteger(m.damage)).sort((a,b)=>b.damage-a.damage);
+    find("partytop").hidden=!hurt.length;
+    find("lobbytop").innerHTML=hurt.map((m,i)=>'<li'+(m.you?" data-you":"")+'><span>'+(i+1)+'</span><b>'+(m.you?own:esc(String(m.name).slice(0,20)))+'</b><span>'+numbers(m.damage)+'</span></li>').join("");
     go.dataset.ready=false;
     if(!party){
-      const allies=raidParty();
-      find("lobbyseats").innerHTML=seat("You",count?plural(count,"pack"):"No packs yet")+allies.map(ally=>seat(esc(ally.name),plural(ally.packs,"pack"))).join("");
-      find("lobbyalone").textContent=(allies.length?"They raided since your last fight, so their cards fly in with yours.":"Open a party and share the code to fight at the same time.")+" Others see your name and some of your cards.";
+      find("lobbyseats").innerHTML=seat(own,count?plural(count,"pack"):"No packs yet");
+      find("lobbyalone").textContent="Open a party and share the code to fight at the same time. Each friend adds +"+PARTY_PAY+"% Ex and a chance of free packs. Your party sees your name and some of your cards.";
       return "";
     }
     find("partyshown").textContent=view.code;
     const loading=view.phase==="loading",packsOf=m=>m.you?count:m.packs;
-    find("lobbyseats").innerHTML=view.members.map(m=>seat(m.you?"You":esc(String(m.name).slice(0,20)),
+    find("lobbyseats").innerHTML=view.members.map(m=>seat(m.you?own:esc(String(m.name).slice(0,20)),
         (m.host?"Leader":m.ready?"Ready":"Not ready")+" · "+plural(packsOf(m),"pack"),(m.ready || m.host?" data-ready":"")+(m.host?" data-host":""))).join("")+
       '<li class="uv-lobby-seat" data-empty><span class="uv-lobby-sleeve" aria-hidden="true"></span><span><b>Open seat</b></span></li>'.repeat(PARTY_SEATS-view.members.length);
-    find("lobbyalone").textContent=view.members.length<PARTY_SEATS?"Friends join with the code above.":"The party is full.";
+    const others=view.members.length-1;
+    find("lobbyalone").textContent=(others?"Party bonus: +"+PARTY_PAY*others+"% Ex, and a "+PARTY_LUCK*others+"% chance of a free pack for each one you open. ":"")+
+      (others<PARTY_SEATS-1?"Friends join with the code above. ":"The party is full. ")+(others?"":"Each one adds +"+PARTY_PAY+"% Ex and a "+PARTY_LUCK+"% chance of a free pack for each one you open.");
     // While he can't be fought, the packs can still be opened alone.
     if(go.dataset.away==="true")return "";
-    const others=view.members.filter(m=>!m.you),slow=others.filter(m=>!m.ready);
+    const friends=view.members.filter(m=>!m.you),slow=friends.filter(m=>!m.ready);
     go.dataset.ready=!view.host && me.ready;
     if(view.host){
       go.textContent=loading?"Starting…":"Start with "+plural(count,"pack");
       go.disabled=cant || !count || loading || partyBusy || !!slow.length;
       return slow.length?"Waiting for "+slow.map(m=>String(m.name).slice(0,20)).join(", ")+" to be ready.":
-        others.length?"Everyone is ready. All packs open at the same moment.":"Share the code, or start alone.";
+        friends.length?"Everyone is ready. All packs open at the same moment.":"Share the code, or start alone.";
     }
     go.textContent=loading?"Starting…":me.ready?"Ready ✓":"Ready with "+plural(count,"pack");
     go.disabled=cant || !count || loading;
@@ -4356,18 +4404,23 @@
       const now=lobbyBoss();
       scene.resize();scene.face(boss.id,true);scene.health(now.left/now.boss.health);
       host.setAttribute("data-live","");
-      let last=null,shown=0;
+      let last=null,quick=false,shown=0;
+      const next=()=>{if(lobby===mine)mine.frame=requestAnimationFrame(draw);};
       const draw=at=>{
         if(lobby!==mine)return;
-        mine.frame=requestAnimationFrame(draw);
-        if(cardHidden() || scene.lost){last=null;return;}
+        // He sleeps while nobody can see him.
+        if(cardHidden()){last=null;mine.frame=0;return;}
+        if(scene.lost){last=null;return next();}
         const dt=last===null?0:(at-last)/1000;
-        // 60 pictures a second are plenty while waiting.
-        if(last!==null && dt<.0145)return;
+        // 60 pictures a second are plenty while waiting. A fast screen asks far
+        // more often, so there the turns in between are skipped.
+        if(last!==null && dt<.0145){quick ||= dt<.009;return next();}
         last=at;shown=Math.min(1,shown+Math.min(.04,dt)/.95);
         scene.resize();scene.appear(shown);scene.frame(Math.min(.04,dt));
+        if(quick)setTimeout(next,8);else next();
       };
-      mine.frame=requestAnimationFrame(draw);
+      next();
+      onCardVisibility(()=>{if(!cardHidden() && !mine.frame)next();},{signal:mine.events.signal});
     }catch(error){console.warn("The lobby shows a still picture",error);}
   }
   // The graphics driver prepares each kind of print the first time it is drawn,
@@ -4408,7 +4461,7 @@
       rest:shown.length<HAUL_FEW?rest.slice(0,HAUL_ROW):[]};
   }
   // The other players in a raid. The server says what their whole raid did, because only some of their cards are sent.
-  function raidParty(list=dailyParty()){
+  function raidParty(list){
     const rates=currencyRates();
     return list.slice(0,3).map(({name,packs:theirs,damage,kinds})=>{
       const opened=[],pulls=[];
@@ -4489,7 +4542,7 @@
       const sum=key=>packs.reduce((n,p)=>n+p.opened[key],0);
       run.raiding=true;
       run.haul.score=raidScore(packs,pulls);
-      run.raid={damage:sum("raid"),pay:sum("raidPay"),allies:live?[]:raidParty().filter(ally=>ally.damage),length:fightLength(pulls)};
+      run.raid={damage:sum("raid"),pay:sum("raidPay"),opened:packs.reduce((all,p)=>({...all,[p.product.id]:(all[p.product.id] || 0)+1}),{}),allies:[],length:fightLength(pulls)};
     }
     const scene=find("pack");
     find("main").hidden=true;
@@ -13394,8 +13447,11 @@ void main(){
                 <button type="submit" class="uv-button" data-v-partyenter>Join</button></span></form>
               <p class="uv-party-word" data-v-partyword role="status"></p>
               <div class="uv-lobby-day" data-v-lobbyday>
-                <label>Your raid name<input data-v-raidname maxlength="20" autocomplete="off" spellcheck="false" placeholder="Exile"></label>
-                <h4>Most damage</h4><ol data-v-lobbytop></ol></div></section>
+                <form class="uv-raid-name" data-v-namebox hidden><label for="uv-raid-name">Choose your name</label>
+                  <span><input id="uv-raid-name" data-v-raidname maxlength="20" autocomplete="off" spellcheck="false" placeholder="Exile" aria-describedby="uv-name-hint">
+                  <button type="submit" class="uv-button" data-v-namesave>Save</button></span>
+                  <small id="uv-name-hint">This is your profile name from now on. You can only set it once.</small><p data-v-nameword role="status"></p></form>
+                <div data-v-partytop hidden><h4>Most damage</h4><ol data-v-lobbytop></ol></div></div></section>
             <div class="uv-lobby-go"><span data-v-lobbycount></span>
               <button type="button" class="uv-button uv-raid-go" data-v-lobbygo></button>
               <small data-v-lobbypay></small>
@@ -13648,11 +13704,7 @@ void main(){
     find("openall").onclick=()=>{picker.close();openLobby();};
     find("lobbyopen").onclick=openLobby;
     find("lobbyclose").onclick=()=>closeLobby();
-    find("raidname").onchange=e=>{
-      const name=cleanRaidName(e.target.value);
-      e.target.value=name;
-      try{saveBinder({raidName:name});syncPartyPacks();}catch(error){find("lobbynote").textContent=saveWarning(error);}
-    };
+    find("namebox").onsubmit=e=>{e.preventDefault();void chooseName();};
     find("lobbypacks").oninput=e=>{bringPacks(e.target.dataset.bring,Number(e.target.value));paintLobby();};
     find("lobbyall").onclick=()=>{
       const full=find("lobbyall").dataset.full==="true";

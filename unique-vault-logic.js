@@ -157,6 +157,16 @@
     const damage=raidDamageOf(box);
     return damage && Number.isSafeInteger(box.raidPay) && box.raidPay>0 && box.raidPay<=raidPay(damage)?box.raidPay:0;
   };
+  // A live party pays extra for each other player in the fight: a share of your
+  // own pay, and a chance of a second sealed pack for each one you opened. The
+  // cards inside packs keep their usual odds.
+  const PARTY_PAY=20,PARTY_LUCK=2;
+  function partyBonus(others,pay,opened,random=Math.random){
+    const n=Math.max(0,Math.min(3,Math.floor(others) || 0)),packs={};
+    for(const [id,count] of Object.entries(opened))for(let i=0;i<count;i++)
+      if(random()*100<PARTY_LUCK*n)packs[id]=(packs[id] || 0)+1;
+    return {exalts:Math.floor(pay*PARTY_PAY*n/100),packs};
+  }
   // A set is every card of one item type. A paused card counts only once it
   // is owned, so every set can still be completed.
   function collectionSets(items,owns,paused=new Set()){
@@ -192,5 +202,5 @@
   window.SSECardLogic=Object.freeze({finishes,foils,FOIL_CHANCE,rollFinish,savedFinish,bands,tierWeights,
     UNKNOWN_WEIGHT,PRICE_LIFETIME,exaltSteps,divineSteps,priceRanges,occupiedRanges,bestRollWeights,ratePercent,
     bountyDay,mixSeed,nextMonday,collectionSets,summarizePulls,VAAL_ODDS,vaalOutcome,
-    RAID_BOSSES,RAID_PAY,raidPay,raidPayOf,raidHit});
+    RAID_BOSSES,RAID_PAY,raidPay,raidPayOf,raidHit,PARTY_PAY,PARTY_LUCK,partyBonus});
 })();

@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace ExileLedger;
 
-// The link to the shared boss of the day. The page can only ask for three fixed
+// The link to the shared boss of the day. The page can only ask for four fixed
 // things and never sees this player's key. Opened cards and the chosen name
 // are all that is sent.
 static class RaidServer
@@ -40,7 +40,7 @@ static class RaidServer
     internal static async Task<(int Status, string Body)> AskAsync(string folder, string? action, string? body)
     {
         const string offline = "{\"error\":\"offline\"}";
-        if (Server is null || action is not ("boss" or "raid" or "party")) return (400, offline);
+        if (Server is null || action is not ("boss" or "raid" or "party" or "name")) return (400, offline);
         // A huge raid gets longer to upload. The page waits in the same way.
         // The party server holds its answer for up to 20 seconds, until there is news.
         using var late = new CancellationTokenSource(TimeSpan.FromSeconds(action == "party" ? 30 : 8) + TimeSpan.FromMilliseconds((body?.Length ?? 0) / 100));

@@ -287,7 +287,11 @@
 }
 #unique-vault [data-v-finish] {justify-self:end;color:var(--uv-flash);font:18px/1.3 var(--uv-display);}
 #unique-vault .uv-corrupted-name {color:var(--uv-corruption-red)}
-#unique-vault .uv-presentation {display:grid;place-items:center;position:relative;min-height:0;isolation:isolate;container-type:size;}
+/* Nobody sees a minimized window, so shine and glows wait until it is back. */
+[data-minimized] #unique-vault *,[data-minimized] #unique-vault *::before,[data-minimized] #unique-vault *::after {animation-play-state:paused!important}
+/* The 3D card is drawn on a canvas larger than the card. Contained, its empty
+   edge can't bring up a scrollbar and shift the page. */
+#unique-vault .uv-presentation {display:grid;place-items:center;position:relative;min-height:0;isolation:isolate;container-type:size;contain:layout;}
 #unique-vault .uv-halo, #unique-vault .uv-stage {
   position:absolute;
   width:min(92cqh,85cqw,424px);
@@ -853,6 +857,7 @@
 #unique-vault .uv-lobby .uv-lobby-seat small {flex:none}
 #unique-vault .uv-lobby .uv-lobby-party>p {margin-top:8px;font-size:12px}
 #unique-vault .uv-lobby-day h4 {font-size:15px}
+#unique-vault .uv-lobby-day:not(:has(> :not([hidden]))) {display:none}
 /* The live party: its code, open seats and who is ready. */
 #unique-vault .uv-party-room {display:flex;align-items:end;gap:6px;margin-top:8px}
 #unique-vault .uv-party-room>span {flex:1;min-width:0}
@@ -873,6 +878,13 @@
 #unique-vault .uv-lobby-seat[data-host] small {color:#ffde99}
 #unique-vault .uv-lobby-day {margin-top:9px;padding-top:9px;border-top:1px solid #7758374d}
 #unique-vault .uv-lobby-day label {display:grid;gap:4px;margin-bottom:9px;color:#dcc39c;font-size:13px}
+#unique-vault .uv-raid-name {margin-bottom:11px;padding-bottom:10px;border-bottom:1px solid #7758374d}
+#unique-vault .uv-raid-name[hidden] {display:none}
+#unique-vault .uv-raid-name:has(+[hidden]) {margin-bottom:0;padding-bottom:0;border:0}
+#unique-vault .uv-raid-name>span {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px}
+#unique-vault .uv-raid-name small {display:block;margin-top:6px;color:#bda98f;font-size:12px;line-height:1.35}
+#unique-vault .uv-lobby .uv-raid-name p {margin:6px 0 0;color:#ffb58a;font-size:12px}
+#unique-vault .uv-raid-name p:empty {display:none}
 #unique-vault .uv-lobby-day input {box-sizing:border-box;width:100%;padding:6px 9px;border:1px solid #7d5430;border-radius:0;background:#0c0808;color:#ffe9c2;font:500 15px/1.3 Georgia,serif}
 #unique-vault .uv-lobby-day input:focus-visible {outline:1px solid #efc485;outline-offset:1px}
 #unique-vault .uv-lobby-day ol {margin:6px 0 0;padding:0;list-style:none}
@@ -965,6 +977,8 @@
   border-block:1px solid #825c3466;background:#07060866;
 }
 /* The end of a raid: the dearest pulls in large, beside who did what. */
+#unique-vault .uv-raid-bonus {grid-column:1/-1;margin:0 0 14px;color:#dcc39c;font-size:15px}
+#unique-vault .uv-raid-bonus b {margin-right:6px;color:#ffde99;font-weight:600}
 #unique-vault .uv-raid-end {display:grid;grid-template-columns:minmax(0,2.1fr) minmax(370px,1fr);gap:0 34px;align-items:start}
 #unique-vault .uv-best-grid {
   --burst-room:18px;display:grid;justify-content:center;align-items:end;gap:18px 22px;padding:4px 14px 6px;
@@ -3574,7 +3588,7 @@
   min-height:100%;display:grid;grid-template-columns:56% 44%;align-items:center;
   background:radial-gradient(ellipse 58% 86% at 28% 46%,color-mix(in srgb,var(--wash) 74%,#181415),transparent 87%),#0c0b0e;
 }
-#unique-vault .uv-product-stage {position:relative;display:grid;place-items:center;min-height:min(100cqh,600px)}
+#unique-vault .uv-product-stage {position:relative;display:grid;place-items:center;min-height:min(100cqh,600px);contain:layout}
 #unique-vault .uv-product-stage::before {
   content:"";width:min(52cqw,85cqh);aspect-ratio:1;position:absolute;border-radius:50%;
   border:1px solid color-mix(in srgb,var(--aura) 38%,transparent);pointer-events:none;

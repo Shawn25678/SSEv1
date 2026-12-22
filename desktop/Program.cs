@@ -263,6 +263,7 @@ sealed partial class TrackerWindow : Form
         _tray.DoubleClick += (_, _) => OpenBetaWindow();
         Resize += (_, _) =>
         {
+            TellMinimized();
             // Card-only minimizes to its taskbar button like any app; the companion hides to the tray.
             if (WindowState == FormWindowState.Minimized && !_openingCompanion && !_wealthSnapshot &&
                 !(BetaAccess && _companionAboveGame))
@@ -286,6 +287,17 @@ sealed partial class TrackerWindow : Form
             _tray?.Dispose();
             trayMenu.Dispose();
         };
+    }
+
+    // The cards-only window stays "visible" to the browser when it is minimized.
+    // Tell the page, so it stops drawing. Prices and earned packs go on.
+    bool _toldMinimized;
+    void TellMinimized()
+    {
+        var minimized = BetaAccess && WindowState == FormWindowState.Minimized;
+        if (!_appReady || minimized == _toldMinimized) return;
+        _toldMinimized = minimized;
+        PushJson(new { type = "window-minimized", minimized });
     }
 
     // Opacity 0 still hit-tests. While the page is parked over the game, clicks must pass through.

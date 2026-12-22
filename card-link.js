@@ -140,6 +140,7 @@ function pushCards(refresh) {
     smooth: state.poe2SmoothTurns === true, reduced: state.poe2ReducedEffects === true };
   if (changed("settings", settings)) msg.settings = settings;
   if (changed("visible", companionVisible)) msg.visible = companionVisible;
+  if (changed("minimized", windowMinimized)) msg.minimized = windowMinimized;
   if (cardsEnabled()) {
     const { league, fetchedAt, exaltedPerDivine, chaosPerDivine, status, filling = false, error = "", retryAt = 0 } = prices;
     const about = { league, fetchedAt, exaltedPerDivine, chaosPerDivine, status, filling, error, retryAt };
