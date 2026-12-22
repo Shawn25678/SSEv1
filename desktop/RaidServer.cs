@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace ExileLedger;
 
-// The link to the shared boss of the day. The page can only ask for two fixed
+// The link to the shared boss of the day. The page can only ask for three fixed
 // things and never sees this player's key. Opened cards and the chosen name
 // are all that is sent.
 static class RaidServer
@@ -40,14 +40,15 @@ static class RaidServer
     internal static async Task<(int Status, string Body)> AskAsync(string folder, string? action, string? body)
     {
         const string offline = "{\"error\":\"offline\"}";
-        if (Server is null || action is not ("boss" or "raid")) return (400, offline);
+        if (Server is null || action is not ("boss" or "raid" or "party")) return (400, offline);
         // A huge raid gets longer to upload. The page waits in the same way.
-        using var late = new CancellationTokenSource(TimeSpan.FromSeconds(8) + TimeSpan.FromMilliseconds((body?.Length ?? 0) / 100));
+        // The party server holds its answer for up to 20 seconds, until there is news.
+        using var late = new CancellationTokenSource(TimeSpan.FromSeconds(action == "party" ? 30 : 8) + TimeSpan.FromMilliseconds((body?.Length ?? 0) / 100));
         try
         {
-            using var request = new HttpRequestMessage(action == "raid" ? HttpMethod.Post : HttpMethod.Get, new Uri(Server, "/v1/" + action));
+            using var request = new HttpRequestMessage(action == "boss" ? HttpMethod.Get : HttpMethod.Post, new Uri(Server, "/v1/" + action));
             request.Headers.Authorization = new("Bearer", await KeyAsync(folder));
-            if (action == "raid")
+            if (action != "boss")
             {
                 if (body is null || Encoding.UTF8.GetByteCount(body) > RaidLimit) return (413, "{\"error\":\"too_big\"}");
                 request.Content = new StringContent(body, Encoding.UTF8, "application/json");

@@ -73,6 +73,7 @@ for(const p of t.packs){
   ask=async({type,action,body})=>{
     assert.equal(type,"poe2-raid");
     server.calls.push({action,body});
+    if(action==="party")return plain(await server.party_(body));
     if(server.refuse)throw Error(server.refuse);
     if(action==="boss")return plain(look());
     if(!server.seen.has(body.id)){
@@ -142,6 +143,30 @@ for(const p of t.packs){
   const pulls=more.flatMap(p=>p.cards.map((card,index)=>({card,item:ctx.window.SSEUniqueCatalog[0],rank:0,worth:0,origin:{pack:p,index}})));
   const plan=t.raidPlan(pulls,next);
   assert.equal(plan.kill,false);assert(plan.throws.at(-1).final);assert.equal(plan.throws.reduce((n,x)=>n+x.damage,0),next.damage);
+  // A live party: the whole party's fight is shown, not just your own part.
+  {
+    const live={code:"BCDFG",fight:3},mine=raidOf(t.collectPacks(sealed().slice(0,2),true)),was=server.left;mine.length=6;
+    const id=ctx.state.poe2Cards.dailyRaid.id,top=server.health;
+    server.party_=body=>{
+      assert.deepEqual(body,{do:"fight",code:"BCDFG",fight:3,raid:id,length:6});
+      return {fight:3,health:top,before:was+400,after:server.left-300,loot:{divine:2},killed:false,blow:"",startsIn:2000,length:11,won:[],allies:server.party};
+    };
+    await t.joinBoss(mine,live);
+    assert.deepEqual([mine.live,mine.length,mine.allies.length,mine.allies[0].name],[true,11,1,"Bex"]);
+    assert.deepEqual([mine.from,mine.to,mine.left],[top-was-400,top-server.left+300,server.left-300]);
+    assert(mine.startAt>ctx.performance.now());
+    // The party can't be reached, or sends nonsense: your own fight goes on.
+    for(const answer of [()=>{throw Error("party_late");},()=>({health:5,before:9}),()=>({})]){
+      const own=raidOf(t.collectPacks(sealed().slice(0,1),true)),before=server.left;own.length=4;
+      server.party_=answer;await t.joinBoss(own,live);
+      assert.equal(own.alone,true);assert.equal(own.sent,true);assert.equal(own.allies.length,0);
+      assert.deepEqual([own.from,own.to],[top-before,top-server.left]);
+      assert.match(t.raidOutcome(own).title,/alone/);
+    }
+    const won={live:true,killed:true,paid:1,sent:true,left:0,boss:t.lobbyBoss().boss};
+    assert.match(t.raidOutcome({...won,blow:"you"}).detail,/^You landed the killing blow/);
+    assert.match(t.raidOutcome({...won,blow:"Bex"}).detail,/^Bex landed .* added to your stash\.$/);
+  }
   // The killing blow pays two Divine Packs, once, whatever the server repeats.
   server.left=50;
   const last=raidOf(t.collectPacks(sealed().slice(0,5),true));await t.joinBoss(last);
