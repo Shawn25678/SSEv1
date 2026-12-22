@@ -128,7 +128,15 @@ for(const p of t.packs){
   assert(!ctx.state.poe2Cards.dailyRaid);
   const sent=server.calls.filter(c=>c.action==="raid").map(c=>c.body);
   assert.deepEqual(sent[0],sent[1]);
-  assert.deepEqual(Object.keys(sent[0]).sort(),["id","name","packs"],"Nothing else leaves the PC");
+  assert.deepEqual(Object.keys(sent[0]).sort(),["best","id","name","packs","seconds"],"Nothing else leaves the PC");
+  {
+    // For the leaderboard: the dearest card as it was opened, and the throw's length.
+    const pulled=opened.flatMap(p=>p.cards),[item,finish,worth]=sent[0].best;
+    assert.equal(worth,Math.max(...pulled.map(c=>c.worth ?? 0)));
+    assert(sent[0].packs.some(p=>p.cards.some(c=>c[0]===item && c[1]===finish)));
+    const [least,most]=[1,4].map(stars=>.95+Math.min(pulled.length,120+(stars===4?4:0))*.021+stars*1.15);
+    assert(sent[0].seconds>=least && sent[0].seconds<=most,"The server takes exactly this range");
+  }
   assert.equal(sent[0].name,"Exile");
   // Alone, only you are shown, even if an older server sends other raiders.
   server.party=[{name:"Bex",damage:700,kinds:[["celestial",6,66,700],["made-up",1,1,5]],packs:[{product:"celestial",cards:[["Voices",1],["No_such_card",0]]}]}];

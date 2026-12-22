@@ -932,6 +932,38 @@
   #unique-vault .uv-lobby-party ul {grid-template-columns:repeat(2,minmax(0,1fr))}
   #unique-vault .uv-lobby-record {gap:14px}
 }
+/* The leaderboard. Ten rows always fit, so ranking by another column moves nothing. */
+#unique-vault .uv-lobby-ways {display:flex;align-items:center;gap:14px}
+#unique-vault .uv-board {width:min(940px,94vw)}
+#unique-vault .uv-board-list {position:relative;margin-top:12px}
+#unique-vault .uv-board-list>span {position:absolute;inset:34px 0 40px;display:grid;place-items:center;color:#c5b7a2;font-size:15px;pointer-events:none}
+#unique-vault .uv-board-list>span:empty {display:none}
+#unique-vault .uv-board table {width:100%;border-collapse:collapse;table-layout:fixed;color:#e6d2b2;font-size:15px;font-variant-numeric:tabular-nums}
+#unique-vault .uv-board :is(td,th) {box-sizing:border-box;height:31px;padding:0 10px;overflow:hidden;border-bottom:1px solid #70523a55;font-weight:500;text-align:right;text-overflow:ellipsis;white-space:nowrap}
+#unique-vault .uv-board tr>:first-child {width:48px;color:#bfa888;text-align:left}
+#unique-vault .uv-board tr>:nth-child(2) {text-align:left}
+#unique-vault .uv-board tr>:nth-child(3) {width:104px}
+#unique-vault .uv-board tr>:is(:nth-child(4),:nth-child(5)) {width:78px}
+#unique-vault .uv-board tr>:nth-child(6) {width:306px}
+#unique-vault .uv-board thead th {padding:0;border-bottom:1px solid #b18b614a;color:#bfa888;font-size:14px}
+#unique-vault .uv-board thead th:nth-child(2) {padding:0 10px}
+#unique-vault .uv-board thead button {width:100%;height:31px;padding:0 10px;border:0;background:none;box-shadow:none;color:#d9bf95;font:inherit;text-align:right;cursor:pointer}
+#unique-vault .uv-board thead button:is(:hover,:focus-visible) {color:#fff4d8}
+#unique-vault .uv-board thead button:focus-visible {outline:1px solid #efc485;outline-offset:-2px}
+#unique-vault .uv-board thead [aria-sort=descending] button {color:#ffde99}
+#unique-vault .uv-board thead [aria-sort=descending] button::before {content:"▾ "}
+#unique-vault .uv-board [data-ranked] {background:#c994450f;color:#ffe3b0}
+#unique-vault .uv-board td>div {display:flex;align-items:center;justify-content:flex-end;gap:10px}
+#unique-vault .uv-board td>div>small {min-width:0;overflow:hidden;color:color-mix(in srgb,var(--loot) 62%,#fff);font-size:13px;text-overflow:ellipsis}
+#unique-vault .uv-board td>div>span {flex:none;min-width:92px}
+#unique-vault .uv-board tbody tr:nth-child(-n+3)>:first-child {color:#ffde99}
+#unique-vault .uv-board [data-you] {background:#9d662737;color:#ffde99}
+#unique-vault .uv-board tfoot td,#unique-vault .uv-board tfoot th {height:36px;border-top:1px solid #b18b6188;border-bottom:0}
+#unique-vault .uv-board p {min-height:1.45em;margin-top:8px;padding-top:9px;border-top:0}
+@container (max-width:860px) {
+  #unique-vault .uv-board td>div>small {display:none}
+  #unique-vault .uv-board tr>:nth-child(6) {width:120px}
+}
 /* The damage meter of a raid. */
 #unique-vault .uv-raid-side {position:absolute;left:24px;top:16px;z-index:1;display:grid;gap:10px;width:clamp(190px,19cqw,262px)}
 #unique-vault .uv-raid-side>* {position:static;box-sizing:border-box;padding:10px 12px;background:linear-gradient(#120b09e0,#0a0606cc);border:1px solid #7d5430;box-shadow:inset 0 0 0 1px #0b0504,0 4px 18px #000a}
@@ -4767,6 +4799,12 @@
 }
 #unique-vault :is(.uv-stage,.uv-pull) > .uv-wanted-star {width:46px;height:46px;font-size:30px;top:-14px;left:-14px}
 #unique-vault .uv-pack-thumb > .uv-wanted-star {width:34px;height:34px;font-size:22px;top:-10px;left:-10px}
+#unique-vault .uv-card-lock {
+  position:absolute;z-index:6;top:-6px;right:-6px;display:grid;place-items:center;width:26px;height:26px;border-radius:50%;
+  background:linear-gradient(#925b25,#422510);border:1px solid #d6a458;color:#ffdd9e;box-shadow:0 2px 5px #000c;pointer-events:none;
+}
+#unique-vault [data-v-lockcard][aria-pressed="true"] {border-color:#d8a548;color:#ffd166}
+#unique-vault [data-v-lockcard] svg {vertical-align:-2px}
 #unique-vault .uv-wanted-tag {font:700 .8em var(--uv-display);color:#ffd166;text-shadow:0 0 8px #ffbf4d88;margin-right:4px}
 #unique-vault .uv-wanted-card {position:relative}
 #unique-vault [data-v-want][aria-pressed="true"] {border-color:#d8a548;color:#ffd166}

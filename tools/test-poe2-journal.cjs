@@ -68,7 +68,7 @@ assert.match(vault, /data-uv-filter="wanted"/);
 assert.match(vault, /data-v-want /);
 assert.match(vault, /data-v-journalpanel/);
 // Binder pockets carry the wishlist star, and reduced effects keep the foil renderer.
-assert.match(vault, /\$\{card\(item,rank\)\}\$\{tag\}\$\{wantedBadge\(item\)\}<\/button>/);
+assert.match(vault, /\$\{card\(item,rank\)\}\$\{tag\}\$\{wantedBadge\(item\)\}\$\{lockedBadge\(key\)\}<\/button>/);
 assert.match(vault, /renderer=await foilPress\(\);/);
 // Opened cards keep their value at opening; the Journal reads it before today's price.
 assert.match(vault, /if\(value!=null\)c\.worth=Math\.round\(value\*1e6\)\/1e6;/);

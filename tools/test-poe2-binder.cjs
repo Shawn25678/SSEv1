@@ -19,7 +19,7 @@ const ctx = vm.createContext({
 vm.runInContext(data,ctx);
 vm.runInContext(vaultRules,ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
-  "loadCatalog(); window.test={specialOnly, inventory, recentStash, readBinder, binderSpreads, stashBinder, binderCollection, stashRows, filteredSlots, matchesLabel, fileStash, changeBinder, collectPack, tradeCopies, sleeveFor, sleeveFitFor, setSleeve, loaderFor, planSleeve, claimSleeve, CARD_SLEEVES, redeemReward, collectionSets, vampireIds, hasUpgrade, saleLimit, journalFoils};"),ctx);
+  "loadCatalog(); window.test={lockCard, quoteSale, specialOnly, inventory, recentStash, readBinder, binderSpreads, stashBinder, binderCollection, stashRows, filteredSlots, matchesLabel, fileStash, changeBinder, collectPack, tradeCopies, sleeveFor, sleeveFitFor, setSleeve, loaderFor, planSleeve, claimSleeve, CARD_SLEEVES, redeemReward, collectionSets, vampireIds, hasUpgrade, saleLimit, journalFoils};"),ctx);
 const test=ctx.window.test;
 const inventory=()=>test.inventory(ctx.collectionReceipts());
 const book=()=>test.readBinder(inventory().counts);
@@ -236,6 +236,40 @@ assert.deepEqual(pages(book().slots,Array(9)),[0,8]);
   assert.deepEqual(JSON.parse(storage),emptied);
   storage=original;
   reload();
+}
+{
+  // A locked card stays in its pocket through the stash button, dragging,
+  // sorting and selling, and the lock survives a restart.
+  const original=storage,filed=book().slots;
+  assert.equal(filed.get(17),holo);assert.equal(filed.get(1),std);
+  assert.equal(test.lockCard("Nothing/standard",true),false);
+  failed=true;assert.throws(()=>test.lockCard(holo,true),/full/);failed=false;
+  assert.equal(book().locked.size,0);
+  assert(test.lockCard(holo,true));reload();
+  assert.deepEqual([...book().locked],[holo]);
+  assert(!test.stashBinder(filed),"The old plan may not take a locked card");
+  assert(!test.changeBinder(17,null));
+  assert(!test.quoteSale(new Map([[holo,1]]),inventory(),17));
+  assert(test.changeBinder(20,holo,17),"It may still move inside the binder");
+  assert(test.changeBinder(17,holo,20));
+  assert(test.stashBinder(new Map([...filed].filter(([,k])=>k!==holo))));reload();
+  assert.deepEqual([...book().slots.values()],[holo]);
+  assert.equal(test.saleLimit({count:3,filed:1,rank:1,locked:true},"all"),2);
+  assert.equal(test.saleLimit({count:3,filed:1,rank:1,locked:true},"binder"),0);
+  assert(test.lockCard(holo,false));
+  assert(test.changeBinder(17,null));
+  // Upgrade Standard leaves a locked Standard alone.
+  storage=original;reload();
+  assert(test.changeBinder(17,null));
+  assert(test.lockCard(std,true));
+  assert.equal(test.fileStash("upgrade").size,0);
+  assert(test.lockCard(std,false));
+  assert(test.fileStash("upgrade").size>0);
+  // Damaged or older saves simply have no locks.
+  storage=original;reload();ctx.state.poe2Cards.lockedCards="x";
+  assert.equal(book().locked.size,0);
+  storage=original;reload();
+  console.log("PASS locked cards stay in the binder.");
 }
 console.log("PASS hidden empty spreads, filtered counts, stash all, stale layouts, rollback and sleeves.");
 assert.equal(test.sleeveFor(holo).id,"prism");

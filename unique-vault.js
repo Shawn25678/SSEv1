@@ -1025,7 +1025,7 @@
       const {item,rank}=print;
       if(item===doubleResin)return;
       const copies=stock.counts.get(item.id).byFinish[rank];
-      if (n>copies.length) return;
+      if (n>freeCopies(book,key,copies.length)) return;
       // A result-screen sale always includes this exact pull. Only currency
       // cards can add other loose copies from the same print.
       if(pull && (scope!=="stash" || cart.size!==1 || (n!==1 && !item.bonus) || !copies.includes(pull) || pull.sale))return;
@@ -1039,6 +1039,7 @@
       // A normal sale takes loose copies first. A binder sale names every
       // pocket it would empty so a changed placement invalidates the quote.
       let unfile=filed.slice(0,scope==="binder"?n:Math.max(0,n-loose));
+      if(book.locked.has(key) && (Number.isInteger(scope) || unfile.length))return;
       if(Number.isInteger(scope)){
         if(!filed.includes(scope) || (n!==1 && !item.bonus))return;
         // Currency is sold loose first, including when opened from a pocket.
@@ -1581,7 +1582,9 @@
     if(!item || item.bonus || item===doubleResin || rank>1 || !canPull(item,rank))return [];
     return (counts.get(id)?.byFinish[rank] || []).filter(box=>!corrupted(box) && !box.trade && !box.sale);
   }
-  const vaalReady=(id,rank,inv)=>vaalTargets(id,rank,inv.counts).length>0 && vaalOrbs(inv).total>0;
+  // An orb can destroy a card, so a locked one needs a copy outside the binder.
+  const vaalLocked=(id,rank,inv)=>freeCopies(readBinder(inv.counts),printKey(id,rank),inv.counts.get(id)?.byFinish[rank]?.length||0)<1;
+  const vaalReady=(id,rank,inv)=>vaalTargets(id,rank,inv.counts).length>0 && !vaalLocked(id,rank,inv) && vaalOrbs(inv).total>0;
   // Re-read the receipts so a removed kill or sale can never be spent twice.
   function vaalCopy(id,rank){
     if(!cardCacheReady() || activeGame()!=="poe2")return;
@@ -3990,7 +3993,7 @@
       if(!opened.length){settled();return null;}
       const cards=box=>openedCards(box).map(c=>[cardId(c.item),savedFinish(c),prizedCard(c)?1:0]);
       try{
-        const reply=await askServer("raid",{id:waiting.id,name:raidName(),packs:opened.map(box=>({product:packFor(box).id,cards:cards(box)}))});
+        const reply=await askServer("raid",{id:waiting.id,name:raidName(),packs:opened.map(box=>({product:packFor(box).id,cards:cards(box)})),...raidFeats(opened)});
         if(![reply.health,reply.before,reply.after,reply.counted].every(wholeAmount) || !reply.health || reply.before>reply.health || reply.after>reply.before)throw Error("offline");
         settled();
         return reply;
@@ -4000,6 +4003,58 @@
         throw error;
       }
     })().finally(()=>{dailySend=null;});
+  }
+  // For the leaderboard: how many seconds the raid takes, and its dearest card
+  // at the value it had when it was opened.
+  function raidFeats(opened){
+    const pulls=opened.flatMap(box=>openedCards(box)).map(card=>{
+      const item=collectible(cardId(card.item)),rank=item?faceRank(item,savedFinish(card)):0;
+      return {card,rank,worth:card.worth ?? 0,cue:item && pullCue(item,rank)};
+    }).sort((a,b)=>b.worth-a.worth || b.rank-a.rank);
+    const [{card,worth}]=pulls,seconds=Math.round(hitLength(pulls)*1000)/1000;
+    return worth>0?{seconds,best:[cardId(card.item),savedFinish(card),worth]}:{seconds};
+  }
+  // --- the leaderboard: what each player did in every raid so far. It has its
+  // own window with one table, ranked by the column you click. The server only
+  // lists chosen names.
+  const boards=[
+    {id:"damage",name:"Damage",note:"All damage ever dealt to raid bosses."},
+    {id:"dps",name:"DPS",note:"Best single raid: its damage for each second it took to throw the cards."},
+    {id:"packs",name:"Packs",note:"Packs opened in raids. Packs opened anywhere else don’t count."},
+    {id:"worth",name:"Best drop",note:"The dearest card pulled in a raid, at its value when it was opened."}
+  ];
+  const BOARD_ROWS=10;
+  let boardData=null,boardRank="damage",boardLook=null,boardDown=false;
+  function readBoard({top,you}){
+    const good=row=>row && boards.every(({id})=>Number.isFinite(row[id]) && row[id]>=0);
+    if(!good(you) || !boards.every(({id})=>Array.isArray(top?.[id]) && top[id].every(good) && wholeAmount(you.place?.[id])))throw Error("offline");
+    return {top,you};
+  }
+  function openBoard(){
+    if(!lobby || find("board").open)return;
+    find("board").showModal();
+    boardLook??=askServer("board").then(reply=>{boardData=readBoard(reply);boardDown=false;})
+      .catch(error=>{boardDown=true;console.warn("Leaderboard:",error.message);})
+      .finally(()=>{boardLook=null;if(find("board").open)paintBoard();});
+    paintBoard();
+  }
+  function paintBoard(){
+    const {id:rank,name:ranked,note}=boards.find(b=>b.id===boardRank),top=(boardData?.top[rank] || []).slice(0,BOARD_ROWS),you=boardData?.you;
+    for(const button of find("boardhead").querySelectorAll("button"))
+      button.parentElement.setAttribute("aria-sort",button.dataset.board===rank?"descending":"none");
+    const drop=one=>{
+      const item=one.item && collectible(one.item),face=item?faceRank(item,wholeAmount(one.finish) && one.finish<finishes.length?one.finish:0):0;
+      const name=item?item.name+(face?" · "+faceName(item,face):""):"";
+      return "<div>"+(item?'<small title="'+esc(name)+'" style="--loot:'+lootColour(item,face)+'">'+esc(name)+"</small>":"")+"<span>"+(one.worth?worthMoney(one.worth):"–")+"</span></div>";
+    };
+    const row=(place,name,one,mine)=>"<tr"+(mine?" data-you":"")+"><td>"+place+'</td><th scope="row">'+name+"</th>"+
+      boards.map(({id})=>"<td"+(id===rank?" data-ranked":"")+">"+(id==="worth"?drop(one):one[id]?numbers(one[id]):"–")+"</td>").join("")+"</tr>";
+    // Empty rows keep your own row in one place.
+    find("boardlist").innerHTML=top.map((one,i)=>row(i+1,esc(String(one.name).slice(0,20))+(one.you?" (you)":""),one,one.you)).join("")+
+      '<tr aria-hidden="true"><td colspan="6"></td></tr>'.repeat(BOARD_ROWS-top.length);
+    find("boardyou").innerHTML=you?row(you.place[rank]?numbers(you.place[rank]):"–","You",you,true):'<tr aria-hidden="true"><td colspan="6"></td></tr>';
+    find("boardword").textContent=boardDown?"The leaderboard can’t be reached right now.":!boardData?"Loading…":top.length?"":"Nobody is listed yet.";
+    find("boardnote").textContent=(nameless()?"Choose your name in the Raid Boss screen to be listed. ":"")+"Ranked by "+(rank==="dps"?ranked:ranked.toLowerCase())+". "+note;
   }
   // Every beaten boss you hurt pays once. The saved claim stops a second pay.
   async function claimBosses(won){
@@ -4230,6 +4285,7 @@
     if(!lobby)return;
     const {scene,frame,poll,events}=lobby;
     lobby=null;events.abort();dailyNews="";clearInterval(poll);
+    if(find("board").open)find("board").close();
     // You stay in the party, but it can't start with you while you're away.
     if(!fight && party){party.told="";tellParty({ready:false});}
     cancelAnimationFrame(frame);scene?.close();
@@ -4898,6 +4954,12 @@
   function fightLength(pulls){
     const {hits,shown}=pourPlan(pulls,RAID_CARDS,RAID_HITS);
     return throwLength(hits.length+shown.length,hits.length);
+  }
+  // Seconds from the first hit to the last, close to what the damage meter
+  // measures. The server keeps the leaderboard's DPS to the same rule.
+  function hitLength(pulls){
+    const {hits,shown}=pourPlan(pulls,RAID_CARDS,RAID_HITS);
+    return .95+(hits.length+shown.length)*.021+hits.length*1.15;
   }
   function raidPlan(pulls,raid){
     const {hits,shown}=pourPlan(pulls,RAID_CARDS,RAID_HITS),throws=[];
@@ -9015,7 +9077,8 @@ void main(){
   function vaalState(){
     const {item,index}=view,waiting=!cardCacheReady(),orbs=vaalOrbs(snapshot).total;
     const targets=index<2?vaalTargets(item.id,index,snapshot.counts).length:0;
-    return {orbs,targets,waiting,ready:!waiting && orbs>0 && targets>0};
+    const locked=targets>0 && vaalLocked(item.id,index,snapshot);
+    return {orbs,targets,locked,waiting,ready:!waiting && orbs>0 && targets>0 && !locked};
   }
   function paintForge(owned){
     const host=find("forge"),{item,mode}=view;
@@ -9024,7 +9087,7 @@ void main(){
     host.hidden=!show;
     if(!show){holdOrb(false);return;}
     if(!orbIcons.has("vaal"))currencyArt(currency("vaal"));
-    const {orbs,targets,waiting,ready}=vaalState();
+    const {orbs,targets,locked,waiting,ready}=vaalState();
     if(!ready)holdOrb(false);
     const orb=find("vaal"),note=find("forgenote"),pct=n=>Math.round(n*100)+"%";
     orb.disabled=!ready;
@@ -9035,6 +9098,7 @@ void main(){
       !orbs?"Vaal Orbs drop in Currency Packs.":
       view.index===CORRUPT?"Corrupted Foils can’t be changed.":
       !targets?"This print is already corrupted.":
+      locked?"This card is locked in your binder.":
       view.holdingOrb?"Click the card to corrupt it. Esc to cancel.":
       "Drag onto the card, or click it then the card. "+pct(VAAL_ODDS.foil)+" Corrupted Foil · "+
       pct(VAAL_ODDS.none)+" no change · "+pct(VAAL_ODDS.brick)+" destroyed.";
@@ -9177,9 +9241,11 @@ void main(){
     check.hidden=!gap?.blocked || gap.pending || Math.max(gap.retryAt,cardTradeStart(false))>Date.now();
     check.title="Check "+label(item)+" price";
     const quantity=view.sellCount??1;
-    sell.disabled=!quantity || !!offer.unavailable;
+    const key=printKey(item.id,index),held=binder.locked.has(key) && (binder.slots.get(view.slot)===key ||
+      quantity>freeCopies(binder,key,snapshot.counts.get(item.id)?.byFinish[index]?.length||0));
+    sell.disabled=!quantity || !!offer.unavailable || held;
     sell.textContent=quantity>1?"Sell "+quantity+" cards":"Sell now";
-    sell.title=sell.disabled?"":"Sell for "+(item.bonus?amountText(item.art,quantity):fundsText(offer.credit));
+    sell.title=held?"Locked in your binder. Unlock it to sell it.":sell.disabled?"":"Sell for "+(item.bonus?amountText(item.art,quantity):fundsText(offer.credit));
     const html=quantity?cardPriceLine(item,index,"inspect",offer,quantity):'<span class="uv-value-empty">—</span>';
     if(price.innerHTML!==html)price.innerHTML=html;
   }
@@ -9291,6 +9357,7 @@ void main(){
     paintForge(owned);
     paintCardTabs(owned);
     paintWanted();
+    paintLock(key);
     const sleeve=owned?sleeveFor(key).id:"bare";
     const fit=sleeveFitFor(key),loader=loaderFor(key,fit);
     const newCard=stage.firstElementChild?.dataset.print!==finish.id || stage.dataset.uvId!==view.item.id ||
@@ -10256,7 +10323,7 @@ void main(){
     const book=readBinder(snapshot.counts);
     shop.rows=Array.from(book.prints).filter(([,row])=>row.item!==doubleResin).map(([key,{item,rank}])=>{
       const owned=snapshot.counts.get(item.id),count=owned.byFinish[rank].length;
-      return {key,item,rank,count,hasFoil:hasUpgrade(owned),slot:book.positions.get(key),filed:book.locations.get(key)?.length||0,...offerFor(item,rank)};
+      return {key,item,rank,count,hasFoil:hasUpgrade(owned),slot:book.positions.get(key),filed:book.locations.get(key)?.length||0,locked:book.locked.has(key),...offerFor(item,rank)};
     }).sort((a,b)=>b.amount-a.amount || a.item.name.localeCompare(b.item.name));
     const byKey=new Map(shop.rows.map(row=>[row.key,row]));
     for(const [key,n] of shop.cart) {
@@ -10266,12 +10333,12 @@ void main(){
     renderSales();
   }
   // Leave filed copies alone unless the user includes binder cards.
-  function saleLimit({count,filed,rank,hasFoil},group) {
+  function saleLimit({count,filed,rank,hasFoil,locked},group) {
     if(group==="stash")return count-filed;
-    if(group==="binder")return filed;
+    if(group==="binder")return locked?0:filed;
     // Only an upgrade covers Standard. Keep every foil finish and all filed copies.
     if(group==="spare")return count-Math.max(rank===0 && hasFoil?0:1,filed);
-    return count;
+    return locked?count-filed:count;
   }
   function saleLocation(row) {
     return row.slot===undefined?"Card stash":row.filed>1?row.filed+" in binder":"Slot "+pocketNumber(row.slot);
@@ -11160,7 +11227,39 @@ void main(){
     for(const [key,{item,rank}] of prints){
       if(!item.bonus)spares+=counts.get(item.id).byFinish[rank].length-(locations.get(key)?.length||1);
     }
-    return {prints,slots,positions,locations,spares};
+    // A lock keeps every filed copy of that print in its pocket. It means
+    // nothing for cards that aren't in the binder.
+    const list=state.poe2Cards?.lockedCards;
+    const locked=new Set((Array.isArray(list)?list:[]).map(currentPrint).filter(key=>locations.has(key)));
+    return {prints,slots,positions,locations,spares,locked};
+  }
+  // How many copies of a print may still be sold, traded in or corrupted.
+  const freeCopies=(book,key,count)=>book.locked.has(key)?count-book.locations.get(key).length:count;
+  function lockCard(key,on){
+    if(activeGame()!=="poe2")return false;
+    const {locations,locked}=readBinder(inventory(collectionReceipts()).counts);
+    if(!locations.has(key))return false;
+    if(on)locked.add(key);else locked.delete(key);
+    return saveBinder({lockedCards:[...locked]});
+  }
+  const lockedBadge=key=>binder.locked.has(key)?'<span class="uv-card-lock" title="Locked in your binder" aria-hidden="true">'+holdIcon(true)+'</span>':"";
+  // Locks from a pocket's right click or from the inspected card.
+  function toggleLock(key){
+    const row=binder.prints.get(key),on=!binder.locked.has(key);
+    if(!row)return;
+    try { if(!lockCard(key,on))return refresh(true); }
+    catch (error) { saveWarning(error);binderMessage("Couldn’t save the lock. Try again.");return; }
+    refresh(true);
+    binderMessage(on?row.item.name+" is locked. It stays in your binder.":row.item.name+" is unlocked.");
+  }
+  function paintLock(key){
+    const button=find("lockcard"),filed=!packRun && binder.locations.has(key);
+    button.hidden=!filed;
+    if(!filed)return;
+    const on=binder.locked.has(key);
+    button.setAttribute("aria-pressed",String(on));
+    button.title=on?"Let this card leave the binder again":"Keep this card in the binder, whatever is sorted, sent to the stash or sold";
+    button.innerHTML=holdIcon(on)+(on?" Locked in binder":" Lock in binder");
   }
   const spreadStart=slot=>slot-slot%PER_SPREAD;
   function binderSpreads(slots,matches){
@@ -11171,11 +11270,11 @@ void main(){
   }
   function stashBinder(expected){
     if(activeGame()!=="poe2" || !expected?.size)return false;
-    const {slots}=readBinder(inventory(collectionReceipts()).counts);
-    if(slots.size!==expected.size)return false;
+    const {slots,locked}=readBinder(inventory(collectionReceipts()).counts);
+    if([...slots.values()].filter(key=>!locked.has(key)).length!==expected.size)return false;
     const saved={...state.poe2Cards.slots};
     for(const [pos,key] of expected){
-      if(slots.get(pos)!==key)return false;
+      if(slots.get(pos)!==key || locked.has(key))return false;
       delete saved[pos];
     }
     return saveBinder({slots:saved});
@@ -11244,9 +11343,11 @@ void main(){
   function changeBinder(slot,key,origin) {
     if(activeGame()!=="poe2" || !Number.isInteger(slot) || slot<0 || slot>=slotLimit())return false;
     const {counts}=inventory(collectionReceipts());
-    const {prints,slots,positions,locations}=readBinder(counts);
+    const {prints,slots,positions,locations,locked}=readBinder(counts);
     const from=origin===undefined?positions.get(key):origin;
     const displaced=slots.get(slot);
+    // A locked card may trade places in the binder, but never leave it.
+    if(locked.has(displaced) && (key===null || from==null))return false;
     if(key!==null){
       const row=prints.get(key);
       if(!row)return false;
@@ -11528,6 +11629,11 @@ void main(){
   }
   function commitPocket(slot,key,origin,from) {
     if(turn)return;
+    const held=binder.slots.get(slot);
+    if(binder.locked.has(held) && (key===null || (from===undefined?binder.positions.get(key):from)==null)){
+      binderMessage(binder.prints.get(held).item.name+" is locked. Right-click it to unlock.");
+      return;
+    }
     let ok;
     try { ok=changeBinder(slot,key,from); }
     catch { binderMessage("Couldn’t save. Your binder is unchanged."); return; }
@@ -11598,8 +11704,8 @@ void main(){
       const {item,rank}=row;
       const tag=printBadge(match?.value,item);
       return `<button type="button" class="uv-pocket uv-slot ${faceRank(item,rank)?"is-foil":"is-owned"}" data-pocket="${pos}" data-uv-id="${esc(item.id)}"
-        draggable="false" aria-label="Slot ${n}, ${esc(label(item))}, ${faceName(item,rank)}, ${sleeveLabel(key)}">
-        ${card(item,rank)}${tag}${wantedBadge(item)}</button>`;
+        draggable="false" aria-label="Slot ${n}, ${esc(label(item))}, ${faceName(item,rank)}, ${sleeveLabel(key)}${binder.locked.has(key)?", locked":""}">
+        ${card(item,rank)}${tag}${wantedBadge(item)}${lockedBadge(key)}</button>`;
     }).join("")+'</div>';
   // Regular foils share a slot in the checklist. The independent Vampire
   // print contributes a second slot, even when both have the same item ID.
@@ -11857,7 +11963,7 @@ void main(){
         if(hasUpgrade(current))continue;
         if(current?.byFinish[0]?.length){
           // Even with several Standards filed by hand, swap only the first.
-          if(rank>0)plan.upgrade.set(book.positions.get(printKey(item.id,0)),key);
+          if(rank>0 && !book.locked.has(printKey(item.id,0)))plan.upgrade.set(book.positions.get(printKey(item.id,0)),key);
           continue;
         }
       }
@@ -12054,7 +12160,7 @@ void main(){
     }else if(rows.length)scrollStacks(grid,rows,grouped);
   }
   function emptyCardStash(){
-    const filed=binder.slots.size;
+    const filed=looseInBinder().size;
     return `<div class="uv-emptytray">${insignia}<b>Your stash is empty</b>
       <p>Open a pack to add cards here. To move one back, Ctrl-click a binder card, or clear binder filters and drag it into this panel.</p>
       ${filed?'<button type="button" class="uv-button" data-v-reviewstash aria-haspopup="dialog">Send all to stash…</button>':""}
@@ -12293,16 +12399,19 @@ void main(){
     changeTray("box");
     find("rewards").focus({preventScroll:true});
   }
+  // Everything in the binder that isn't locked there.
+  const looseInBinder=()=>new Map([...binder.slots].filter(([,key])=>!binder.locked.has(key)));
   function bindStashAll(){
     const prompt=find("stashprompt");
     let expected;
     find("stashall").onclick=()=>{
       if(closedBook || dragging || turn || view || shop || !binder.slots.size)return;
-      expected=binder.slots;
-      const count=expected.size;
+      expected=looseInBinder();
+      const count=expected.size,kept=binder.slots.size-count;
+      if(!count){expected=null;binderMessage("Every card in your binder is locked.");return;}
       find("stashquestion").textContent="Move "+count+(count===1?" card":" cards")+
         " from all binder pages to your card stash? "+(binder.filtered?"This includes cards hidden by filters. ":"")+
-        "Your sleeves stay on. Your page layout will be cleared.";
+        (kept?kept+(kept===1?" locked card stays":" locked cards stay")+" in place. Your sleeves stay on.":"Your sleeves stay on. Your page layout will be cleared.");
       prompt.showModal();
     };
     prompt.onclose=()=>{expected=null;};
@@ -13379,6 +13488,16 @@ void main(){
         <div class="uv-refund-actions"><button type="button" class="uv-button" data-v-refundcancel>Keep items</button>
           <button type="button" class="uv-button uv-open" data-v-refundaccept disabled>Review refund</button></div>
       </dialog>
+      <dialog class="uv-sound-panel uv-board" data-v-board aria-labelledby="uv-board-title">
+        ${cardFrame}
+        <header><h3 id="uv-board-title">Leaderboard</h3>
+          <button class="uv-shopclose" type="button" data-v-boardclose aria-label="Close leaderboard" autofocus>×</button></header>
+        <div class="uv-board-list"><table>
+            <thead data-v-boardhead><tr><th scope="col" aria-label="Place"></th><th scope="col">Player</th>${boards.map(b=>'<th scope="col"><button type="button" data-board="'+b.id+'" title="Rank by '+b.name+'">'+b.name+"</button></th>").join("")}</tr></thead>
+            <tbody data-v-boardlist></tbody><tfoot data-v-boardyou></tfoot></table>
+          <span data-v-boardword role="status"></span></div>
+        <p data-v-boardnote></p>
+      </dialog>
       <dialog class="uv-shop uv-pack-picker" data-v-packpicker aria-labelledby="uv-picker-title">
         <header>
           <button class="uv-back" type="button" data-v-stashback>Back to stash</button>
@@ -13426,7 +13545,8 @@ void main(){
       </dialog>
       <section class="uv-cinema uv-lobby" data-v-lobby aria-labelledby="uv-lobby-title" hidden>
         <header class="uv-pack-bar">
-          <button type="button" class="uv-back" data-v-lobbyclose>Collection</button>
+          <span class="uv-lobby-ways"><button type="button" class="uv-back" data-v-lobbyclose>Collection</button>
+            <button type="button" class="uv-tool" data-v-boardopen aria-haspopup="dialog">Leaderboard</button></span>
           <h3 id="uv-lobby-title">Boss of the day</h3>
           <dl class="uv-lobby-record" data-v-lobbyrecord></dl>
         </header>
@@ -13514,6 +13634,7 @@ void main(){
               </div>
               <button type="button" class="uv-button" data-v-stats>Show stats</button>
               <button type="button" class="uv-button" data-v-want aria-pressed="false" hidden>☆ Add to wishlist</button>
+              <button type="button" class="uv-button" data-v-lockcard aria-pressed="false" hidden></button>
               <button type="button" class="uv-button uv-open" data-v-tradeagain hidden>Trade again</button>
               <button type="button" class="uv-button" data-v-checkunid hidden>Check trade</button>
             </div>
@@ -13704,6 +13825,10 @@ void main(){
     find("openall").onclick=()=>{picker.close();openLobby();};
     find("lobbyopen").onclick=openLobby;
     find("lobbyclose").onclick=()=>closeLobby();
+    find("boardopen").onclick=openBoard;
+    find("boardopen").hidden=!raidOnline();
+    find("boardclose").onclick=()=>find("board").close();
+    find("boardhead").onclick=e=>{const {board}=e.target.dataset;if(board){boardRank=board;paintBoard();}};
     find("namebox").onsubmit=e=>{e.preventDefault();void chooseName();};
     find("lobbypacks").oninput=e=>{bringPacks(e.target.dataset.bring,Number(e.target.value));paintLobby();};
     find("lobbyall").onclick=()=>{
@@ -13824,6 +13949,13 @@ void main(){
       view.index=sample.rank;
       compare(false);
     };
+    find("lockcard").onclick=()=>{if(view)toggleLock(printKey(view.item.id,view.index));};
+    dialog.addEventListener("contextmenu",event=>{
+      const key=!view && !shop && !turn && !dragging && binder.slots.get(Number(event.target.closest("[data-pocket]")?.dataset.pocket ?? -1));
+      if(!key)return;
+      event.preventDefault();
+      toggleLock(key);
+    });
     find("want").onclick=()=>{
       if(!view)return;
       toggleWanted(view.item);
@@ -13964,6 +14096,7 @@ void main(){
     function dismissLayer(event) {
       if(find("cow").open){event.preventDefault();find("cow").close();}
       else if(find("refund").open){event.preventDefault();find("refund").close();}
+      else if(find("board").open){event.preventDefault();find("board").close();}
       else if(find("pricepanel").matches(":popover-open")){event.preventDefault();find("pricepanel").hidePopover();}
       else if(find("stashprompt").open){event.preventDefault();find("stashprompt").close();}
       else if(lobby){event.preventDefault();closeLobby();}
