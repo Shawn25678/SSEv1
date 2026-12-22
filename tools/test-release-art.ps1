@@ -6,12 +6,13 @@ param(
     [Parameter(Mandatory)][string]$Executable,
     [string]$BuildDirectory = (Join-Path $PSScriptRoot '../desktop/bin/Release/net8.0-windows/win-x64'),
     [string]$PreviewDirectory,
+    [string]$GameModel,
     [switch]$Unpacked
 )
 $ErrorActionPreference = 'Stop'
 $exe = (Get-Item -LiteralPath $Executable).FullName
 $build = (Get-Item -LiteralPath $BuildDirectory).FullName
-& "$PSScriptRoot/test-release-payload.ps1" -Executable $exe -BuildDirectory $build -Unpacked:$Unpacked
+& "$PSScriptRoot/test-release-payload.ps1" -Executable $exe -BuildDirectory $build -GameModel $GameModel -Unpacked:$Unpacked
 $src = Join-Path $PSScriptRoot 'ReleaseArt.cs'
 if (!(Select-String -LiteralPath (Join-Path $PSScriptRoot '../desktop/Program.cs') -SimpleMatch 'CardMedia.LoadIndex(cache)' -Quiet)) {
     throw 'Update this check to use the production card-index route before publishing.'
