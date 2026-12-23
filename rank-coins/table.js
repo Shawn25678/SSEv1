@@ -245,7 +245,7 @@ window.SSETable=(()=>{
     async function print(image,repeat,raster){
       if(!prints.has(image))prints.set(image,(async()=>{
         let source=image;
-        if(raster && typeof createImageBitmap==="function")source=await createImageBitmap(image,{premultiplyAlpha:"none"}).catch(()=>image);
+        if(raster && typeof createImageBitmap==="function")source=await options.unpack(image).catch(()=>image);
         const t=texture(source,repeat);
         renderer.initTexture(t);
         if(source!==image)source.close();
@@ -331,7 +331,9 @@ window.SSETable=(()=>{
       // the graphics card never has to rebuild the whole set.
       const [pw,ph]=PRINT,levels=4;
       let sheet=null;
-      const paper=Array.from({length:levels},(_,i)=>{const c=document.createElement("canvas");c.width=pw>>i;c.height=ph>>i;return c.getContext("2d",{alpha:false});});
+      const paper=Array.from({length:levels},(_,i)=>{const c=document.createElement("canvas");c.width=pw>>i;c.height=ph>>i;return c.getContext("2d",{alpha:false,willReadFrequently:true});});
+      // Kept in ordinary memory: fetching a print back from the graphics card
+      // for every upload made the whole pour stutter.
       for(const p of paper)p.imageSmoothingQuality="high";
       const sheetMap={value:new T.ExternalTexture(null)};
       function sheets(){

@@ -48,12 +48,18 @@ window.SSEBook=(()=>{
     return self;
   }
   const lost=s=>s.gl.isContextLost();
-  const free=node=>node.traverse(o=>{
-    if(!o.material)return;
-    for(const u of Object.values(o.material.uniforms||{}))if(u.value?.isTexture && u.value.owned){u.value.dispose();u.value=null;}
-    o.material.dispose();
-    if(o.geometry.owned)o.geometry.dispose();
-  });
+  // Three.js drops a shader with the last thing that used it, and building it
+  // again held up every new card. There are only a few, so they stay.
+  const keep=()=>{for(const p of built?.renderer.info.programs||[])if(!p.kept){p.kept=true;p.usedTimes++;}};
+  const free=node=>{
+    keep();
+    node.traverse(o=>{
+      if(!o.material)return;
+      for(const u of Object.values(o.material.uniforms||{}))if(u.value?.isTexture && u.value.owned){u.value.dispose();u.value=null;}
+      o.material.dispose();
+      if(o.geometry.owned)o.geometry.dispose();
+    });
+  };
   // A print keeps its texture for as long as the scene that made it.
   const own=t=>{t.owned=true;return t;};
 
@@ -185,7 +191,7 @@ window.SSEBook=(()=>{
       // Artwork is centred by its own outline, which needs the loaded picture.
       await Promise.all([...stage.querySelectorAll(".uv-turn img[src]")].map(img=>img.complete?0:img.decode().catch(()=>0)));
       await new Promise(requestAnimationFrame);
-      const density=max(1.5,min(2.5,(devicePixelRatio||1)*1.5)),opts={root,art,density};
+      const density=max(1.5,min(2.5,(devicePixelRatio||1)*1.5)),opts={root,art,density,calm:true};
       const model=front.dataset.print==="standard" && front.querySelector(".uv-subject .uv-model img[src]")?.closest(".uv-model");
       const films=el=>[...el.querySelectorAll(":scope>.uv-jacket")];
       const jobs=[P.print(front,{...opts,hide:".uv-jacket"+(model?",.uv-model":"")}),P.print(back,{...opts,hide:".uv-jacket"}),
@@ -566,11 +572,25 @@ window.SSEBook=(()=>{
     draw();frame=requestAnimationFrame(tick);
     return {close(){cancelAnimationFrame(frame);b.close();},get closed(){return b.closed;}};
   }
+  // Draw one of each part at a tiny size, so no shader is built during play.
+  async function warm(){
+    const s=await prepare();
+    if(s.warm || s.busy)return;
+    s.warm=true;
+    const dot=document.createElement("canvas");dot.width=dot.height=1;dot.getContext("2d");
+    const print={base:dot,gain:dot,foils:[{x:0,y:0,w:1,h:1}]},scene=new T.Scene(),camera=new T.PerspectiveCamera(30,1,1,100);
+    camera.position.z=9;
+    scene.add(shadow(),side(s,print,[dot]).mesh,film(s,print,true),edges(1,1,1,false),edges(1,1,1,true));
+    try{
+      await s.renderer.compileAsync(scene,camera);
+      if(built===s && !s.busy && !lost(s)){s.renderer.setPixelRatio(1);s.renderer.setSize(32,32,false);delete s.canvas.dataset.size;s.renderer.render(scene,camera);}
+    }finally{if(built===s)free(scene);}
+  }
   function release(){
     if(built?.busy)return false;
     const old=shared;shared=null;built=null;
     old?.then(s=>{s.canvas.remove();s.blank.dispose();s.quad.dispose();s.renderer.dispose();s.renderer.forceContextLoss();}).catch(()=>{});
     return true;
   }
-  return {prepare,card,page,cover,release,get ready(){return !!built && !lost(built);},get faults(){return faults;}};
+  return {prepare,warm,card,page,cover,release,get ready(){return !!built && !lost(built);},get faults(){return faults;}};
 })();

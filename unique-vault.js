@@ -5328,6 +5328,15 @@
       }
     };
   }
+  // How large a stage is. Measuring it in the middle of a picture makes the
+  // page lay everything out again, so this only looks when it has changed.
+  function stageSize(host,signal){
+    const size={w:host.clientWidth,h:host.clientHeight,changed:true};
+    const watcher=new ResizeObserver(()=>{size.w=host.clientWidth;size.h=host.clientHeight;size.changed=true;});
+    watcher.observe(host);
+    signal.addEventListener("abort",()=>watcher.disconnect());
+    return size;
+  }
   // The backup show on the 3D table: a pile of real wrappers strains and bursts, and
   // every card tumbles out into one heap. The big pulls are the app's own
   // prints in front of it, then drop into the heap with the rest.
@@ -5357,7 +5366,7 @@
         const [key,{item,rank}]=prints[nextPrint++];
         try{
           const img=await printPicture(item);
-          if(img)wet.push(()=>{scene.print(sheets.get(key),(g,w,h)=>drawPrint(g,w,h,blankFor(g,w,h),item,rank,img));inked.add(key);});
+          if(img)wet.push(()=>{scene.print(sheets.get(key),(g,w,h)=>drawPrint(g,w,h,blankFor(g,w,h),item,rank,img));img.close?.();inked.add(key);});
         }catch{/* This card shows its back. */}
       }
     }
@@ -5385,7 +5394,7 @@
     }
 
     // --- the big pulls
-    const W=()=>host.clientWidth,H=()=>host.clientHeight,bigH=H()*.5;
+    const size=stageSize(host,events.signal),W=()=>size.w,H=()=>size.h,bigH=H()*.5;
     const wrapCard=html=>'<span class="uv-pour-star" data-drawn>'+html+'</span>';
     const stars=hits.map((pull,i)=>({pull,at:times[i],final:i===hits.length-1,
       colour:burstColours(pull.item,pull.rank,burstStrength(pull.item,pull.rank) || .38)[0],struck:false,done:false}));
@@ -5479,7 +5488,7 @@
         freeze-=dt;dt=0;
       }
       clock+=dt;
-      scene.resize();
+      if(size.changed){size.changed=false;scene.resize();}
       if(!struck){
         if(clock>=windup)burst();
         else scene.windup(clock,windup);
@@ -5589,13 +5598,18 @@
     return {boss:raid.boss,kill:raid.killed,from:raid.from,to:raid.to,throws};
   }
   // The picture of an item, in a form that 3D graphics are allowed to read.
-  function printPicture(item){
-    if(item.bonus && bonusUnits.includes(item.art))return loadPoe2Script("rank-coins/"+item.art+".js").then(()=>{
-      const img=new Image();img.src=window.SSERankArt[item.art].detail;
-      return img.decode().then(()=>img);
-    });
-    const {src}=artFor(item);
-    return src?decode(src):Promise.resolve(null);
+  // Unpacked ahead of time, away from the page, so painting it is instant.
+  async function printPicture(item){
+    let img;
+    if(item.bonus && bonusUnits.includes(item.art)){
+      await loadPoe2Script("rank-coins/"+item.art+".js");
+      img=new Image();img.src=window.SSERankArt[item.art].detail;
+      await img.decode();
+    }else{
+      const {src}=artFor(item);
+      img=src?await decode(src):null;
+    }
+    return img && (await createImageBitmap(img).catch(()=>null) || img);
   }
   // A thrown card uses the real blank print, the item's own picture and name.
   function drawPrint(g,w,h,blank,item,rank,img){
@@ -5643,8 +5657,7 @@
     const scene=await window.SSERaid.open(host);
     if(packRun!==run || run.phase==="summary" || !host.isConnected){scene.close();return;}
     scene.resize();
-    const H=()=>host.clientHeight,W=()=>host.clientWidth;
-    const events=new AbortController();
+    const events=new AbortController(),size=stageSize(host,events.signal),H=()=>size.h,W=()=>size.w;
     let frameId=0,last=null,clock=0,began=0,chasing=false,freeze=0,wait=0,stopped=false,hush=0,nextFlick=0,nextThud=0;
 
     // --- the big pulls are the app's own prints, over the 3D stage
@@ -5694,7 +5707,7 @@
           if(stopped || !img)continue;
           // Wait for room: the oldest print must be thrown and gone.
           while(inkedPrints-passed()>scene.room-22){await new Promise(ok=>setTimeout(ok,60));if(stopped)return;}
-          const cell=scene.print((g,w,h,blank)=>drawPrint(g,w,h,blank,item,rank,img));
+          const cell=scene.print((g,w,h,blank)=>drawPrint(g,w,h,blank,item,rank,img));img.close?.();
           inkedPrints++;
           if(cellKeys[cell])cells.delete(cellKeys[cell]);
           cellKeys[cell]=key;cells.set(key,cell);
@@ -5792,9 +5805,10 @@
       const node=pool[poolAt++%pool.length],[x,y]=scene.project(aim.at),drift=(Math.random()-.5)*90;
       node.textContent=numbers(amount)+(crit?"!":"");node.dataset.who=name;node.dataset.note=note;node.toggleAttribute("data-crit",crit);
       node.toggleAttribute("data-big",!!star);
-      node.getAnimations().forEach(a=>a.cancel());
+      // Asking the page for it would measure the whole page on every hit.
+      node.flight?.cancel();
       const at=(dy,scale)=>"translate("+(x+drift*Math.min(1,-dy/80)).toFixed(0)+"px,"+(y+dy).toFixed(0)+"px) translate(-50%,-50%) scale("+scale+")";
-      node.animate(star?[{opacity:0,transform:at(0,2.4)},{opacity:1,transform:at(-14,1),offset:.14},{opacity:1,transform:at(-30,1),offset:.7},{opacity:0,transform:at(-60,.9)}]:
+      node.flight=node.animate(star?[{opacity:0,transform:at(0,2.4)},{opacity:1,transform:at(-14,1),offset:.14},{opacity:1,transform:at(-30,1),offset:.7},{opacity:0,transform:at(-60,.9)}]:
         [{opacity:1,transform:at(0,1.35)},{opacity:1,transform:at(-46,1),offset:.4},{opacity:0,transform:at(-90,.85)}],{duration:star?1500:note || crit?1300:850,easing:"ease-out",fill:"forwards"});
     }
     function allyHurt(ally,t,aim){
@@ -5955,7 +5969,7 @@
       chasing=behind>(chasing?.05:.4);
       if(chasing && last!==null)dt=Math.min(.25,(at-last)/1000*3,behind);
       last=at;clock+=dt;
-      scene.resize();
+      if(size.changed){size.changed=false;scene.resize();}
       // Hold the picture for a moment on the heaviest hits.
       const slow=freeze>0?0:1;
       freeze-=dt;
@@ -6005,7 +6019,9 @@
   // Like the meters in online games: one row for each player, most damage on
   // top. Opening a row shows only that player's packs.
   function damageMeter(party,length){
-    const SPAN=2,EVERY=.1,line=[],graph=find("dpsgraph"),ink=graph.getContext("2d");
+    const SPAN=2,EVERY=.1,line=[],graph=find("dpsgraph"),ink=graph.getContext("2d"),[nowText,meanText,peakText]=["dpsnow","dpsmean","dpspeak"].map(find);
+    let w=0,h=0;
+    new ResizeObserver(()=>{w=graph.clientWidth;h=graph.clientHeight;}).observe(graph);
     let first=null,latest=0,nextTick=0,nextSort=0;
     const list=find("dpsrows");
     list.innerHTML=party.map(({name,level,kinds})=>'<li><details'+(party.length===1?" open":"")+' name="uv-dps"><summary><i></i><span>'+levelTag(level)+esc(name)+'</span><b></b><em></em></summary><p></p>'+
@@ -6024,7 +6040,7 @@
       return first===null?0:recent.reduce((n,h)=>n+h.damage,0)/Math.min(SPAN,Math.max(1,now-first));
     }
     function draw(){
-      const w=graph.clientWidth,h=graph.clientHeight,d=Math.min(2,devicePixelRatio||1);
+      const d=Math.min(2,devicePixelRatio||1);
       if(!w || !h || !ink)return;
       if(graph.width!==Math.round(w*d)){graph.width=Math.round(w*d);graph.height=Math.round(h*d);}
       ink.setTransform(d,0,0,d,0,0);ink.clearRect(0,0,w,h);
@@ -6040,9 +6056,9 @@
     };
     function paint(at){
       const all=sides.reduce((n,s)=>n+s.damage,0),most=Math.max(1,...sides.map(s=>s.damage));
-      find("dpsnow").textContent=numbers(Math.round(you.now || 0));
-      find("dpsmean").textContent="Average "+numbers(first===null?0:Math.round(average(you)));
-      find("dpspeak").textContent="Peak "+numbers(Math.round(you.peak));
+      nowText.textContent=numbers(Math.round(you.now || 0));
+      meanText.textContent="Average "+numbers(first===null?0:Math.round(average(you)));
+      peakText.textContent="Peak "+numbers(Math.round(you.peak));
       for(const side of sides){
         fill(side.cells,side.damage/most,side.damage,all);
         if(!side.box.open)continue;
@@ -7325,7 +7341,7 @@ void main(){
       // foil and 67 artwork need the original alpha and colour handling.
       const ready=await Promise.all(images.map(async (image,i)=>{
         if(i>=2 || run.product===jesterPack || sources[i]===image || typeof createImageBitmap!=="function")return image;
-        try{return await createImageBitmap(image,{premultiplyAlpha:"none"});}
+        try{return await unpackPicture(image);}
         catch{return image;}
       }));
       try{
@@ -7364,7 +7380,7 @@ void main(){
     clearTimeout(tableRest);
     return Promise.all([loadPoe2Script("rank-coins/three.js"),loadPoe2Script("rank-coins/table-art.js")])
       .then(()=>loadPoe2Script("rank-coins/table.js"))
-      .then(()=>window.SSETable.warm({film:foilFilm(),mesh:sleeveMesh},everything))
+      .then(()=>window.SSETable.warm({film:foilFilm(),mesh:sleeveMesh,unpack:unpackPicture},everything))
       .then(()=>window.SSETable.ready,error=>{tableFaults++;console.warn(error);return false;}).finally(restTable);
   }
   // --- real 3D cards. The flat card stays in the page underneath: it takes the
@@ -7375,7 +7391,7 @@ void main(){
     clearTimeout(solidRest);
     return Promise.all([loadPoe2Script("rank-coins/three.js"),loadPoe2Script("rank-coins/print-css.js")])
       .then(()=>loadPoe2Script("rank-coins/print.js")).then(()=>loadPoe2Script("rank-coins/book.js"))
-      .then(()=>window.SSEBook.prepare()).then(()=>true,error=>{solidFaults++;console.warn(error);return false;});
+      .then(()=>window.SSEBook.warm()).then(()=>true,error=>{solidFaults++;console.warn(error);return false;});
   }
   // Pictures inside a print must be part of it, never a link to a file.
   async function printArt(src){
@@ -7463,6 +7479,8 @@ void main(){
           await new Promise(done=>window.requestIdleCallback?requestIdleCallback(done,{timeout:400}):setTimeout(done,20));
         }
         if(calm())await printCover();
+        // The first pack would otherwise wait for these while it moves.
+        if(calm() && !pullsWarm){warmPulls(dialog);await new Promise(done=>setTimeout(done,1700));if(calm())await warmTable();}
       }catch(error){console.warn("Binder prints",error);}
       finally{priming=false;if(primeAgain){primeAgain=false;primePages();}}
     },220);
@@ -7535,6 +7553,16 @@ void main(){
     if(plate.onTable && window.SSETable.has(product.id))return true;
     await window.SSETable.skin(product.id,await wrapperPrints(wrap,plate),foilGrade(product));
     return plate.onTable=true;
+  }
+  // Unpack a picture in the background. From an image element the browser does
+  // it on the page's own time, which held up the wrapper for a moment.
+  async function unpackPicture(image){
+    const how={premultiplyAlpha:"none"};
+    try{
+      const raw=await (await fetch(image.src)).blob();
+      if(/^image\/(png|webp|jpeg|avif)/.test(raw.type))return await createImageBitmap(raw,how);
+    }catch{/* Unpacked here instead. */}
+    return createImageBitmap(image,how);
   }
   // The first print of each kind makes the graphics driver stop for a moment.
   // Draw them behind the first sealed pack, too faint to see.
@@ -9080,19 +9108,37 @@ void main(){
       panels.delete(container);rest();
       if(!panels.get(active())){cancelAnimationFrame(frame);frame=0;}
     }
+    // A long list of results prints a few cards in each picture on screen.
+    const drying=[];
+    function inkLater(ink){
+      if(drying.push(ink)>1)return;
+      const more=()=>{
+        const start=performance.now();
+        do{try{drying[0]();}catch(error){console.warn(error);}drying.shift();}while(drying.length && performance.now()-start<4);
+        if(drying.length)requestAnimationFrame(more);
+      };
+      requestAnimationFrame(more);
+    }
     function mount(container,rows){
       clear(container);
       if(!rows.length||stopped)return;
       panels.set(container,rows);
       for(const row of rows){
-        if(!row.src || row.bitmap)continue;
+        if(!row.src || row.bitmap){if(!row.src)row.base?.();continue;}
         const image=row.verso?getLogo(row.layer):decode(row.src);
         const ready=row.index===VAMPIRE && !row.moon?Promise.all([image,sharedBloodmoon.ready]).then(([img])=>img):image;
         ready.then(img=>{
+          if(!img)row.base?.();
           if(stopped||!img||rows!==panels.get(container))return;
-          row.shift=row.verso?[0,0]:artCentre(row.src,img);
-          row.bitmap=img;impression(row,.25,-.14);wake();
-        }).catch(()=>{}); // The static print and original icon stay visible.
+          const ink=()=>{
+            if(stopped || rows!==panels.get(container))return;
+            row.shift=row.verso?[0,0]:artCentre(row.src,img);
+            row.bitmap=img;impression(row,.25,-.14);
+            if(!row.plate.classList.contains("uv-printed"))row.base?.();
+            wake();
+          };
+          row.base?inkLater(ink):ink();
+        }).catch(()=>row.base?.()); // The static print and original icon stay visible.
       }
       if(rows.some(row=>row.depth))wake();
     }
@@ -9221,6 +9267,7 @@ void main(){
       plate.style.setProperty("--ink-high",ink.high);
       plate.style.setProperty("--ink-header",ink.header);
       const mirror=plate.dataset.look==="mirror";
+      let base=null;
       if(mirror){
         // Reuse the same sky in software, aligned with the shader's art window.
         const {backdrop}=starfall??=makeStarfall();
@@ -9236,19 +9283,24 @@ void main(){
           }
         }).catch(()=>{}); // The item remains readable if the sky cannot decode.
       }else if(index!==CORRUPT && !container.bloodmoon){
-        const tile=cosmosPlate();
-        layer.width=tile.width;layer.height=tile.height;
-        ctx.drawImage(tile,0,0);
-        // Tint only the fallback copy. The shared die retains its RGB normals.
-        const dye=ctx.createLinearGradient(0,0,tile.width,tile.height);
-        const stripe=index===2 ? ["#963128","#ff9067","#ffe5a7"] : [ink.low,ink.base,ink.high];
-        const stops=[...stripe,...stripe,...stripe];
-        stops.forEach((c,i)=>dye.addColorStop(i/(stops.length-1),c));
-        ctx.save();ctx.globalCompositeOperation="source-in";
-        ctx.fillStyle=dye;ctx.fillRect(0,0,tile.width,tile.height);
-        ctx.restore();
+        base=()=>{
+          const tile=cosmosPlate();
+          layer.width=tile.width;layer.height=tile.height;
+          ctx.drawImage(tile,0,0);
+          // Tint only the fallback copy. The shared die retains its RGB normals.
+          const dye=ctx.createLinearGradient(0,0,tile.width,tile.height);
+          const stripe=index===2 ? ["#963128","#ff9067","#ffe5a7"] : [ink.low,ink.base,ink.high];
+          const stops=[...stripe,...stripe,...stripe];
+          stops.forEach((c,i)=>dye.addColorStop(i/(stops.length-1),c));
+          ctx.save();ctx.globalCompositeOperation="source-in";
+          ctx.fillStyle=dye;ctx.fillRect(0,0,tile.width,tile.height);
+          ctx.restore();
+        };
+        // This is the stand-in for a computer without the foil printer. In a
+        // long list the real print follows at once, so it isn't painted twice.
+        if(!press || !plate.closest(".uv-haul")){base();base=null;}
       }
-      rows.push({plate,layer,ctx,index,ink,verso,mirror,moon:container.bloodmoon,x:0,y:0,depth:0,
+      rows.push({plate,layer,ctx,index,ink,verso,mirror,base,moon:container.bloodmoon,x:0,y:0,depth:0,
         src:plate.querySelector("img")?.getAttribute("src")});
     }
     if(rows.length && press===undefined)return queuePrints(container);
@@ -13523,6 +13575,7 @@ void main(){
     find("priorcard").onclick=()=>showBox(-1);
     find("boxnext").onclick=()=>showBox(1);
     find("stashopen").onclick=find("deck").onclick=()=>openStash();
+    find("stashopen").onpointerenter=()=>void warmTable();
     find("deck").onwheel=e=>{
       if(!e.deltaY || loose.length<2)return;
       e.preventDefault();

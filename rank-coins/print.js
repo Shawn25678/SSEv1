@@ -6,6 +6,21 @@ window.SSEPrint=(()=>{
   let ids=0,held=0;
   const plain="margin:0;padding:0;border:0;background:none;box-shadow:none;filter:none;transform:none;translate:none;scale:none;rotate:none;opacity:1;clip-path:none;mask:none;outline:0;overflow:visible;visibility:visible;display:block;box-sizing:content-box;inset:auto;left:0;top:0;position:absolute;";
   const used=new Map();
+  // Everything a rule can look at. Names, texts and pictures differ from card
+  // to card, but no rule depends on them.
+  function shapeOf(tree){
+    let out="";
+    (function walk(node){
+      out+="<"+node.localName;
+      for(const {name,value} of node.attributes){
+        if(name==="src" || name==="alt" || name==="title" || name==="aria-label")continue;
+        out+=" "+name+"="+(name==="style"?value.includes("--rx:"):value);
+      }
+      for(const child of node.children)walk(child);
+      out+=">";
+    })(tree);
+    return out;
+  }
   // Only the rules and pictures this element needs. Finding them is slower
   // than reusing them, so elements with the same shape share the answer.
   function rulesFor(tree,shape){
@@ -21,6 +36,9 @@ window.SSEPrint=(()=>{
       const selector=rule.slice(at,rule.indexOf("{",at)).replace(/::?(before|after)/g,"");
       try{return tree.matches(selector) || !!tree.querySelector(selector);}catch{return true;}
     }).map(r=>r[1]).join("\n").replace(/url\(@(\d+)@\)/g,(_,n)=>'url("'+pictures[n]+'")');
+    // The rules carry over a megabyte of pictures. Prepare them once as well.
+    css={filters:[...new Set([...css.matchAll(/url\(\\?["']?#([\w-]+)/g)].map(m=>m[1]))],text:encodeURIComponent(
+      (css+"\n[data-shell]::before,[data-shell]::after{display:none!important}\n*,*::before,*::after{animation:none!important;transition:none!important}").replaceAll("&","&amp;").replaceAll("<","&lt;"))};
     if(used.size>60)used.clear();
     used.set(key,css);
     return css;
@@ -53,13 +71,11 @@ window.SSEPrint=(()=>{
   }
   async function draw(node,css,box,w,h){
     // Colour filters live in the page. A print needs its own copy.
-    const filters=[...new Set([...css.matchAll(/url\(\\?["']?#([\w-]+)/g)].map(m=>m[1]))]
-      .map(id=>document.getElementById(id)).filter(Boolean).map(f=>new XMLSerializer().serializeToString(f)).join("");
-    const text='<svg xmlns="http://www.w3.org/2000/svg" width="'+w+'" height="'+h+'" viewBox="0 0 '+box.w+" "+box.h+'"><defs>'+filters+'</defs><foreignObject width="100%" height="100%"><div xmlns="'+NS+'"><style>'+
-      (css+"\n[data-shell]::before,[data-shell]::after{display:none!important}\n*,*::before,*::after{animation:none!important;transition:none!important}").replaceAll("&","&amp;").replaceAll("<","&lt;")+
-      "</style>"+new XMLSerializer().serializeToString(node)+"</div></foreignObject></svg>";
+    const filters=css.filters.map(id=>document.getElementById(id)).filter(Boolean).map(f=>new XMLSerializer().serializeToString(f)).join("");
+    const head='<svg xmlns="http://www.w3.org/2000/svg" width="'+w+'" height="'+h+'" viewBox="0 0 '+box.w+" "+box.h+'"><defs>'+filters+'</defs><foreignObject width="100%" height="100%"><div xmlns="'+NS+'"><style>',
+      tail="</style>"+new XMLSerializer().serializeToString(node)+"</div></foreignObject></svg>";
     const img=new Image();
-    img.src="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(text);
+    img.src="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(head)+css.text+encodeURIComponent(tail);
     await img.decode();
     const canvas=document.createElement("canvas");
     canvas.width=w;canvas.height=h;
@@ -88,9 +104,14 @@ window.SSEPrint=(()=>{
     const w=parseFloat(s.width),h=parseFloat(s.height);
     return whole && w>0 && h>0?{w,h}:{w:el.offsetWidth,h:el.offsetHeight};
   }
+  // While something is moving, one heavy step per picture on screen is enough.
+  let steps=Promise.resolve();
+  const step=()=>steps=steps.then(()=>new Promise(ok=>{
+    const go=()=>{cancelAnimationFrame(frame);clearTimeout(late);setTimeout(ok);},frame=requestAnimationFrame(go),late=setTimeout(go,40);
+  }));
   // Returns the print and, for a foil, what its moving layer adds:
   // colour = base + foil * gain. Sizes are in the element's own pixels.
-  function print(el,{root,art,density=devicePixelRatio||1,pad=0,without="",hide="",style="",shape="",still=false}={}){
+  function print(el,{root,art,density=devicePixelRatio||1,pad=0,without="",hide="",style="",still=false,calm=false}={}){
     const {w,h}=size(el);
     if(!(w>1 && h>1))return Promise.resolve(null);
     const copy=el.cloneNode(true);
@@ -118,11 +139,14 @@ window.SSEPrint=(()=>{
         img.removeAttribute("srcset");
         if(src && !src.startsWith("data:"))img.setAttribute("src",(await art?.(src).catch(()=>null))?.src||"");
       }
-      const css=rulesFor(tree,shape||key);
+      if(calm)await step();
+      const css=rulesFor(tree,shapeOf(tree));
       const tint=c=>{for(const f of foils)f.setAttribute("style","background:"+c);};
+      if(calm)await step();
       tint("#000");
       const under=await draw(tree,css,box,pw,ph);
       if(!foils.length)return {id:++ids,base:under,gain:null,foils:[],pad,density,w,h};
+      if(calm)await step();
       tint("#fff");
       const over=await draw(tree,css,box,pw,ph),ctx=over.getContext("2d");
       ctx.globalCompositeOperation="difference";
