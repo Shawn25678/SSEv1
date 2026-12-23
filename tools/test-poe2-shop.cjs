@@ -656,7 +656,7 @@ const price=(divine,rate=100,extra={},card=item)=>{
 {
   const original=ctx.state, mockSave=ctx.save, priorPrices=ctx.prices;
   const keys=take(cards,"STORAGE_KEY","PRICE_CACHE_KEY","BOSS_PRICE_CACHE_KEY","ICON_CACHE_KEY","CARD_LEDGER_KEY");
-  const saving=take(cards,"save");
+  const saving=take(cards,"save","storeCards","CARD_NUMBER_KEY","cardSaveMark","cardNumbers","storeNumbered","keepCardCopy");
   const [profile,backup,primary,icons]=vm.runInContext(
     "(()=>{"+keys+"return [CARD_LEDGER_KEY,BOSS_PRICE_CACHE_KEY,PRICE_CACHE_KEY,ICON_CACHE_KEY]})()",ctx);
   const feed="sse-poe2-card-feed-v1";

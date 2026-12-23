@@ -395,7 +395,7 @@ window.SSEPrintCss={rules:[
 ["","#unique-vault .uv-book .uv-spine::before,#unique-vault .uv-book .uv-spine::after{width:29%;box-shadow:0 1px 3px 1px #000,0 0 0 1px #835739}"],
 ["","#unique-vault .uv-caps i::after{content:\"\";position:absolute;inset:0;mask:var(--uv-brass) center/contain no-repeat;background:linear-gradient(112deg,transparent calc(var(--gleam,42%) - 13%),#ffe7ba26 calc(var(--gleam,42%) - 5%),#fffff678 var(--gleam,42%),transparent calc(var(--gleam,42%) + 7%))}"],
 ["","#unique-vault .uv-book .uv-pocket>.uv-card{inset:calc(50% * (1 - var(--pocket-density)));scale:calc(var(--fit-scale,1) / var(--pocket-density))}"],
-["","#unique-vault .uv-book .uv-pocket>.uv-card>.uv-jacket{filter:blur(calc(.42px * var(--pocket-density)))}"],
+["","#unique-vault .uv-book .uv-pocket>.uv-card>.uv-jacket::before,#unique-vault .uv-book .uv-pocket>.uv-card>.uv-jacket>:is(i,em){filter:blur(calc(.42px * var(--pocket-density)))}"],
 ["","#unique-vault .uv-pocket .uv-card[data-print][data-look] .uv-crown>span,#unique-vault .uv-pocket .uv-card[data-print] .uv-crown>span{filter:none;background:none;-webkit-text-fill-color:currentColor;color:var(--etch-ink,var(--cap-high));-webkit-text-stroke:.11cqw currentColor;text-shadow:0 .35cqw .2cqw #050204}"],
 ["","#unique-vault .uv-pocket .uv-verse{text-rendering:geometricPrecision}"],
 ["","#unique-vault :is(.uv-pocket)>.uv-card .uv-model img{object-fit:contain}"],

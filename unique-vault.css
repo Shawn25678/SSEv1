@@ -5183,6 +5183,7 @@
   #unique-vault .uv-offers article {padding:6px 10px 6px 5px;column-gap:4px}
   #unique-vault .uv-offers:has([data-pack]) .uv-unit-price {margin-block:10px}
   #unique-vault .uv-offers article>.uv-button {padding:5px 2px;min-height:31px}
+  #unique-vault .uv-offers article>.uv-button[data-long] {font-size:12.5px}
   #unique-vault .uv-offers .uv-unit-price {margin:6px 0}
   #unique-vault .uv-offers .uv-unseal {min-height:0;height:24px;margin-top:4px;padding:2px 6px;font-size:12px}
   #unique-vault .uv-offers [data-cost-note] {height:auto;font-size:11px;margin-top:3px}
@@ -5634,9 +5635,10 @@
   /* Retain the same high-resolution print at rest as during the 3D tilt. */
   will-change:transform;
 }
-/* Smooth the plastic seams before the pocket downsamples and tilts the
-   sleeve. Keep the print, lettering and full-size sleeves sharp. */
-#unique-vault .uv-book .uv-pocket>.uv-card>.uv-jacket {
+/* Smooth only the plastic seams before the pocket downsamples and tilts the
+   sleeve, or thin lines break up. The charms and foil on it stay sharp. */
+#unique-vault .uv-book .uv-pocket>.uv-card>.uv-jacket::before,
+#unique-vault .uv-book .uv-pocket>.uv-card>.uv-jacket>:is(i,em) {
   filter:blur(calc(.42px * var(--pocket-density)));
 }
 /* Keep names readable on small cards, including missing collection entries. */
@@ -5949,9 +5951,10 @@ body.cards-only #unique-vault .uv-packs[data-step="cards"] .uv-pack-body {
       /* The light sits behind the pack, midway between the title and the price rows. */
       --title-row:clamp(26px,5.6cqh,37px);--buy-row:clamp(36px,6.5cqh,42px);
       --pack-middle:calc(50% + (var(--title-row) - var(--buy-row) - 65px)/2);
-      grid-template-columns:minmax(88px,1fr) minmax(0,1.38fr);
+      /* The amount buttons keep the width they need, and Buy takes the rest. */
+      grid-template-columns:auto minmax(0,1fr);
       grid-template-rows:var(--title-row) minmax(0,1fr) 21px var(--buy-row) 44px;
-      gap:0 5px;padding:5px clamp(6px,1cqw,12px);
+      gap:0 5px;padding:5px clamp(6px,6cqw - 54px,12px);
       background:radial-gradient(ellipse 62% 78% at 50% var(--pack-middle),var(--wash),transparent 95%),linear-gradient(#211b1a44,#100e11),#120e0f;
       &::before {left:50%;top:var(--pack-middle);opacity:.4}
       & h4 {grid-area:1/1/2/3;align-self:center;font:normal clamp(19px,3.6cqh,23px) Georgia,serif;text-shadow:0 2px 4px black}
@@ -5959,8 +5962,12 @@ body.cards-only #unique-vault .uv-packs[data-step="cards"] .uv-pack-body {
       & .uv-preview-pack svg {width:21px;height:21px;top:4px}
       & .uv-product-art {width:min(83cqw,51cqh)}
       & >strong {grid-area:3/1/4/3;align-self:center;color:var(--metal-light);font:600 clamp(12px,1.22cqw,14px) "Segoe UI",sans-serif;margin:0}
-      & .uv-unit-price {grid-area:4/1;margin:0}
-      & >.uv-button {grid-area:4/2;width:100%;min-height:32px;padding:4px 2px;font-size:clamp(13px,1.32cqw,15px)}
+      & .uv-unit-price {grid-area:4/1;margin:0;flex-wrap:nowrap}
+      & .uv-pack-qty button {width:23px}
+      & .uv-pack-qty input {width:29px}
+      & .uv-pack-qty [data-max] {width:33px;margin-left:3px;font-size:11.5px}
+      & >.uv-button {grid-area:4/2;width:100%;min-width:0;min-height:32px;padding:4px 1px;font-size:clamp(12px,1.47cqw - 2.7px,14.5px);white-space:nowrap}
+      &:not([data-pack=cow])>.uv-button[data-long] {font-size:clamp(10.5px,1.04cqw,13.5px)}
       & .uv-pack-options {grid-area:5/1/6/3;align-self:stretch;width:100%;justify-content:center;padding:0;border-top:1px solid #b28b6033;gap:3px}
       & .uv-unseal {margin:0;height:23px;padding:1px 9px}
       & .uv-pack-options small {margin:0;height:auto}

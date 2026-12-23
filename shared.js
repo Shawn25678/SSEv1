@@ -8,6 +8,101 @@ const ICON_CACHE_KEY = "poe2-exile-ledger-icons-v1";
 // game's page writes it. SSE writes it only while that page is not running.
 const CARD_LEDGER_KEY = "sse-cards-v1";
 
+// The browser writes localStorage to disk minutes late, so a crash or a power
+// cut could undo the newest cards. The game keeps a second copy that is on disk
+// at once. Saves are numbered and the higher number is newer. The numbers live
+// beside the save, each with a mark of the save it belongs to. They are written
+// first and name the save before too, because the browser may stop in between.
+// A save that matches neither came from an older version, and always stays.
+const CARD_NUMBER_KEY = "sse-cards-number";
+function cardSaveMark(json) {
+  let mark = 0;
+  for (let i = 0; i < json.length; i++) mark = Math.imul(mark, 31) + json.charCodeAt(i) | 0;
+  return json.length + ":" + mark;
+}
+function cardNumbers() {
+  const [number, mark, before, beforeMark] = (localStorage.getItem(CARD_NUMBER_KEY) || "").split(" ");
+  return [{ number: Number(number) || 0, mark }, { number: Number(before) || 0, mark: beforeMark }];
+}
+// Store a save with its number. If it doesn't fit, nothing has changed.
+function storeNumbered(json, store, held = cardNumbers()[0], number = Math.max(held.number + 1, Date.now())) {
+  const before = localStorage.getItem(CARD_NUMBER_KEY);
+  try { localStorage.setItem(CARD_NUMBER_KEY, [number, cardSaveMark(json), held.number, held.mark].join(" ")); }
+  catch { /* No room. The save itself still counts and stays the one in use. */ }
+  try { store(json); }
+  catch (error) {
+    if (before === null) localStorage.removeItem(CARD_NUMBER_KEY);
+    else try { localStorage.setItem(CARD_NUMBER_KEY, before); } catch { /* As above. */ }
+    throw error;
+  }
+  return number;
+}
+let cardCopies;
+function openCardCopies() {
+  return cardCopies ||= new Promise((resolve, reject) => {
+    const request = indexedDB.open("sse-card-save", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("save");
+    request.onsuccess = () => {
+      request.result.onclose = () => { cardCopies = undefined; };
+      resolve(request.result);
+    };
+    request.onerror = () => { cardCopies = undefined; reject(request.error); };
+  });
+}
+async function cardCopy(mode, work) {
+  const db = await openCardCopies();
+  return new Promise((resolve, reject) => {
+    const step = db.transaction("save", mode, { durability: "strict" }), out = work(step.objectStore("save"));
+    step.oncomplete = () => resolve(out.result);
+    step.onerror = step.onabort = () => reject(step.error || new Error("Card copy failed"));
+  });
+}
+// Only the newest save waits while one is being written.
+let cardCopyNext = null, cardCopyBusy = false;
+async function keepCardCopy(json, number) {
+  if (!globalThis.indexedDB) return;
+  cardCopyNext = { json, number };
+  if (cardCopyBusy) return;
+  cardCopyBusy = true;
+  while (cardCopyNext !== null) {
+    const next = cardCopyNext;
+    cardCopyNext = null;
+    try {
+      await cardCopy("readwrite", store => {
+        store.put(next.json, "cards");
+        return store.put(next.number, "number");
+      });
+    } catch { /* The usual save is still there. The next one tries again. */ }
+  }
+  cardCopyBusy = false;
+}
+// Before the collection is read: bring back the copy if it is the newer one.
+// Returns it, in case there is no room to store it as the usual save.
+async function newerCardCopy() {
+  if (!globalThis.indexedDB) return null;
+  let late = false;
+  const read = async () => {
+    const text = localStorage.getItem(CARD_LEDGER_KEY), known = cardNumbers();
+    const held = text === null ? { number: 0 } : known.find(save => save.mark === cardSaveMark(text));
+    const number = await cardCopy("readonly", store => store.get("number")).catch(() => 0) || 0;
+    if (late || localStorage.getItem(CARD_LEDGER_KEY) !== text) return null;
+    if (!held) {
+      // From an older version. Give it the highest number.
+      storeNumbered(text, () => {}, {}, Math.max(known[0].number + 1, number + 1, Date.now()));
+      return null;
+    }
+    if (!(number > held.number)) return null;
+    const json = await cardCopy("readonly", store => store.get("cards"));
+    readCardBackup(JSON.parse(json));
+    if (late || localStorage.getItem(CARD_LEDGER_KEY) !== text) return null;
+    try { storeNumbered(json, () => localStorage.setItem(CARD_LEDGER_KEY, json), held, number); }
+    catch { /* No room. The game still plays on with it. */ }
+    return json;
+  };
+  try { return await Promise.race([read(), new Promise(resolve => setTimeout(() => { late = true; resolve(null); }, 10000))]); }
+  catch { return null; }
+}
+
 const ninjaWait = new Map();
 
 function uid() {
@@ -306,6 +401,6 @@ function packTradeState(item) {
   if (entry?.unlisted && due > Date.now()) return {unlisted:true,retryAt:due};
   if (due > Date.now() && cardCheckPriced(entry)) return {priced:true,retryAt:due};
   const status = request?.status || (entry ? (cardCheckPriced(entry) ? "Refresh due" : "No listing") : "Queued");
-  return {pending:!!request?.pending, queued:cardTradeQueue.has(key), status,
+  return {pending:!!request?.pending, queued:cardTradeQueue.has(key), status, looked:entry?.confirmDue===true,
     retryAt:Math.max(due,request?.retryAt || 0), blocked:bossUnidBlocked};
 }

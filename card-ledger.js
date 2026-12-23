@@ -88,7 +88,7 @@ function syncCardClock(flush = false) {
   if (cardDirty && (flush || result?.rolls || cardDirty >= 30000)) {
     // A failed write leaves the original roll in memory for the next save.
     try {
-      save();
+      save(!result?.rolls);
       cardSaveWarning = false;
     } catch {
       if (!cardSaveWarning) showToast("Couldn’t save card progress. SSE will retry.");

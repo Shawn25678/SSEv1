@@ -61,7 +61,7 @@ function desktop({ stored = {}, standalone = false } = {}) {
     if (msg.type === "cards-start") { running = true; d.startGame(); }
     if (msg.type === "cards-stop") { running = false; b.listeners.length = 0; }
   } } };
-  vm.runInContext(take(shared, "STORAGE_KEY", "CARD_LEDGER_KEY", "ninjaWait", "uid", "esc", "activeGame", "cardsEnabled", "webviewJson", "settleReply",
+  vm.runInContext(take(shared, "STORAGE_KEY", "CARD_LEDGER_KEY", "CARD_NUMBER_KEY", "cardSaveMark", "cardNumbers", "storeNumbered", "keepCardCopy", "newerCardCopy", "ninjaWait", "uid", "esc", "activeGame", "cardsEnabled", "webviewJson", "settleReply",
     "poe2Scripts", "CARD_PACK_ODDS", "validRewardClaim", "preservePackClaims", "validateCardProgress", "cardsInSave", "cardBackupSnapshot", "readCardBackup") +
     take(sse, "compactPriceTables", "compactSpark") + "\nfunction loadPoe2Script(){return Promise.resolve()}\n" + read("card-link.js"), ctx);
   a.listeners.push(({ data }) => data.type === "cards-link" ? ctx.hearCards(data.msg) : ctx.settleReply(data));

@@ -59,16 +59,19 @@ async function moveCardsOut() {
 async function readCards() {
   if (cardGame.stage === "starting") await cardGame.settled;
   if (cardGame.stage === "ready") return askCards("snapshot");
+  await newerCardCopy();
   const saved = JSON.parse(localStorage.getItem(CARD_LEDGER_KEY) || "null");
   return cardBackupSnapshot(saved || state);
 }
 async function replaceCards(cards) {
   if (cardGame.stage === "starting") await cardGame.settled;
   if (cardGame.stage === "ready") return askCards("replace", cards);
+  await newerCardCopy();
   await moveCardsOut();
   const saved = JSON.parse(localStorage.getItem(CARD_LEDGER_KEY) || "null");
   const poe2Cards = preservePackClaims(readCardBackup({ sseCardBackup: 1, poe2Cards: cards }), saved?.poe2Cards);
-  localStorage.setItem(CARD_LEDGER_KEY, JSON.stringify({ sseCardBackup: 1, poe2Cards }));
+  const json = JSON.stringify({ sseCardBackup: 1, poe2Cards });
+  await keepCardCopy(json, storeNumbered(json, () => localStorage.setItem(CARD_LEDGER_KEY, json)));
 }
 // Save the last seconds of play time before the window closes or restarts.
 function settleCards() {

@@ -406,8 +406,9 @@
         offers.get(listingKey(item.name,item.base)) || (alias && offers.get(listingKey(...alias)));
       const cached=!row ? tradeValue(item) : undefined;
       if(!row){
-        if(available.size && available.has(ninjaUniqueType(item.type) || "UniqueWeapons"))gaps.add(item);
-        else complete=false;
+        // A paused card can't drop, so nobody has to wait for its trade price.
+        if(!available.size || !available.has(ninjaUniqueType(item.type) || "UniqueWeapons"))complete=false;
+        else if(!pausedDrops.has(item.id))gaps.add(item);
       }
       if(!row && (gaps.has(item) || knownGaps.has(item.id) || cached))tradeIds.add(item.id);
       // Voices has no comparable identified price. Other exclusive cards
@@ -2201,7 +2202,10 @@
       if(!row.priced)missing.push(row);
       else if(!pausedDrops.has(item.id) && !(marketRow(item.id)?.divine>0))conversion++;
     }
-    return {rows,missing,conversion,done:rows.length-missing.length-conversion};
+    // An item nobody sells needs a second look before it counts as unlisted.
+    // The first is half the work, or the bar stands still for many minutes.
+    const looked=missing.filter(row=>row.looked).length;
+    return {rows,missing,conversion,done:rows.length-missing.length-conversion+looked/2};
   }
   // Schedule every unresolved entry through the same paced queue. The
   // popover observes this pass and never starts a request of its own.
@@ -7381,11 +7385,14 @@ void main(){
     const blob=await (await fetch(src)).blob();
     return new Promise((done,fail)=>{const r=new FileReader();r.onload=()=>done({src:r.result});r.onerror=fail;r.readAsDataURL(blob);});
   }
+  // A print is made once and kept, so the 67 card waits for the hand on its back.
+  const readyBook=host=>Promise.all([warmBook(),host.querySelector(".uv-ok-hand") && loadJesterArt().catch(()=>{})]).then(([ok])=>ok);
   // Show the inspected card in 3D, or bring it up to date after a change.
   function showSolid(){
     const stage=find("stage");
     if(!view || view.comparing || opening || sleeveDrag || effectsOff())return hideSolid();
-    warmBook().then(ok=>{
+    if(stage.querySelector(".uv-ok-hand") && !dialog.style.getPropertyValue("--jester-hand"))hideSolid();
+    readyBook(stage).then(ok=>{
       if(!ok || !view || view.comparing || opening || sleeveDrag || !stage.isConnected)return;
       solid??=window.SSEBook.card(stage,{art:printArt,relight,still:instantTurns,lost:()=>{solidFaults++;solid=null;press?.wake();}});
       stage.onfocus=stage.onblur=()=>solid?.wake();
@@ -7410,7 +7417,7 @@ void main(){
     if(effectsOff() || solidFaults>1)return;
     const here=()=>run===packRun && run.phase==="cards" && run.index===index && button.isConnected && !effectsOff();
     pullTimer=setTimeout(async()=>{
-      if(!here() || !await warmBook() || !here())return;
+      if(!here() || !await readyBook(button) || !here())return;
       const print=window.SSEBook.card(button,{art:printArt,relight,still:instantTurns,enter:false,lost:()=>{solidFaults++;if(pullSolid===print)pullSolid=null;}});
       print.host=button;pullSolid=print;
       print.rest(button.hasAttribute("data-back"));print.refresh();
@@ -10995,6 +11002,8 @@ void main(){
       bindOrder(tile,p,(bill,note)=>{
         buy.disabled=!!note;
         buy.innerHTML=bill?"Buy · "+orderTotal(bill):p===booster && snapshot.boxReset>Date.now()?"Sold out":"Buy";
+        // Totals in the thousands need smaller type beside the amount buttons.
+        buy.toggleAttribute("data-long",buy.textContent.trim().length>13);
         orderHint(hint,bill,note);
       });
     }

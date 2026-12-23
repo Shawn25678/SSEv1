@@ -73,10 +73,19 @@ const POE2_NEW_BASES = {
     "Ritual Dagger", "Plate Piercer", "Spectral Kris", "Storm Dagger",
     "Winged Dagger",
   ],
+  jewel: ["Ruby", "Emerald", "Sapphire", "Diamond", "Time-Lost Ruby", "Time-Lost Emerald", "Time-Lost Sapphire", "Time-Lost Diamond"],
+  flask: ["Lesser", "Medium", "Greater", "Grand", "Giant", "Colossal", "Gargantuan", "Transcendent", "Ultimate"]
+    .flatMap((size) => [size + " Life Flask", size + " Mana Flask"]),
+  "flask.charm": ["Thawing Charm", "Staunching Charm", "Antidote Charm", "Dousing Charm", "Grounding Charm", "Stone Charm",
+    "Silver Charm", "Ruby Charm", "Sapphire Charm", "Topaz Charm", "Amethyst Charm", "Golden Charm", "Cleansing Charm"],
+  "sanctum.relic": ["Urn Relic", "Amphora Relic", "Vase Relic", "Seal Relic", "Coffer Relic", "Tapestry Relic", "Incense Relic"],
+  "map.tablet": ["Breach Tablet", "Expedition Tablet", "Delirium Tablet", "Ritual Tablet", "Irradiated Tablet",
+    "Overseer Tablet", "Abyss Tablet", "Temple Tablet"],
+  "map.waystone": Array.from({ length: 16 }, (_, i) => "Waystone (Tier " + (i + 1) + ")"),
 };
 const POE2_MAGIC_BASES = { ...MAGIC_ITEM_BASES };
 for (const [category, names] of Object.entries(POE2_NEW_BASES)) {
-  POE2_MAGIC_BASES[category] = names.concat(MAGIC_ITEM_BASES[category]).sort((a, b) => b.length - a.length);
+  POE2_MAGIC_BASES[category] = names.concat(MAGIC_ITEM_BASES[category] || []).sort((a, b) => b.length - a.length);
 }
 
 /** Cumulative tracked boss kills. PoE 1 retains its elemental milestones. */
@@ -1265,9 +1274,10 @@ function tradeBaseType(drop) {
   else if (!type && rarity === "magic") {
     if (base && base.toLowerCase() !== String(drop?.name || "").toLowerCase()) type = base;
     else if (activeGame() === "poe1" && drop?.unidentified) type = base || name;
-    else type = magicItemBase(name, className);
+    else type = magicItemBase(name, className) || (drop?.unidentified ? base || name : "");
   } else if (!type && (rarity === "unique" || rarity === "rare")) {
-    if (base && base.toLowerCase() !== String(drop?.name || "").toLowerCase()) type = base;
+    // An unidentified rare has no name of its own. Its title is the base.
+    if (base && (base.toLowerCase() !== String(drop?.name || "").toLowerCase() || (rarity === "rare" && drop?.unidentified))) type = base;
   } else if (!type) type = base || name;
   if (activeGame() === "poe1" && poe1VisceraItem(drop)) type = String(type || "").replace(/^(?:greater|lesser)\s+/i, "");
   return type;

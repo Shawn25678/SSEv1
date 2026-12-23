@@ -119,6 +119,44 @@ for (const [cls,bases] of Object.entries(groups)) {
     total++;
   }
 }
+// Magic names hide the base between two affixes. An unidentified item has only its base.
+{
+  const copy = (cls, rarity, title, ...rest) => ctx.parsePoeItem(['Item Class: '+cls,'Rarity: '+rarity,title,'--------','Item Level: 80',...rest].join('\n'));
+  const shows = (item, base, any) => {
+    assert.equal(ctx.tradeBaseType(item), base);
+    assert.equal(ctx.tradeSiteQuery(item, []).query.type, base);
+    assert.equal(ctx.dropIconNames(item)[0], base, 'Its own picture');
+    const log = {id:'l'}, drop = Object.assign(item, {id:'d'}), html = () => ctx.overlayBaseHtml(log, drop, false, true);
+    assert.match(html(), /data-pick-base="any"/); assert(html().includes('>'+base+'<'));
+    drop.pickExactBase = false;
+    assert.match(html(), /data-pick-base="exact"/); assert(html().includes('>Any '+any+'<'), html());
+    const query = ctx.tradeSiteQuery(drop, []).query;
+    assert.equal(query.type, undefined); assert(query.filters.type_filters.filters.category);
+    delete drop.pickExactBase;
+  };
+  const ruby = copy('Jewels','Magic','Shielding Ruby of Ancestry','--------','21% increased Armour, Evasion and Energy Shield from Equipped Shield','12% increased Totem Placement speed');
+  shows(ruby,'Ruby','Jewel');
+  assert.equal(ruby.name,'Shielding Ruby of Ancestry'); assert(ctx.itemPoolTags(ruby).includes('strjewel'));
+  shows(copy('Jewels','Magic','Shielding Time-Lost Ruby of Ancestry'),'Time-Lost Ruby','Jewel');
+  shows(copy('Jewels','Magic','Emerald of Ancestry'),'Emerald','Jewel');
+  shows(copy('Life Flasks','Magic','Ample Ultimate Life Flask of the Ample'),'Ultimate Life Flask','Life Flask');
+  shows(copy('Charms','Magic','Ample Ruby Charm of the Ample'),'Ruby Charm','Charm');
+  shows(copy('Relics','Magic','Ample Urn Relic of the Ample'),'Urn Relic','Relic');
+  shows(copy('Tablet','Magic','Ample Breach Tablet of the Ample'),'Breach Tablet','Tablet');
+  shows(copy('Waystones','Magic','Ample Waystone (Tier 15) of the Ample'),'Waystone (Tier 15)','Waystone');
+  const mantle = copy('Body Armours','Rare','Death Mantle','--------','+1% to all Maximum Elemental Resistances (implicit)','--------','Unidentified');
+  assert.equal(mantle.unidentified, true);
+  shows(mantle,'Death Mantle','Body Armour');
+  shows(copy('Body Armours','Rare','Superior Death Mantle','--------','Unidentified'),'Death Mantle','Body Armour');
+  shows(copy('Jewels','Rare','Ruby','--------','Unidentified'),'Ruby','Jewel');
+  shows(copy('Boots','Magic','Some New Boots','--------','Unidentified'),'Some New Boots','Boots');
+  // An identified rare still searches its base, never its own name.
+  shows(copy('Body Armours','Rare','Doom Shell\nDeath Mantle'),'Death Mantle','Body Armour');
+  // PoE 1 keeps its own lists.
+  run('state.activeGame="poe1"');
+  assert.equal(ctx.magicItemBase('Shielding Ruby of Ancestry','Jewels'),'');
+  run('state.activeGame="poe2"');
+}
 assert.equal(ctx.ninjaUniqueType('Targes'),'UniqueArmours');
 assert.equal(ctx.tradeCategory('Targes'),'armour.shield');
 assert.deepEqual(Array.from(ctx.uniqueVariantsForBase('Arced Blade','Two Hand Swords'),x=>x.name),['Edge of Confluence','Hiltless']);

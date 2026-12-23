@@ -16,12 +16,19 @@ let league = "";
 const leagueId = () => league;
 
 // --- the save
+let cardsBack = null;
 function loadCards() {
-  const saved = JSON.parse(localStorage.getItem(CARD_LEDGER_KEY) || "null");
+  const saved = JSON.parse(cardsBack ?? localStorage.getItem(CARD_LEDGER_KEY) ?? "null");
+  cardsBack = null;
   return saved?.poe2Cards && typeof saved.poe2Cards === "object" ? saved.poe2Cards : undefined;
 }
-function save() {
+function save(clockOnly = false) {
   const json = JSON.stringify({ sseCardBackup: 1, poe2Cards: { ...state.poe2Cards, packs: timedCardPacks() } });
+  const number = storeNumbered(json, storeCards);
+  // Play time alone is saved all the time and isn't worth the extra writing.
+  if (clockOnly !== true) void keepCardCopy(json, number);
+}
+function storeCards(json) {
   try {
     localStorage.setItem(CARD_LEDGER_KEY, json);
   } catch (error) {
@@ -251,9 +258,17 @@ function hearApp(msg) {
 }
 window.chrome?.webview?.addEventListener("message", event => {
   const msg = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
-  if (msg?.type === "cards-link") hearApp(msg.msg);
+  // The news waits until the newest save is known.
+  if (msg?.type === "cards-link") early ? early.push(msg.msg) : hearApp(msg.msg);
   else settleReply(msg);
 });
 window.addEventListener("pagehide", () => { if (cardsEnabled()) syncCardClock(true); });
 document.addEventListener("visibilitychange", () => { if (cardsEnabled()) syncCardClock(document.hidden); });
+let early = [];
 sendToApp({ ready: true });
+void newerCardCopy().then(json => {
+  cardsBack = json;
+  const waiting = early;
+  early = null;
+  for (const msg of waiting) hearApp(msg);
+});

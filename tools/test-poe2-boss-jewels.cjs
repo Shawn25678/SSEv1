@@ -356,7 +356,8 @@ async function autoChecks() {
     vm.runInContext(take(shared,"ninjaUniqueType"),tab);
     const tables={};
     for(const item of catalog){
-      if(missing.includes(item.id))continue;
+      // Nobody sells these two either, but their drops are paused.
+      if(missing.includes(item.id) || ["Wylunds_Stake","Blessed_Bonds"].includes(item.id))continue;
       const category=tab.ninjaUniqueType(item.type)||"UniqueWeapons";
       (tables[category]??=[]).push({name:item.name,baseType:item.base,divine:1,listings:15});
     }
@@ -390,6 +391,11 @@ async function autoChecks() {
   reply=()=>calls.at(-1).name==="Voices"?{league,listings:0,url:good(1).url}:good(70);
   assert(!ready());assert(!ready());await flush();
   assert.equal(v.window.gate.market.gaps.size,6);
+  for(const id of ["Wylunds_Stake","Blessed_Bonds"]){
+    const card=catalog.find(item=>item.id===id),{market,offerFor}=v.window.gate;
+    assert(market.paused.has(id) && !market.gaps.has(card) && !market.items.has(id),"A paused card needs no trade check");
+    assert.equal(offerFor(card,0).amount,2,"An owned copy keeps its standard offer");
+  }
   assert.equal(v.window.gate.offerFor(palm,0).ticks,0,"Pending trade still has the old price");
   assert.equal(v.window.gate.find("tear").disabled,true);
   assert.equal(v.window.gate.find("tear").textContent,"Pack sealed");
@@ -409,8 +415,9 @@ async function autoChecks() {
   const source=fs.readFileSync("unique-vault.js","utf8");
   assert.doesNotMatch(source,/priceMeter|paintPriceMeter|data-v-(?:packprices|wrapprices|checknow)/);
   assert.equal(source.match(/<progress data-v-tradebar/g).length,1);
-  assert.equal(v.window.gate.find("tradebar").value,83);
-  assert.equal(v.window.gate.find("checkcount").textContent,"83%");
+  // Five of six are priced. Voices had its first of two looks, which counts half.
+  assert.equal(v.window.gate.find("tradebar").value,91);
+  assert.equal(v.window.gate.find("checkcount").textContent,"91%");
   assert.equal(v.window.gate.market.items.get("Belmunds_Bane").weight,6.93);
   assert(v.window.gate.offerFor(palm,0).ticks>0,"A fresh quote can be sold");
   await v.tick(299999);assert(!ready());assert.equal(calls.length,6);
@@ -478,7 +485,7 @@ async function autoChecks() {
   assert.equal(calls[0].corrupted,undefined);
   assert.equal(v.cardTradeQuote(split).amount,59);
   assert.equal(v.cardTradeQuote(voice).amount,521);
-  assert(!ready());assert.equal(v.window.gate.find("tradebar").value,83);
+  assert(!ready());assert.equal(v.window.gate.find("tradebar").value,91);
   assert.equal(v.window.gate.find("checkstate").textContent,"First price check");
   v=packView();assert(!ready());await v.tick(299999);
   assert.equal(calls.length,3);

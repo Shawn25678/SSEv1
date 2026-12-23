@@ -78,15 +78,17 @@ window.SSEBook=(()=>{
         return textureLod(relief,q,blur).a*in2.x*in2.y;
       }
       void main(){
-        vec4 c=texture(base,st);
+        // Prints are denser than the screen. Without the bias a card lying
+        // still would be mixed with its half-size copy and look soft.
+        vec4 c=texture(base,st,-.7);
         vec2 f=(st-place.xy)/place.zw;
-        if(f.x>=0. && f.y>=0. && f.x<=1. && f.y<=1.)c.rgb+=texture(gain,st).rgb*texture(foil,f).rgb;
+        if(f.x>=0. && f.y>=0. && f.x<=1. && f.y<=1.)c.rgb+=texture(gain,st,-.7).rgb*texture(foil,f).rgb;
         // The item is a flat picture on the card. The app's own item light
         // draws it, and it keeps its printed shadow.
         float dark=1.-(1.-.55*under(st+vec2(0.,.0035),2.2))*(1.-.4*under(st+vec2(0.,.012),4.));
         c.rgb*=1.-dark;
         vec2 q=(st-spot.xy)/spot.zw;
-        if(q.x>0. && q.y>0. && q.x<1. && q.y<1.){vec4 i=texture(relief,q);c.rgb=c.rgb*(1.-i.a)+i.rgb;}
+        if(q.x>0. && q.y>0. && q.x<1. && q.y<1.){vec4 i=texture(relief,q,-.7);c.rgb=c.rgb*(1.-i.a)+i.rgb;}
         vec3 n=normalize(vn);if(!gl_FrontFacing)n=-n;
         vec2 at=st-.5;
         float lum=dot(c.rgb,vec3(.3,.59,.11));
@@ -107,7 +109,7 @@ window.SSEBook=(()=>{
     return new T.Mesh(s.quad,shader({base:own(s.texture(print.base)),lit:0,rigid:rigid?1:0},seen,light+`
       uniform sampler2D base;uniform float rigid;varying vec2 st;varying vec3 vn,vp;
       void main(){
-        vec4 c=texture(base,st);
+        vec4 c=texture(base,st,-.7);
         vec3 n=normalize(vn);if(!gl_FrontFacing)n=-n;
         vec2 at=st-.5;
         float a=sweep(n,at,9.),b=sweep(n,at+vec2(.34,0.),90.);

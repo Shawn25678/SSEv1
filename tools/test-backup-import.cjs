@@ -9,7 +9,7 @@ const restore = take(source, 'applyImportedState', 'restoreResetCards', 'importC
 // One browser profile: SSE's save, the game's own save and a disk for backups.
 function profile({ standalone = false, sse = null, cards = null, state } = {}) {
   const p = { sse, cards, disk: [], failing: () => false, diskFails: false, sizeSyncs: 0, answer: true };
-  const files = { test: 'sse', 'sse-cards-v1': 'cards' };
+  const files = { test: 'sse', 'sse-cards-v1': 'cards', 'sse-cards-number': 'number' };
   const ctx = p.ctx = vm.createContext({
     state, STORAGE_KEY: 'test', defaultState: () => ({ logs: [], hunted: [], customBosses: [] }),
     migrateTheme: t => t || {}, applyTheme() {}, render() {}, syncAppScale() { p.sizeSyncs++; }, showToast() {},
@@ -30,7 +30,7 @@ function profile({ standalone = false, sse = null, cards = null, state } = {}) {
       }
     }
   });
-  vm.runInContext(take(shared, 'uid', 'CARD_LEDGER_KEY', 'CARD_PACK_ODDS', 'validRewardClaim', 'preservePackClaims', 'validateCardProgress',
+  vm.runInContext(take(shared, 'uid', 'CARD_LEDGER_KEY', 'CARD_NUMBER_KEY', 'cardSaveMark', 'cardNumbers', 'storeNumbered', 'keepCardCopy', 'newerCardCopy', 'CARD_PACK_ODDS', 'validRewardClaim', 'preservePackClaims', 'validateCardProgress',
     'cardsInSave', 'cardBackupSnapshot', 'readCardBackup') + '\nvar standaloneBeta = ' + standalone + ';\n' + link + restore, ctx);
   p.held = () => JSON.parse(p.cards).poe2Cards;
   return p;

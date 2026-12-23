@@ -567,6 +567,11 @@ const feed=(...rows)=>({league,fetchedAt:Date.now(),tables:{UniqueArmours:rows}}
     (tables[type]??=[]).push(listed(item,2));
   }
   const market=priceTable({league,fetchedAt:Date.now(),tables});
+  // With no listing at all they stay paused, and the price check skips them.
+  const others=Object.fromEntries(Object.keys(tables).map(type=>[type,[listed(exported.find(item=>
+    !added.includes(item) && ctx.ninjaUniqueType(item.type)===type),2)]]));
+  const none=priceTable({league,fetchedAt:Date.now(),tables:others});
+  for(const item of added)assert(none.paused.has(item.id) && !none.gaps.has(item) && !none.tradeIds.has(item.id) && !none.items.has(item.id),item.name);
   const boosted=[suite.bestItemTable(market,2),suite.bestItemTable(market,3)];
   for(const item of added){
     assert.equal(market.paused.get(item.id)?.divine,2,item.name);
