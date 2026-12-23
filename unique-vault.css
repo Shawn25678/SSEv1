@@ -1086,7 +1086,15 @@
 #unique-vault .uv-lobby-day li>b {overflow:hidden;font-weight:500;text-overflow:ellipsis;white-space:nowrap}
 #unique-vault .uv-lobby-day li>b:only-child {grid-column:1/-1;color:#a5917a}
 #unique-vault .uv-lobby-day li[data-you] {color:#ffde99}
-#unique-vault .uv-raid-wait {display:grid;place-items:center;height:100%;margin:0;color:#fae5be;font:500 22px/1.3 Georgia,serif}
+/* The loading screen before a raid. It comes a moment later, so a quick start doesn't flash. */
+#unique-vault .uv-raid-wait {position:absolute;inset:0;z-index:2;display:grid;place-content:center;justify-items:center;gap:16px;color:#d9c7a4;font:500 18px/1.3 Georgia,serif;text-align:center;pointer-events:none;animation:uv-raid-wait .25s .15s both;
+  background:radial-gradient(ellipse at 50% 84%,#7a431a66,transparent 52%),radial-gradient(ellipse at 50% 100%,color-mix(in srgb,var(--wash) 46%,#0d0a0c),#0a080b 62%)}
+#unique-vault .uv-raid-wait strong {color:#fae5be;font:500 34px/1.2 Georgia,serif}
+#unique-vault .uv-raid-wait p {margin:0}
+#unique-vault .uv-raid-wait i {position:relative;width:220px;height:3px;overflow:hidden;background:#5d412680}
+#unique-vault .uv-raid-wait i::after {content:"";position:absolute;inset:0;width:40%;background:linear-gradient(90deg,transparent,#ffb35c,transparent);animation:uv-raid-load 1.3s linear infinite}
+@keyframes uv-raid-wait {from{opacity:0}}
+@keyframes uv-raid-load {from{transform:translateX(-100%)}to{transform:translateX(250%)}}
 #unique-vault .uv-lobby-bring {display:flex;flex-direction:column}
 #unique-vault .uv-lobby-head {display:flex;align-items:center;justify-content:space-between;min-height:32px;margin-bottom:6px}
 #unique-vault .uv-lobby-packs {min-height:0;overflow:auto;scrollbar-gutter:stable}
@@ -2473,7 +2481,7 @@
 #unique-vault .uv-number>span{font:600 2.77cqw/1 'Segoe UI',Arial,sans-serif;letter-spacing:.45cqw;color:var(--trim);margin-right:1.8cqw}
 /* Stamp both sides of the credit strip. Neutral prints take their metal
    from the frame. The 67 promo, SP and Mirror keep their own finishes. */
-#unique-vault .uv-card:is([data-print="standard"],:is([data-print="holo"],[data-print="corrupted"],[data-print="vampire"])):not(:has(>.uv-series-67)) .uv-credit {
+#unique-vault .uv-card:is([data-print="standard"],:is([data-print="holo"],[data-print="corrupted"],[data-print="vampire"])):not([data-series]) .uv-credit {
   --metal-ink:var(--ink);
   --polish:color-mix(in srgb,var(--metal-ink) 37%,white);
   --stamp:color-mix(in srgb,var(--metal-ink) 72%,white);
@@ -3855,6 +3863,7 @@
   width:26px;height:26px;padding:0;font:500 17px/1 var(--font-ui,"Segoe UI",sans-serif);border-radius:3px 0 0 3px;
 }
 #unique-vault .uv-pack-qty [data-add] {border-radius:0 3px 3px 0}
+#unique-vault .uv-unit-price .uv-pack-qty [data-max] {width:40px;border-radius:3px;margin-left:5px;font-size:12px}
 #unique-vault [data-v-sellquantity] {margin:0 auto 14px;line-height:1}
 #unique-vault [data-v-sellquantity] .uv-pack-qty {vertical-align:middle;justify-content:center;flex-wrap:wrap;row-gap:6px}
 #unique-vault [data-v-sellquantity] .uv-pack-qty input {width:45px;height:30px;font-size:15px}
@@ -5605,7 +5614,7 @@
 }
 /* A sealed pack uses the finished print while the mesh warms up. Keep the
    tear mask and crimp, but don't layer a second logo or sheen over it. */
-#unique-vault .uv-ripper .uv-foil-front:has(.uv-table-print) > :not(.uv-table-print),
+#unique-vault .uv-ripper .uv-foil-front:has(.uv-table-print) > :is(.uv-wrap-image,.uv-creases,.uv-crimp),
 #unique-vault .uv-ripper .uv-foil-front:has(.uv-table-print)::after {display:none}
 #unique-vault :is(.uv-album .uv-loose-pack,.uv-product-art):has(.uv-table-print) {box-shadow:none}
 #unique-vault :is(.uv-loose-pack,.uv-product-art):has(.uv-table-print)::after {display:none}

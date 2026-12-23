@@ -42,15 +42,15 @@ hover.placeItemTip(anchor,tooltip);
 assert.equal(tooltip.style.left,'8px');assert.equal(tooltip.style.top,'76px');
 console.log('Economy duplicates/variant separation and currency/artwork hover checks passed.');
 
-const hotkeyContext=vm.createContext({activeGame:()=>'poe2',state:{hotkeyLog:'F8',hotkeyNext:'F9',hotkeyPrice:'Ctrl+F7',hotkeyHideout:'F6'}});
+const hotkeyContext=vm.createContext({activeGame:()=>'poe2',state:{hotkeyPrice:'Ctrl+F7',hotkeyHideout:'F6'}});
 const notices=[];
 hotkeyContext.showToast=message=>notices.push(message);
 vm.runInContext(source.slice(source.indexOf('const GAME_HOTKEY_FIELDS'),source.indexOf('function hotkeys(')), hotkeyContext);
 for (const name of ['hotkeys','hotkeyMainKey','lockedPriceHotkey','normalizeHotkey','validGameHotkey','assignHotkey']) vm.runInContext(fn(name),hotkeyContext);
-assert.equal(hotkeyContext.assignHotkey('hideout','F8'),false);
+assert.equal(hotkeyContext.assignHotkey('hideout','Ctrl+F7'),false);
 assert.match(notices.at(-1),/already assigned/);
 assert.equal(hotkeyContext.state.hotkeyHideout,'F6');
-assert.equal(hotkeyContext.state.hotkeyLog,'F8');
+assert.equal(hotkeyContext.assignHotkey('hideout','F8'),true,'The removed drop log frees its key');
 assert.equal(hotkeyContext.assignHotkey('hideout','F10'),true);
 assert.equal(hotkeyContext.state.hotkeyHideout,'F10');
 assert.equal(hotkeyContext.state.hotkeyPrice,'Ctrl+F7');

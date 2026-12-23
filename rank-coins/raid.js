@@ -423,6 +423,8 @@ window.SSERaid=(()=>{
       }
     };
   }
+  // The next picture. A covered window draws none, so there a timer goes on.
+  const breath=()=>new Promise(ok=>{requestAnimationFrame(ok);setTimeout(ok,120);});
   // Draw every boss once at a tiny size, so nothing has to be prepared
   // during the fight.
   async function warm(){
@@ -440,13 +442,13 @@ window.SSERaid=(()=>{
     await s.renderer.compileAsync(s.scene,s.camera);
     if(shared!==s.self)return;
     s.renderer.initTexture(s.print);
-    await new Promise(requestAnimationFrame);
+    await breath();
     for(const b of Object.values(s.bosses)){
       s.room.value=b.back;s.boss.visible=!b.actor;
-      if(b.actor){b.actor.group.visible=true;b.actor.wake(true);s.renderer.render(s.scene,s.camera);b.actor.wake(false);b.actor.group.visible=false;await new Promise(requestAnimationFrame);continue;}
+      if(b.actor){b.actor.group.visible=true;b.actor.wake(true);s.renderer.render(s.scene,s.camera);b.actor.wake(false);b.actor.group.visible=false;await breath();continue;}
       s.figure.map.value=b.figure;s.figure.relief.value=b.depth;
       s.renderer.render(s.scene,s.camera);
-      await new Promise(requestAnimationFrame);
+      await breath();
     }
   }
   // Free the graphics memory. The next raid builds the stage again.

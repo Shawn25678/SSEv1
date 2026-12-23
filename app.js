@@ -79,43 +79,10 @@ for (const [category, names] of Object.entries(POE2_NEW_BASES)) {
   POE2_MAGIC_BASES[category] = names.concat(MAGIC_ITEM_BASES[category]).sort((a, b) => b.length - a.length);
 }
 
-const FILTERS = [
-  ["all", "All"],
-  ["pinnacle", "Pinnacle"],
-  ["citadel", "Citadels"],
-];
-
 /** Cumulative tracked boss kills. PoE 1 retains its elemental milestones. */
-const BOSS_RANKS = [
-  { id: "crystalline", name: "Dormant", kills: 0 },
-  { id: "prismatic", name: "Awakened", kills: 20 },
-  { id: "refracted", name: "Ascendant", kills: 50 },
-  { id: "lucent", name: "Exalted", kills: 100 },
-  { id: "spirecrystal", name: "Sovereign", kills: 200 },
-];
-
-const POE2_BOSS_RANKS = [
-  { id: "transmutation", name: "Orb of Transmutation", kills: 0 },
-  { id: "augmentation", name: "Orb of Augmentation", kills: 5 },
-  { id: "alchemy", name: "Orb of Alchemy", kills: 10 },
-  { id: "regal", name: "Regal Orb", kills: 20 },
-  { id: "exalted", name: "Exalted Orb", kills: 35 },
-  { id: "vaal", name: "Vaal Orb", kills: 50 },
-  { id: "chaos", name: "Chaos Orb", kills: 75 },
-  { id: "chance", name: "Orb of Chance", kills: 100 },
-  { id: "annulment", name: "Orb of Annulment", kills: 130 },
-  { id: "divine", name: "Divine Orb", kills: 165 },
-  { id: "mirror", name: "Mirror of Kalandra", kills: 200 },
-];
 
 const ui = {
-  view: "dash",
-  filter: "all",
-  search: "",
-  selectedId: null,
-  logBossId: null,
-  editLogId: null,
-  dashRollId: null,
+  view: "econ",
   inspect: null,
   hotkeyCapture: "",
   econType: "Currency",
@@ -125,17 +92,13 @@ const ui = {
   econMode: "browse",
   econShowLowConfidence: false,
   econChart: null,
-  bossId: "",
   poe1SyncSettingsOpen: false,
 };
-const COMPANION_VIEWS = new Set(["dash", "econ", "wealth", "cards", "settings"]);
+const COMPANION_VIEWS = new Set(["econ", "wealth", "cards", "settings"]);
 
-let liveKill = { logId: null, bossId: null };
-const dropUndo = [];
 
 const backupInfo = { folder: "", downloads: "" };
 
-const sessionStarted = Date.now();
 let toastTimer = 0;
 const tradeRate = { readyAt: 0, waitMs: 0, hits: 0, max: 1, window: 5, limited: false };
 let rateBarTimer = 0;
@@ -749,47 +712,6 @@ function allBosses() {
   return BOSSES.concat(state.customBosses);
 }
 
-function getBoss(id) {
-  return allBosses().find((boss) => boss.id === id);
-}
-
-function wikiArtUrl(file) {
-  const name = String(file || "").trim();
-  if (!name) return "";
-  if (/^https?:\/\//i.test(name)) return name;
-  return "https://www.poe2wiki.net/wiki/Special:FilePath/" + encodeURIComponent(name.replace(/ /g, "_"));
-}
-
-function bossArtUrls(boss) {
-  const urls = [];
-  if (boss?.id) {
-    for (const ext of ["png", "jpg", "jpeg", "gif", "webp"]) {
-      urls.push("art/" + encodeURIComponent(boss.id) + "." + ext);
-    }
-  }
-  for (const file of boss.art || []) urls.push(wikiArtUrl(file));
-  return [...new Set(urls.filter(Boolean))];
-}
-
-function bossArtHtml(boss, className) {
-  const urls = bossArtUrls(boss);
-  const cls = className || "boss-art";
-  if (!urls.length) return `<div class="${cls} is-fallback" aria-hidden="true"></div>`;
-  return `<img class="${cls}" alt="" src="${esc(urls[0])}" data-art-rest="${esc(urls.slice(1).join("|"))}" onerror="window.__bossArtFail && window.__bossArtFail(this)">`;
-}
-
-window.__bossArtFail = function (img) {
-  const rest = (img.getAttribute("data-art-rest") || "").split("|").filter(Boolean);
-  if (rest.length) {
-    img.setAttribute("data-art-rest", rest.slice(1).join("|"));
-    img.src = rest[0];
-    return;
-  }
-  img.onerror = null;
-  img.removeAttribute("src");
-  img.classList.add("is-fallback");
-};
-
 let updateCache = { at: 0, newer: false, latest: "" };
 let updateCheckPending = null;
 let updateInstalling = false;
@@ -829,7 +751,7 @@ function ensureIcons() {
     .then(() => {
       iconFolds = null;
       paintLivePrices();
-      if (ui.view === "dash" || ui.view === "log" || ui.view === "econ") render();
+      if (ui.view === "econ") render();
     })
     .catch(() => {
       iconsLoading = null;
@@ -936,65 +858,10 @@ function quitApp() {
   else window.close();
 }
 
-function logsFor(bossId) {
-  return state.logs.filter((log) => log.bossId === bossId);
-}
-
-function killCount(bossId) {
-  return logsFor(bossId).length;
-}
-
-function totalBossKills() {
-  return state.logs.length;
-}
-
-function bossRankProgress(kills = totalBossKills()) {
-  const ranks = activeGame() === "poe2" ? POE2_BOSS_RANKS : BOSS_RANKS;
-  let idx = 0;
-  for (let i = 0; i < ranks.length; i++) {
-    if (kills >= ranks[i].kills) idx = i;
-    else break;
-  }
-  const current = ranks[idx];
-  const next = ranks[idx + 1] || null;
-  const floor = current.kills;
-  const ceil = next ? next.kills : floor;
-  const span = Math.max(1, ceil - floor);
-  const into = next ? Math.min(span, Math.max(0, kills - floor)) : span;
-  const pct = next ? Math.round((into / span) * 100) : 100;
-  return { kills, current, next, idx, pct, into, span };
-}
-
 /** Elemental living ranks — ice: metal ring → crystallizing ring → crack → Absolute break later. */
-const RANK_ELEMENTAL = {
-  crystalline: { element: "ice", art: "art/rank-elemental/crystalline-egg.png?v=2", power: 1 },
-  prismatic: { element: "ice", art: "art/rank-elemental/prismatic-hatch.png?v=6", power: 1.35 },
-  refracted: { element: "ice", art: "art/rank-elemental/refracted-free.png?v=9", power: 1.65 },
-  lucent: { element: "ice", art: "art/rank-elemental/lucent-ice.png?v=2", power: 1.7 },
-  spirecrystal: { element: "ice", art: "art/rank-elemental/spirecrystal.png?v=6", power: 1.85 },
-};
 
-function rankIconHtml(rankId, className = "rank-icon", alt = "", tier = null) {
-  const elemental = RANK_ELEMENTAL[rankId];
-  const src = elemental
-    ? elemental.art
-    : "art/rank-" + encodeURIComponent(rankId) + ".png";
-  const sm = /\bsm\b/.test(className);
-  const w = elemental ? (sm ? 120 : 168) : sm ? 120 : 188;
-  const h = elemental ? (sm ? 120 : 168) : sm ? 100 : 158;
-  const rankAttr = rankId ? ` data-rank="${esc(rankId)}"` : "";
-  const tierAttr =
-    tier != null && Number.isFinite(tier) ? ` data-tier="${Math.max(0, Math.floor(tier))}"` : "";
-  const elAttr = elemental ? ` data-element="${esc(elemental.element)}"` : "";
-  const hideClass = elemental ? ` ${className} is-elemental-base` : className;
-  return `<img class="${esc(hideClass.trim())}" src="${esc(src)}" alt="${esc(alt)}" width="${w}" height="${h}"${rankAttr}${tierAttr}${elAttr} decoding="async" />`;
-}
-
-let rankLiveRaf = 0;
-let rankLiveAlive = false;
 let companionVisible = !window.chrome?.webview;
 let windowMinimized = false;
-let stopPoe2Coin = null;
 
 /** Auto FX budget for lower-end PCs (rank canvas is the heavy path). */
 function fxQuality() {
@@ -1008,1129 +875,7 @@ function fxQuality() {
   return "high";
 }
 
-function destroyRankFx() {
-  stopPoe2Coin?.();
-  stopPoe2Coin = null;
-  rankLiveAlive = false;
-  if (rankLiveRaf) {
-    cancelAnimationFrame(rankLiveRaf);
-    rankLiveRaf = 0;
-  }
-}
 
-function mountRankLiveIce(stage, canvas, baseImg, power = 1, rankId = "") {
-  const ctx = canvas.getContext("2d", { alpha: true });
-  if (!ctx) return;
-  const pwr = Math.max(1, Math.min(2.2, Number(power) || 1));
-  const q = fxQuality();
-  const dprCap = q === "low" ? 1.25 : q === "mid" ? 1.75 : 2;
-  const smoothQ = q === "high" ? "high" : "medium";
-  const moteScale = q === "low" ? 0.35 : q === "mid" ? 0.65 : 1;
-  const gemScale = q === "low" ? 0.6 : q === "mid" ? 0.85 : 1;
-
-  const fx = document.createElement("canvas");
-  const fxCtx = fx.getContext("2d", { alpha: true });
-
-  let fitW = 0;
-  let fitH = 0;
-  const fit = () => {
-    const w = stage.clientWidth;
-    const h = stage.clientHeight;
-    if (w < 2 || h < 2) return false;
-    if (w === fitW && h === fitH) return true;
-    const dpr = Math.min(dprCap, window.devicePixelRatio || 1);
-    canvas.width = Math.max(1, Math.floor(w * dpr));
-    canvas.height = Math.max(1, Math.floor(h * dpr));
-    canvas.style.width = "100%";
-    canvas.style.height = "100%";
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = smoothQ;
-    fx.width = canvas.width;
-    fx.height = canvas.height;
-    fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    fxCtx.imageSmoothingEnabled = true;
-    fxCtx.imageSmoothingQuality = smoothQ;
-    fitW = w;
-    fitH = h;
-    return true;
-  };
-
-  const gemN = Math.max(3, Math.round((5 + (pwr - 1) * 4) * gemScale));
-  const gemPieces = Array.from({ length: gemN }, (_, i) => {
-    const ang = -Math.PI / 2 + (i / gemN) * Math.PI * 2;
-    return {
-      ang,
-      len: 10 + (i % 3) * 2.5,
-      wid: 3.5 + (i % 2) * 1.2,
-      phase: (i / gemN) * Math.PI * 2,
-      speed: 0.7 + i * 0.08,
-    };
-  });
-
-  const moteN = Math.max(0, Math.round((10 + (pwr - 1) * 8) * moteScale));
-  const motes = Array.from({ length: moteN }, () => ({
-    ang: Math.random() * Math.PI * 2,
-    dist: 0.1 + Math.random() * 0.18,
-    size: 0.6 + Math.random() * 1.2,
-    phase: Math.random() * Math.PI * 2,
-    speed: 0.3 + Math.random() * 0.4,
-    drift: (Math.random() - 0.5) * 0.1,
-  }));
-
-  // One debris sprite + smooth float (no multi-frame swap — those looked bad)
-  const debrisSrc =
-    String(rankId) === "prismatic"
-      ? "art/rank-elemental/anim/prism-debris.png?v=3"
-      : String(rankId) === "refracted"
-        ? "art/rank-elemental/anim/refract-debris.png?v=5"
-        : null;
-  const debrisImg = debrisSrc
-    ? (() => {
-        const im = new Image();
-        im.decoding = "async";
-        im.src = debrisSrc;
-        return im;
-      })()
-    : null;
-
-  const fadeWave = (x) => {
-    const s = Math.sin(x);
-    return s * s;
-  };
-  const smooth = (x) => {
-    const u = Math.max(0, Math.min(1, x));
-    return u * u * (3 - 2 * u);
-  };
-
-  /** Gem silhouette — shape matches each ice rank’s art language. */
-  const clipCrystalForm = (c, cx, cy, gemW, gemH, shape) => {
-    // Spirecrystal is a winged dragon, not a narrow gem. Its PNG alpha
-    // masks both effect passes below, including the wings and open gaps.
-    if (shape === "spire") return;
-    c.beginPath();
-    if (shape === "diamond") {
-      c.moveTo(cx, cy - gemH);
-      c.lineTo(cx + gemW * 0.72, cy - gemH * 0.12);
-      c.lineTo(cx + gemW * 0.55, cy + gemH * 0.35);
-      c.lineTo(cx, cy + gemH);
-      c.lineTo(cx - gemW * 0.55, cy + gemH * 0.35);
-      c.lineTo(cx - gemW * 0.72, cy - gemH * 0.12);
-      c.closePath();
-    } else if (shape === "oval") {
-      c.ellipse(cx, cy, gemW * 0.95, gemH * 0.95, 0, 0, Math.PI * 2);
-    } else {
-      // cluster (Crystalline / Prismatic)
-      c.moveTo(cx, cy - gemH);
-      c.lineTo(cx + gemW * 0.28, cy - gemH * 0.55);
-      c.lineTo(cx + gemW * 0.72, cy - gemH * 0.22);
-      c.lineTo(cx + gemW * 0.95, cy + gemH * 0.02);
-      c.lineTo(cx + gemW * 0.55, cy + gemH * 0.12);
-      c.lineTo(cx + gemW * 0.38, cy + gemH * 0.45);
-      c.lineTo(cx + gemW * 0.22, cy + gemH * 0.88);
-      c.lineTo(cx, cy + gemH);
-      c.lineTo(cx - gemW * 0.22, cy + gemH * 0.88);
-      c.lineTo(cx - gemW * 0.38, cy + gemH * 0.45);
-      c.lineTo(cx - gemW * 0.55, cy + gemH * 0.12);
-      c.lineTo(cx - gemW * 0.95, cy + gemH * 0.02);
-      c.lineTo(cx - gemW * 0.72, cy - gemH * 0.22);
-      c.lineTo(cx - gemW * 0.28, cy - gemH * 0.55);
-      c.closePath();
-    }
-    c.clip();
-  };
-
-  const FRAME_MS = q === "low" ? 1000 / 30 : q === "mid" ? 1000 / 45 : 1000 / 60;
-  let lastDraw = 0;
-  let tAccum = 0;
-  rankLiveAlive = true;
-  fit();
-  const rid = String(rankId || "");
-
-  const tick = (now) => {
-    if (!rankLiveAlive) return;
-    rankLiveRaf = requestAnimationFrame(tick);
-    if (document.hidden) return;
-    if (!stage.isConnected) return;
-    if (now - lastDraw < FRAME_MS - 0.5) return;
-    if (!fit()) return;
-    if (!(baseImg && baseImg.complete && baseImg.naturalWidth)) return;
-    const prev = lastDraw || now;
-    lastDraw = now;
-    tAccum += Math.min(0.05, (now - prev) / 1000);
-    const t = tAccum;
-    const w = fitW;
-    const h = fitH;
-    const breath = 0.5 + 0.5 * Math.sin(t * 1.05);
-    const pulse = 0.5 + 0.5 * Math.sin(t * 1.7);
-    const prism = rid === "prismatic";
-    const refract = rid === "refracted";
-    const lucent = rid === "lucent";
-    const spire = rid === "spirecrystal";
-    const spectral = prism || refract || lucent || spire;
-    const borderless = !!(RANK_ELEMENTAL[rid] && RANK_ELEMENTAL[rid].borderless);
-    const detailSoft = lucent || spire || prism || refract; // keep emblem/anim readable
-    const glowP = (0.85 + (pwr - 1) * 0.55) * (detailSoft ? 0.52 : 1);
-    const waveP = (0.9 + (pwr - 1) * 0.7) * (detailSoft ? 0.55 : 1);
-    const riseP = (0.9 + (pwr - 1) * 0.65) * (detailSoft ? 0.6 : 1);
-    const gemShape = rid === "crystalline" ? "oval" : spire ? "spire" : "cluster";
-    // Spectral RGB per rank language
-    const prismRgb = (shift) => {
-      const stops = lucent
-        ? [
-            [200, 230, 255],
-            [230, 220, 190],
-            [255, 245, 220],
-            [180, 220, 255],
-            [210, 235, 250],
-            [200, 230, 255],
-          ]
-        : refract
-          ? [
-              [160, 230, 255],
-              [220, 240, 255],
-              [190, 200, 255],
-              [140, 210, 255],
-              [240, 250, 255],
-              [160, 230, 255],
-            ]
-          : spire
-            ? [
-                [100, 200, 255],
-                [160, 230, 255],
-                [230, 248, 255],
-                [80, 170, 240],
-                [140, 220, 255],
-                [100, 200, 255],
-              ]
-            : [
-                [120, 220, 255],
-                [170, 150, 255],
-                [255, 130, 220],
-                [255, 210, 140],
-                [140, 235, 220],
-                [120, 220, 255],
-              ];
-      const u = ((t * 0.22 + shift) % 1 + 1) % 1;
-      const x = u * (stops.length - 1);
-      const i = Math.floor(x);
-      const f = x - i;
-      const a = stops[i];
-      const b = stops[Math.min(i + 1, stops.length - 1)];
-      return [
-        Math.round(a[0] + (b[0] - a[0]) * f),
-        Math.round(a[1] + (b[1] - a[1]) * f),
-        Math.round(a[2] + (b[2] - a[2]) * f),
-      ];
-    };
-    const tint = (shift, alpha) => {
-      if (!spectral) return `rgba(180,225,255,${alpha})`;
-      const [r, g, b] = prismRgb(shift);
-      return `rgba(${r},${g},${b},${alpha})`;
-    };
-
-    ctx.clearRect(0, 0, w, h);
-    const cx = w * 0.5;
-    const cy = h * 0.5;
-    const iw = w * 0.92;
-    const ih = h * 0.92;
-    const ix = (w - iw) / 2;
-    const iy = (h - ih) / 2;
-    // Crystal size / aspect matches each art silhouette
-    let gemW;
-    let gemH;
-    if (rid === "crystalline") {
-      gemW = Math.min(w, h) * 0.32;
-      gemH = Math.min(w, h) * 0.38;
-    } else if (spire) {
-      gemW = Math.min(w, h) * 0.48;
-      gemH = Math.min(w, h) * 0.46;
-    } else if (lucent) {
-      gemW = Math.min(w, h) * 0.46;
-      gemH = Math.min(w, h) * 0.42;
-    } else if (refract) {
-      gemW = Math.min(w, h) * 0.38;
-      gemH = Math.min(w, h) * 0.4;
-    } else if (prism) {
-      gemW = Math.min(w, h) * 0.36;
-      gemH = Math.min(w, h) * 0.38;
-    } else {
-      gemW = Math.min(w, h) * 0.28;
-      gemH = Math.min(w, h) * 0.3;
-    }
-
-    // Static sharp emblem + one debris layer floating in/out (no bad frame swaps)
-    let liveBase = baseImg;
-    if (baseImg && baseImg.complete && baseImg.naturalWidth) {
-      ctx.drawImage(baseImg, ix, iy, iw, ih);
-    }
-    if (debrisImg && debrisImg.complete && debrisImg.naturalWidth) {
-      const breathe = Math.sin(t * 0.75);
-      const lift = breathe * 2.5;
-      const expand = 1 + breathe * 0.018;
-      const pivotY = cy - Math.min(w, h) * 0.08;
-      ctx.save();
-      ctx.translate(cx, pivotY);
-      ctx.scale(expand, expand);
-      ctx.translate(-cx, -pivotY + lift);
-      ctx.globalAlpha = 0.92;
-      ctx.drawImage(debrisImg, ix, iy, iw, ih);
-      ctx.restore();
-      ctx.globalAlpha = 1;
-    }
-
-    // Soft self-glow on the crystal art (gem luminosity — not energy FX)
-    {
-      fxCtx.setTransform(1, 0, 0, 1, 0, 0);
-      fxCtx.clearRect(0, 0, fx.width, fx.height);
-      const dpr0 = Math.min(dprCap, window.devicePixelRatio || 1);
-      fxCtx.setTransform(dpr0, 0, 0, dpr0, 0, 0);
-      fxCtx.imageSmoothingEnabled = true;
-      fxCtx.imageSmoothingQuality = smoothQ;
-      fxCtx.save();
-      clipCrystalForm(fxCtx, cx, cy, gemW * 1.08, gemH * 1.06, gemShape);
-      fxCtx.globalCompositeOperation = "lighter";
-      const gemLit = (0.22 + breath * 0.1 + pulse * 0.05) * glowP * (detailSoft ? 0.55 : 1);
-      const selfGlow = fxCtx.createRadialGradient(cx, cy - gemH * 0.05, 0, cx, cy, gemH * 1.05);
-      if (spectral) {
-        const c0 = prismRgb(0);
-        const c1 = prismRgb(0.25);
-        const c2 = prismRgb(0.55);
-        selfGlow.addColorStop(0, `rgba(${c0[0]},${c0[1]},${c0[2]},${0.5 + pulse * 0.12})`);
-        selfGlow.addColorStop(0.35, `rgba(${c1[0]},${c1[1]},${c1[2]},${0.3 + breath * 0.1})`);
-        selfGlow.addColorStop(0.7, `rgba(${c2[0]},${c2[1]},${c2[2]},${0.12 + breath * 0.05})`);
-        selfGlow.addColorStop(1, lucent ? "rgba(230,220,180,0)" : "rgba(160,120,255,0)");
-      } else {
-        selfGlow.addColorStop(0, `rgba(230,248,255,${0.45 + pulse * 0.12})`);
-        selfGlow.addColorStop(0.35, `rgba(170,220,245,${0.28 + breath * 0.1})`);
-        selfGlow.addColorStop(0.7, `rgba(130,195,235,${0.1 + breath * 0.05})`);
-        selfGlow.addColorStop(1, "rgba(90,170,220,0)");
-      }
-      fxCtx.globalAlpha = gemLit;
-      fxCtx.fillStyle = selfGlow;
-      fxCtx.fillRect(cx - gemW * 1.3, cy - gemH * 1.3, gemW * 2.6, gemH * 2.6);
-      // Catch-lights: dense geometric planes on Refracted, soft wash on Lucent
-      const catchSides = refract ? [-0.85, -0.4, 0, 0.4, 0.85] : lucent ? [-0.5, 0.5] : [-1, 0, 1];
-      for (const side of catchSides) {
-        const lx = cx + side * gemW * (refract ? 0.4 : 0.32);
-        const ly =
-          cy -
-          gemH * (spire ? 0.2 : 0.08) +
-          Math.abs(side) * gemH * 0.05 +
-          (refract ? Math.sin(t * 1.8 + side * 2) * 2 : 0);
-        const rad = gemW * (lucent ? 0.45 : refract ? 0.22 : 0.35);
-        const catchG = fxCtx.createRadialGradient(lx, ly, 0, lx, ly, rad);
-        catchG.addColorStop(0, `rgba(240,250,255,${(refract ? 0.32 : lucent ? 0.18 : 0.2) + breath * 0.08})`);
-        catchG.addColorStop(1, "rgba(150,210,240,0)");
-        fxCtx.globalAlpha = (refract ? 0.48 : lucent ? 0.28 : 0.35) + breath * 0.1;
-        fxCtx.fillStyle = catchG;
-        fxCtx.beginPath();
-        fxCtx.arc(lx, ly, rad, 0, Math.PI * 2);
-        fxCtx.fill();
-      }
-      // Refracted: sharp angled light rays through the gem
-      if (refract) {
-        for (let i = 0; i < 5; i++) {
-          const ang = -0.9 + i * 0.45 + Math.sin(t * 0.7 + i) * 0.08;
-          const len = gemH * (0.55 + (i % 2) * 0.25);
-          const x0 = cx - Math.cos(ang) * gemW * 0.15;
-          const y0 = cy + gemH * 0.35;
-          const x1 = cx + Math.cos(ang) * gemW * 0.85;
-          const y1 = cy - Math.sin(ang) * len;
-          const ray = fxCtx.createLinearGradient(x0, y0, x1, y1);
-          const rc = prismRgb(0.1 * i);
-          ray.addColorStop(0, `rgba(${rc[0]},${rc[1]},${rc[2]},0)`);
-          ray.addColorStop(0.45, `rgba(240,250,255,${0.35 + pulse * 0.1})`);
-          ray.addColorStop(1, `rgba(${rc[0]},${rc[1]},${rc[2]},0)`);
-          fxCtx.strokeStyle = ray;
-          fxCtx.globalAlpha = 0.55 + breath * 0.15;
-          fxCtx.lineWidth = 1.2 + (i % 2);
-          fxCtx.lineCap = "round";
-          fxCtx.beginPath();
-          fxCtx.moveTo(x0, y0);
-          fxCtx.lineTo(x1, y1);
-          fxCtx.stroke();
-        }
-      }
-      fxCtx.restore();
-      if (liveBase && liveBase.complete && liveBase.naturalWidth) {
-        fxCtx.globalCompositeOperation = "destination-in";
-        fxCtx.globalAlpha = 1;
-        fxCtx.drawImage(liveBase, ix, iy, iw, ih);
-        fxCtx.globalCompositeOperation = "source-over";
-      }
-      ctx.globalCompositeOperation = "lighter";
-      ctx.globalAlpha = detailSoft ? 0.22 + 0.05 * glowP : 0.4 + 0.08 * glowP;
-      ctx.save();
-    ctx.globalAlpha *= 0.6;
-    ctx.drawImage(fx, 0, 0, w, h);
-    ctx.restore();
-      ctx.globalAlpha = 1;
-      ctx.globalCompositeOperation = "source-over";
-    }
-
-    // Build energy on offscreen, then mask to crystal form + PNG alpha
-    fxCtx.setTransform(1, 0, 0, 1, 0, 0);
-    fxCtx.clearRect(0, 0, fx.width, fx.height);
-    const dpr = Math.min(dprCap, window.devicePixelRatio || 1);
-    fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    fxCtx.imageSmoothingEnabled = true;
-    fxCtx.imageSmoothingQuality = smoothQ;
-    fxCtx.save();
-    clipCrystalForm(fxCtx, cx, cy, gemW * (1.05 + breath * 0.04), gemH * (1.05 + breath * 0.03), gemShape);
-    fxCtx.globalCompositeOperation = "lighter";
-
-    const bloom = fxCtx.createRadialGradient(cx, cy, 0, cx, cy, gemH * (1.05 + breath * 0.12));
-    bloom.addColorStop(0, `rgba(200,235,255,${0.22 + pulse * 0.1})`);
-    bloom.addColorStop(0.4, `rgba(150,210,245,${0.16 + breath * 0.08})`);
-    bloom.addColorStop(0.75, `rgba(110,185,230,${0.06 + pulse * 0.04})`);
-    bloom.addColorStop(1, "rgba(70,150,220,0)");
-    fxCtx.globalAlpha = 0.28 + breath * 0.1 + pulse * 0.06;
-    fxCtx.fillStyle = bloom;
-    fxCtx.fillRect(cx - gemW * 1.25, cy - gemH * 1.25, gemW * 2.5, gemH * 2.5);
-
-    const beat = 0.55 + 0.45 * Math.sin(t * 0.65);
-    const beatGlow = fxCtx.createRadialGradient(cx, cy - gemH * 0.08, 0, cx, cy, gemH * (0.85 + beat * 0.2));
-    beatGlow.addColorStop(0, `rgba(200,235,255,${0.12 + beat * 0.12})`);
-    beatGlow.addColorStop(0.55, `rgba(140,200,240,${0.07 + beat * 0.05})`);
-    beatGlow.addColorStop(1, "rgba(90,170,235,0)");
-    fxCtx.globalAlpha = 0.55;
-    fxCtx.fillStyle = beatGlow;
-    fxCtx.beginPath();
-    fxCtx.ellipse(cx, cy, gemW * 0.85, gemH * (0.7 + beat * 0.1), 0, 0, Math.PI * 2);
-    fxCtx.fill();
-
-    const drawRise = (u, strength, widthScale) => {
-      const env = fadeWave(u * Math.PI) * strength;
-      if (env < 0.02) return;
-      // Radiate wider as energy climbs — soft bloom, not a hot needle
-      const taper = 0.5 + 0.5 * Math.sin(u * Math.PI);
-      const radiate = 0.75 + u * 0.55;
-      const sy = cy + gemH * 0.9 - u * gemH * 1.85;
-      fxCtx.save();
-      fxCtx.translate(cx + Math.sin(u * Math.PI * 2) * gemW * 0.02, sy);
-      const halfH = 7 + strength * 4;
-      const halfW = gemW * (1.05 + widthScale * 0.4) * taper * radiate;
-
-      // Soft radiating wash (main look)
-      fxCtx.globalAlpha = env * (spectral ? 0.55 : 0.4);
-      const wash = fxCtx.createRadialGradient(0, 0, 0, 0, 0, halfW);
-      if (spectral) {
-        const w0 = prismRgb(u * 0.4);
-        const w1 = prismRgb(u * 0.4 + 0.3);
-        wash.addColorStop(0, `rgba(${w0[0]},${w0[1]},${w0[2]},0.55)`);
-        wash.addColorStop(0.35, `rgba(${w1[0]},${w1[1]},${w1[2]},0.3)`);
-        wash.addColorStop(0.7, `rgba(${w1[0]},${w1[1]},${w1[2]},0.1)`);
-        wash.addColorStop(1, "rgba(160,120,255,0)");
-      } else {
-        wash.addColorStop(0, "rgba(210,240,255,0.4)");
-        wash.addColorStop(0.35, "rgba(160,215,245,0.22)");
-        wash.addColorStop(0.7, "rgba(120,190,230,0.08)");
-        wash.addColorStop(1, "rgba(100,180,255,0)");
-      }
-      fxCtx.fillStyle = wash;
-      fxCtx.beginPath();
-      fxCtx.ellipse(0, 0, halfW, halfH * 2.1, 0, 0, Math.PI * 2);
-      fxCtx.fill();
-
-      // Gentle band — muted, not pure white
-      fxCtx.globalAlpha = env * (spectral ? 0.55 : 0.45);
-      const band = fxCtx.createLinearGradient(0, -halfH, 0, halfH);
-      if (spectral) {
-        const b0 = prismRgb(u + 0.1);
-        const b1 = prismRgb(u + 0.45);
-        band.addColorStop(0, `rgba(${b0[0]},${b0[1]},${b0[2]},0)`);
-        band.addColorStop(0.35, `rgba(${b0[0]},${b0[1]},${b0[2]},0.35)`);
-        band.addColorStop(0.5, `rgba(255,245,255,0.55)`);
-        band.addColorStop(0.65, `rgba(${b1[0]},${b1[1]},${b1[2]},0.35)`);
-        band.addColorStop(1, `rgba(${b1[0]},${b1[1]},${b1[2]},0)`);
-      } else {
-        band.addColorStop(0, "rgba(180,225,255,0)");
-        band.addColorStop(0.35, "rgba(170,220,245,0.28)");
-        band.addColorStop(0.5, "rgba(220,242,255,0.5)");
-        band.addColorStop(0.65, "rgba(170,220,245,0.28)");
-        band.addColorStop(1, "rgba(180,225,255,0)");
-      }
-      fxCtx.fillStyle = band;
-      fxCtx.beginPath();
-      fxCtx.ellipse(0, 0, halfW * 0.92, halfH * 1.15, 0, 0, Math.PI * 2);
-      fxCtx.fill();
-
-      // Soft side radiate into arms
-      fxCtx.globalAlpha = env * (spectral ? 0.5 : 0.35);
-      for (const side of [-1, 1]) {
-        const sx = side * halfW * 0.55;
-        const wing = fxCtx.createRadialGradient(sx, 0, 0, sx, 0, halfW * 0.5);
-        if (spectral) {
-          const c = prismRgb(0.2 + side * 0.15 + u * 0.2);
-          wing.addColorStop(0, `rgba(${c[0]},${c[1]},${c[2]},0.55)`);
-          wing.addColorStop(0.55, `rgba(${c[0]},${c[1]},${c[2]},0.2)`);
-          wing.addColorStop(1, "rgba(160,120,255,0)");
-        } else {
-          wing.addColorStop(0, "rgba(200,235,255,0.4)");
-          wing.addColorStop(0.55, "rgba(150,210,240,0.15)");
-          wing.addColorStop(1, "rgba(120,190,255,0)");
-        }
-        fxCtx.fillStyle = wing;
-        fxCtx.beginPath();
-        fxCtx.ellipse(sx, 0, halfW * 0.48, halfH * 1.5, 0, 0, Math.PI * 2);
-        fxCtx.fill();
-      }
-      fxCtx.restore();
-    };
-    const riseT = t * (spire ? 0.34 : 0.28);
-    drawRise((riseT % 1 + 1) % 1, (0.75 + pulse * 0.12) * riseP, spire ? 0.75 : 1);
-    drawRise(((riseT + 0.5) % 1 + 1) % 1, (0.45 + breath * 0.12) * riseP, spire ? 0.7 : 0.95);
-    if (prism) {
-      drawRise(((riseT + 0.25) % 1 + 1) % 1, (0.55 + pulse * 0.1) * riseP, 1.1);
-      drawRise(((riseT + 0.75) % 1 + 1) % 1, (0.4 + breath * 0.1) * riseP, 1.05);
-    }
-    if (spire) {
-      drawRise(((riseT + 0.2) % 1 + 1) % 1, (0.7 + pulse * 0.12) * riseP, 0.65);
-      drawRise(((riseT + 0.4) % 1 + 1) % 1, (0.5 + breath * 0.1) * riseP, 0.55);
-      drawRise(((riseT + 0.7) % 1 + 1) % 1, (0.45 + pulse * 0.08) * riseP, 0.6);
-    }
-    if (lucent) {
-      drawRise(((riseT + 0.33) % 1 + 1) % 1, (0.35 + breath * 0.1) * riseP, 1.35);
-    }
-    if (refract) {
-      drawRise(((riseT + 0.18) % 1 + 1) % 1, (0.4 + pulse * 0.08) * riseP, 0.85);
-    }
-
-    // Energy branching into left/right crystal arms
-    const drawArmEnergy = (side, u, strength) => {
-      const env = fadeWave(u * Math.PI) * strength;
-      if (env < 0.03) return;
-      // Arms sit near mid-height; energy travels center → tip
-      const armY = cy - gemH * 0.02 + Math.sin(u * Math.PI) * gemH * 0.06;
-      const x0 = cx + side * gemW * 0.08;
-      const x1 = cx + side * gemW * (0.35 + u * 0.55);
-      const y0 = armY + gemH * 0.08;
-      const y1 = armY - gemH * 0.18 * u;
-      fxCtx.save();
-      fxCtx.globalAlpha = env * (spectral ? 1 : 0.9);
-      const grad = fxCtx.createLinearGradient(x0, y0, x1, y1);
-      if (spectral) {
-        const a0 = prismRgb(0.1 + side * 0.1);
-        const a1 = prismRgb(0.4 + side * 0.1);
-        grad.addColorStop(0, `rgba(${a0[0]},${a0[1]},${a0[2]},0)`);
-        grad.addColorStop(0.35, `rgba(${a0[0]},${a0[1]},${a0[2]},0.55)`);
-        grad.addColorStop(0.65, "rgba(255,245,255,0.85)");
-        grad.addColorStop(1, `rgba(${a1[0]},${a1[1]},${a1[2]},0)`);
-      } else {
-        grad.addColorStop(0, "rgba(255,255,255,0)");
-        grad.addColorStop(0.35, "rgba(190,230,255,0.55)");
-        grad.addColorStop(0.65, "rgba(255,255,255,0.95)");
-        grad.addColorStop(1, "rgba(160,215,255,0)");
-      }
-      fxCtx.strokeStyle = grad;
-      fxCtx.lineWidth = (refract ? 2.4 : spectral ? 4.2 : 3.5) + env * (refract ? 2.2 : spectral ? 4 : 3);
-      fxCtx.lineCap = "round";
-      fxCtx.beginPath();
-      fxCtx.moveTo(x0, y0);
-      // slight wave along the arm
-      const mx = (x0 + x1) * 0.5;
-      const my = (y0 + y1) * 0.5 + Math.sin(t * 2.2 + side) * (refract ? 0.8 : 2.2);
-      fxCtx.quadraticCurveTo(mx, my, x1, y1);
-      fxCtx.stroke();
-
-      // Soft bloom at the traveling tip
-      const tipX = x0 + (x1 - x0) * u;
-      const tipY = y0 + (y1 - y0) * u;
-      const bloom = fxCtx.createRadialGradient(tipX, tipY, 0, tipX, tipY, 8 + env * 6);
-      bloom.addColorStop(0, `rgba(230,245,255,${0.28 * env})`);
-      bloom.addColorStop(0.4, `rgba(160,215,245,${0.16 * env})`);
-      bloom.addColorStop(1, "rgba(100,180,255,0)");
-      fxCtx.fillStyle = bloom;
-      fxCtx.beginPath();
-      fxCtx.arc(tipX, tipY, 10 + env * 7, 0, Math.PI * 2);
-      fxCtx.fill();
-      fxCtx.restore();
-    };
-    const armT = (riseT + 0.12) % 1;
-    if (!spire) {
-      drawArmEnergy(1, armT, (0.7 + pulse * 0.1) * riseP * (lucent ? 0.55 : 1));
-      drawArmEnergy(-1, (armT + 0.08) % 1, (0.65 + breath * 0.1) * riseP * (lucent ? 0.55 : 1));
-    }
-    if (!lucent && !spire) {
-      drawArmEnergy(1, (armT + 0.5) % 1, 0.4 * riseP);
-      drawArmEnergy(-1, (armT + 0.58) % 1, 0.38 * riseP);
-    }
-    if (prism) {
-      drawArmEnergy(1, (armT + 0.28) % 1, 0.7 * riseP);
-      drawArmEnergy(-1, (armT + 0.36) % 1, 0.65 * riseP);
-      drawArmEnergy(1, (armT + 0.78) % 1, 0.5 * riseP);
-      drawArmEnergy(-1, (armT + 0.86) % 1, 0.48 * riseP);
-    }
-    if (refract) {
-      drawArmEnergy(1, (armT + 0.2) % 1, 0.5 * riseP);
-      drawArmEnergy(-1, (armT + 0.55) % 1, 0.45 * riseP);
-    }
-
-    // Upper diagonal arm flares
-    for (const side of [-1, 1]) {
-      const u = ((t * 0.28 + (side > 0 ? 0.2 : 0.45)) % 1 + 1) % 1;
-      const env = fadeWave(u * Math.PI) * (0.55 + breath * 0.2);
-      if (env < 0.04) continue;
-      const x0 = cx + side * gemW * 0.1;
-      const y0 = cy - gemH * 0.15;
-      const x1 = cx + side * gemW * (0.55 + u * 0.3);
-      const y1 = cy - gemH * (0.35 + u * 0.35);
-      fxCtx.save();
-      fxCtx.globalAlpha = env;
-      const g = fxCtx.createLinearGradient(x0, y0, x1, y1);
-      g.addColorStop(0, "rgba(255,255,255,0)");
-      g.addColorStop(0.5, "rgba(200,240,255,0.75)");
-      g.addColorStop(1, "rgba(150,210,255,0)");
-      fxCtx.strokeStyle = g;
-      fxCtx.lineWidth = 2.5 + env * 2;
-      fxCtx.lineCap = "round";
-      fxCtx.beginPath();
-      fxCtx.moveTo(x0, y0);
-      fxCtx.lineTo(x1, y1);
-      fxCtx.stroke();
-      fxCtx.restore();
-    }
-
-    // Extra side columns so energy fills left/right, not only center
-    for (let i = 0; i < 5; i++) {
-      const colU = ((t * (0.2 + i * 0.03) + i * 0.2) % 1 + 1) % 1;
-      const env = fadeWave(colU * Math.PI);
-      if (env < 0.04) continue;
-      const taper = 0.4 + 0.6 * Math.sin(colU * Math.PI);
-      const ox = (i - 2) * gemW * 0.28 * taper + Math.sin(t * 0.55 + i) * gemW * 0.03;
-      const y0 = cy + gemH * 0.85;
-      const y1 = cy - gemH * 0.9;
-      const y = y0 + (y1 - y0) * colU;
-      const colW = 4 + (i === 2 ? 2 : 0);
-      fxCtx.save();
-      fxCtx.globalAlpha = env * (0.28 + pulse * 0.18) * (i === 2 ? 1 : 0.85);
-      const col = fxCtx.createLinearGradient(ox - colW, y, ox + colW, y);
-      col.addColorStop(0, "rgba(160,220,255,0)");
-      col.addColorStop(0.5, "rgba(230,248,255,0.9)");
-      col.addColorStop(1, "rgba(160,220,255,0)");
-      fxCtx.fillStyle = col;
-      fxCtx.fillRect(cx + ox - colW, y - gemH * 0.3, colW * 2, gemH * 0.6);
-      fxCtx.restore();
-    }
-
-    fxCtx.save();
-    fxCtx.translate(cx + Math.sin(t * 0.45) * gemW * 0.04, cy);
-    fxCtx.globalAlpha = 0.2 + 0.26 * (0.5 + 0.5 * Math.sin(t * 1.05));
-    const sheen = fxCtx.createLinearGradient(0, gemH * 0.9, 0, -gemH * 0.9);
-    sheen.addColorStop(0, "rgba(255,255,255,0)");
-    sheen.addColorStop(0.35, "rgba(180,225,255,0.18)");
-    sheen.addColorStop(0.55, "rgba(255,255,255,0.5)");
-    sheen.addColorStop(0.75, "rgba(200,235,255,0.22)");
-    sheen.addColorStop(1, "rgba(255,255,255,0)");
-    fxCtx.fillStyle = sheen;
-    // Full crystal width sheen
-    fxCtx.fillRect(-gemW * 0.95, -gemH * 0.95, gemW * 1.9, gemH * 1.9);
-    fxCtx.restore();
-
-    for (const g of gemPieces) {
-      const wobble = Math.sin(t * g.speed + g.phase);
-      const dist = gemW * (0.12 + breath * 0.04 + wobble * 0.03);
-      const ang = g.ang + wobble * 0.04;
-      const x = cx + Math.cos(ang) * dist;
-      const y = cy + Math.sin(ang) * dist * 1.15;
-      const scale = 0.95 + breath * 0.06 + wobble * 0.03;
-      const shine = 0.28 + 0.18 * (0.5 + 0.5 * Math.sin(t * 1.5 + g.phase)) + pulse * 0.08;
-
-      fxCtx.save();
-      fxCtx.translate(x, y);
-      fxCtx.rotate(ang + Math.PI / 2 + wobble * 0.05);
-      fxCtx.scale(scale, scale);
-      fxCtx.globalAlpha = shine;
-      const grad = fxCtx.createLinearGradient(0, -g.len, 0, g.len * 0.4);
-      grad.addColorStop(0, "rgba(230,245,255,0.75)");
-      grad.addColorStop(0.35, "rgba(170,220,245,0.45)");
-      grad.addColorStop(1, "rgba(90,170,235,0)");
-      fxCtx.fillStyle = grad;
-      fxCtx.beginPath();
-      fxCtx.moveTo(0, -g.len);
-      fxCtx.lineTo(g.wid * 0.5, g.len * 0.1);
-      fxCtx.lineTo(0, g.len * 0.45);
-      fxCtx.lineTo(-g.wid * 0.45, g.len * 0.08);
-      fxCtx.closePath();
-      fxCtx.fill();
-      fxCtx.restore();
-    }
-
-    for (let i = 0; i < 3; i++) {
-      const gPhase = t * (0.85 + i * 0.18) + i * 2.05;
-      const gPulse = smooth(fadeWave(gPhase));
-      if (gPulse < 0.03) continue;
-      const ga = -0.35 + i * 0.5 + Math.sin(t * 0.35 + i) * 0.12;
-      const gr = gemW * (0.08 + i * 0.08);
-      const gx = cx + Math.cos(ga) * gr;
-      const gy = cy + Math.sin(ga) * gr * 1.1 - gemH * 0.05;
-      const arm = (2.8 + i * 0.8) * (0.35 + gPulse * 0.65);
-      fxCtx.save();
-      fxCtx.translate(gx, gy);
-      fxCtx.globalAlpha = gPulse * 0.45;
-      fxCtx.strokeStyle = "rgba(220,240,255,0.7)";
-      fxCtx.lineWidth = 0.9 + gPulse * 0.3;
-      fxCtx.lineCap = "round";
-      fxCtx.beginPath();
-      fxCtx.moveTo(-arm, 0);
-      fxCtx.lineTo(arm, 0);
-      fxCtx.moveTo(0, -arm * 0.65);
-      fxCtx.lineTo(0, arm * 0.65);
-      fxCtx.stroke();
-      const spark = fxCtx.createRadialGradient(0, 0, 0, 0, 0, 2.5 + gPulse * 2);
-      spark.addColorStop(0, `rgba(240,250,255,${0.45 * gPulse})`);
-      spark.addColorStop(0.4, `rgba(180,225,245,${0.22 * gPulse})`);
-      spark.addColorStop(1, "rgba(140,200,255,0)");
-      fxCtx.fillStyle = spark;
-      fxCtx.beginPath();
-      fxCtx.arc(0, 0, 2.5 + gPulse * 2, 0, Math.PI * 2);
-      fxCtx.fill();
-      fxCtx.restore();
-    }
-
-    fxCtx.globalAlpha = 0.35 + pulse * 0.12;
-    const core = fxCtx.createRadialGradient(cx, cy - 1, 0, cx, cy - 1, 7 + breath * 3);
-    core.addColorStop(0, "rgba(230,245,255,0.7)");
-    core.addColorStop(0.35, "rgba(180,225,245,0.35)");
-    core.addColorStop(0.7, "rgba(140,200,235,0.1)");
-    core.addColorStop(1, "rgba(120,190,255,0)");
-    fxCtx.fillStyle = core;
-    fxCtx.beginPath();
-    fxCtx.arc(
-      cx + Math.sin(t * 0.7) * 0.4,
-      cy - 1 + Math.cos(t * 0.9) * 0.3,
-      6 + breath * 2.2,
-      0,
-      Math.PI * 2
-    );
-    fxCtx.fill();
-    fxCtx.restore(); // end crystal clip
-
-    if (spire) {
-      // A full-width, soft wash reaches the outer wings. The alpha mask
-      // below removes light between feathers and outside the emblem.
-      const sweepY = iy + ih * (1.2 - ((t * 0.22) % 1) * 1.4);
-      const band = ih * 0.16;
-      const wingLight = fxCtx.createLinearGradient(0, sweepY - band, 0, sweepY + band);
-      wingLight.addColorStop(0, "rgba(110,205,255,0)");
-      wingLight.addColorStop(0.4, "rgba(110,205,255,0.12)");
-      wingLight.addColorStop(0.5, "rgba(210,245,255,0.3)");
-      wingLight.addColorStop(0.6, "rgba(150,220,255,0.15)");
-      wingLight.addColorStop(1, "rgba(110,205,255,0)");
-      fxCtx.save();
-      fxCtx.globalCompositeOperation = "lighter";
-      fxCtx.globalAlpha = 1;
-      fxCtx.fillStyle = wingLight;
-      fxCtx.fillRect(ix, iy, iw, ih);
-      fxCtx.restore();
-    }
-
-    // Keep energy only where the emblem PNG has pixels (exact crystal edges)
-    if (baseImg && baseImg.complete && baseImg.naturalWidth) {
-      fxCtx.globalCompositeOperation = "destination-in";
-      fxCtx.globalAlpha = 1;
-      fxCtx.drawImage(liveBase || baseImg, ix, iy, iw, ih);
-      fxCtx.globalCompositeOperation = "source-over";
-    }
-
-    ctx.save();
-    ctx.globalAlpha *= 0.6;
-    ctx.drawImage(fx, 0, 0, w, h);
-    ctx.restore();
-
-    // Metal border — wavy energy along the ring (skip on borderless crystal-only ranks)
-    if (!borderless) {
-    fxCtx.setTransform(1, 0, 0, 1, 0, 0);
-    fxCtx.clearRect(0, 0, fx.width, fx.height);
-    fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    fxCtx.imageSmoothingEnabled = true;
-    fxCtx.imageSmoothingQuality = smoothQ;
-    fxCtx.globalCompositeOperation = "lighter";
-    fxCtx.lineCap = "round";
-    fxCtx.lineJoin = "round";
-
-    const ringR = Math.min(w, h) * (spire ? 0.38 : 0.355);
-    const crackP = detailSoft ? 0.7 : spire ? 1.15 : refract ? 1.05 : 1;
-    const drawWavyEnergy = (phase, amp, strength, width, waves) => {
-      const steps = 96;
-      const waveT = t * 0.85; // slow undulation
-      fxCtx.beginPath();
-      for (let i = 0; i <= steps; i++) {
-        const u = i / steps;
-        const a = phase + u * Math.PI * 2;
-        // Strong radial wobble — slow, clearly wavy
-        const wobble =
-          Math.sin(a * waves - waveT) * amp +
-          Math.sin(a * (waves * 0.5) + waveT * 0.7) * amp * 0.55 +
-          Math.sin(a * (waves * 1.35) - waveT * 0.45) * amp * 0.28;
-        const r = ringR + wobble;
-        const x = cx + Math.cos(a) * r;
-        const y = cy + Math.sin(a) * r;
-        if (i === 0) fxCtx.moveTo(x, y);
-        else fxCtx.lineTo(x, y);
-      }
-      fxCtx.strokeStyle = tint(0.05, 0.24 * strength);
-      fxCtx.lineWidth = width * 1.9;
-      fxCtx.stroke();
-
-      fxCtx.beginPath();
-      for (let i = 0; i <= steps; i++) {
-        const u = i / steps;
-        const a = phase + u * Math.PI * 2;
-        const wobble =
-          Math.sin(a * waves - waveT) * amp +
-          Math.sin(a * (waves * 0.5) + waveT * 0.7) * amp * 0.55 +
-          Math.sin(a * (waves * 1.35) - waveT * 0.45) * amp * 0.28;
-        const r = ringR + wobble * 0.9;
-        const x = cx + Math.cos(a) * r;
-        const y = cy + Math.sin(a) * r;
-        if (i === 0) fxCtx.moveTo(x, y);
-        else fxCtx.lineTo(x, y);
-      }
-      fxCtx.strokeStyle = tint(0.35, 0.4 * strength);
-      fxCtx.lineWidth = width * 0.9;
-      fxCtx.stroke();
-    };
-
-    // Traveling energy packets along the wavy ring (slow)
-    const drawWavePackets = (baseAng, count, strength) => {
-      const waveT = t * 0.85;
-      for (let i = 0; i < count; i++) {
-        const a = baseAng + (i / count) * Math.PI * 2;
-        const packet = 0.45 + 0.55 * fadeWave(a * 2.2 + t * 0.7);
-        const wobble =
-          Math.sin(a * 6 - waveT) * 5.5 +
-          Math.sin(a * 3 + waveT * 0.7) * 3.2 +
-          Math.sin(a * 8 - waveT * 0.45) * 1.8;
-        const r = ringR + wobble;
-        const x = cx + Math.cos(a) * r;
-        const y = cy + Math.sin(a) * r;
-        const s = (2.4 + packet * 3.8) * strength;
-        fxCtx.globalAlpha = (0.18 + packet * 0.5) * strength;
-        const g = fxCtx.createRadialGradient(x, y, 0, x, y, s * 2.2);
-        g.addColorStop(0, "rgba(255,255,255,0.95)");
-        g.addColorStop(0.35, tint(0.4, 0.55));
-        g.addColorStop(1, "rgba(100,180,255,0)");
-        fxCtx.fillStyle = g;
-        fxCtx.beginPath();
-        fxCtx.arc(x, y, s * 2.2, 0, Math.PI * 2);
-        fxCtx.fill();
-      }
-      fxCtx.globalAlpha = 1;
-    };
-
-    // Soft base rim (Prismatic gaps / Refracted lower-only — shards float above)
-    fxCtx.globalAlpha = 0.14 + breath * 0.1;
-    fxCtx.strokeStyle = tint(0.15, 0.5);
-    fxCtx.lineWidth = 2;
-    if (prism) {
-      for (let seg = 0; seg < 6; seg++) {
-        const a0 = (seg / 6) * Math.PI * 2 + t * 0.08;
-        const a1 = a0 + Math.PI / 6;
-        fxCtx.beginPath();
-        fxCtx.arc(cx, cy, ringR, a0, a1);
-        fxCtx.stroke();
-      }
-    } else if (refract) {
-      fxCtx.beginPath();
-      fxCtx.arc(cx, cy, ringR, Math.PI * 0.05, Math.PI * 0.95);
-      fxCtx.stroke();
-    } else {
-      fxCtx.beginPath();
-      fxCtx.arc(cx, cy, ringR, 0, Math.PI * 2);
-      fxCtx.stroke();
-    }
-    fxCtx.globalAlpha = 1;
-
-    if (!prism) {
-      drawWavyEnergy(t * 0.22, (6.2 + breath * 1.4) * waveP * crackP, 1.0 * glowP * crackP, 2.9 + (pwr - 1), 6 + Math.round((pwr - 1) * 2));
-      drawWavyEnergy(-t * 0.15 + 1.2, (4.8 + pulse * 1.0) * waveP * crackP, 0.72 * glowP * crackP, 2.2 + (pwr - 1) * 0.6, 4.5 + (pwr - 1));
-      drawWavePackets(t * 0.22, Math.round(9 + (pwr - 1) * 4), (0.8 + pulse * 0.12) * glowP * crackP);
-      drawWavePackets(-t * 0.15 + Math.PI * 0.5, Math.round(6 + (pwr - 1) * 3), (0.5 + breath * 0.18) * glowP * crackP);
-    } else {
-      drawWavyEnergy(t * 0.4, (4.2 + breath) * waveP, 0.45 * glowP, 2.2, 5);
-      drawWavePackets(t * 0.4, 5, 0.4 * glowP);
-    }
-
-    if (baseImg && baseImg.complete && baseImg.naturalWidth) {
-      fxCtx.globalCompositeOperation = "destination-in";
-      fxCtx.globalAlpha = 1;
-      fxCtx.drawImage(liveBase || baseImg, ix, iy, iw, ih);
-      fxCtx.globalCompositeOperation = "source-over";
-    }
-    ctx.save();
-    ctx.globalAlpha *= 0.6;
-    ctx.drawImage(fx, 0, 0, w, h);
-    ctx.restore();
-    }
-
-
-    // Sparse frost near crystal only
-    ctx.globalCompositeOperation = "source-over";
-    for (const m of motes) {
-      const ang = m.ang + t * m.drift;
-      const lift = ((t * m.speed * 0.15 + m.phase) % 1);
-      const dist = gemW * (0.35 + m.dist) * (0.7 + Math.sin(ang) * 0.15);
-      const x = cx + Math.cos(ang) * dist * 0.7;
-      const y = cy + Math.sin(ang) * dist * 1.05 - lift * 8;
-      // stay roughly inside crystal bounds
-      if (Math.abs(x - cx) > gemW * 0.7 || Math.abs(y - cy) > gemH * 1.05) continue;
-      const a = 0.1 + 0.25 * fadeWave(lift * Math.PI + 0.2);
-      const s = m.size * (0.85 + breath * 0.2);
-      const g = ctx.createRadialGradient(x, y, 0, x, y, s * 2.2);
-      g.addColorStop(0, `rgba(230,245,255,${a})`);
-      g.addColorStop(1, "rgba(140,200,255,0)");
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(x, y, s * 2.2, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  };
-  rankLiveRaf = requestAnimationFrame(tick);
-}
-
-
-function mountPoe2Coin(stage, canvas) {
-  let disposed = false, stop;
-  stopPoe2Coin = () => { disposed = true; stop?.(); };
-  const id = stage.dataset.rank;
-  const art = loadPoe2Script(`rank-coins/${id}.js`).then(() => {
-    if (disposed || !stage.isConnected) return;
-    const coin = window.SSERankArt[id];
-    const still = stage.querySelector(".rank-still");
-    still.src = coin.still;
-    still.hidden = false;
-    stage.closest(".rank-coin").style.setProperty("--coin-light", "#" + coin.gleam);
-    return coin;
-  });
-  Promise.all([art, loadPoe2Script("rank-coins/renderer.js")])
-    .then(([coin]) => {
-      if (!disposed && stage.isConnected && coin) {
-        stop = window.SSERankCoins.mount(stage, canvas, coin, fxQuality(), async () => {
-          await loadPoe2Script(`rank-coins/${id}-relief.js`);
-          return coin.maps;
-        });
-      }
-    }).catch(error => {
-      if (!disposed && stage.isConnected) console.warn("Rank animation unavailable", error);
-    });
-}
-
-function mountRankFx() {
-  destroyRankFx();
-  const stage = document.querySelector(".rank-stat .rank-icon-stage");
-  const canvas = stage?.querySelector("canvas.rank-live");
-  const img = stage?.querySelector("img.rank-icon");
-  if (!stage || !canvas) return;
-  if (stage.dataset.element === "coin") {
-    mountPoe2Coin(stage, canvas);
-    return;
-  }
-  if (!img) return;
-  const element = stage.dataset.element || img.dataset.element;
-  if (element === "ice") {
-    const conf = RANK_ELEMENTAL[stage.dataset.rank] || RANK_ELEMENTAL[img.dataset.rank] || {};
-    let started = false;
-    const start = () => {
-      // An older image may finish loading after a new dashboard replaces it.
-      if (started || !img.naturalWidth) return;
-      if (!stage.isConnected || document.querySelector(".rank-stat .rank-icon-stage") !== stage) return;
-      started = true;
-      mountRankLiveIce(stage, canvas, img, conf.power || 1, stage.dataset.rank || img.dataset.rank || "");
-    };
-    img.addEventListener("load", start, { once: true });
-    if (typeof img.decode === "function") img.decode().then(start).catch(() => {});
-    start();
-    // A lazy image can sit at complete with no pixels and never fire load.
-    if (!started && img.complete && !img.naturalWidth) {
-      const src = img.getAttribute("src");
-      if (src) {
-        img.removeAttribute("src");
-        img.src = src;
-      }
-    }
-    return;
-  }
-}
-
-function rankBadgeHtml() {
-  const p = bossRankProgress();
-  const nextLabel = p.next
-    ? `${p.kills} / ${p.next.kills} kills`
-    : `${p.kills} kills`;
-  const coin = activeGame() === "poe2";
-  const elemental = coin ? null : RANK_ELEMENTAL[p.current.id];
-  const art = coin ? "" : elemental ? elemental.art : "art/rank-" + encodeURIComponent(p.current.id) + ".png";
-  const elAttr = elemental ? ` data-element="${esc(elemental.element)}"` : "";
-  const attrs = coin
-    ? ` data-element="coin" role="button" tabindex="0" aria-label="Flip ${esc(p.current.name)}" title="Hover to shine · Drag to inspect · Click to flip"`
-    : `${elAttr} style="--rank-art:url('${esc(art)}')"`;
-  const artHtml = coin
-    ? '<img class="rank-still" alt="" width="160" height="160" draggable="false" hidden />'
-    : `<span class="rank-haze" aria-hidden="true"></span>
-        <span class="rank-rays" aria-hidden="true"></span>
-        <span class="rank-sparks" aria-hidden="true"></span>
-        ${rankIconHtml(p.current.id, "rank-icon", p.current.name, p.idx)}`;
-  return `<article class="stat rank-stat${coin ? " rank-coin" : ""}">
-      <div class="rank-icon-stage" data-rank="${esc(p.current.id)}" data-tier="${p.idx}"${attrs}>
-        ${artHtml}
-        <div class="rank-fx" aria-hidden="true">
-          <canvas class="rank-live" width="200" height="168"></canvas>
-        </div>
-      </div>
-      <div class="rank-title" data-rank="${esc(p.current.id)}" data-element="${esc(coin ? "coin" : elemental ? elemental.element : "")}">
-        <span>${esc(p.current.name)}</span>
-      </div>
-      <div class="rank-copy">
-        <span>${esc(p.current.name)}</span>
-        <em>${esc(nextLabel)}${p.next ? ` → ${esc(p.next.name)}` : ""}</em>
-        <div class="progress" aria-hidden="true"><i style="width:${p.pct}%"></i></div>
-      </div>
-    </article>`;
-}
-
-function dropCounts(bossId) {
-  const counts = {};
-  for (const log of logsFor(bossId)) {
-    for (const drop of log.drops || []) {
-      const key = drop.uniqueId || drop.name;
-      counts[key] = (counts[key] || 0) + (drop.qty || 1);
-    }
-  }
-  return counts;
-}
-
-function dropHits(bossId) {
-  const hits = {};
-  for (const log of logsFor(bossId)) {
-    const seen = new Set();
-    for (const drop of log.drops || []) {
-      const key = drop.uniqueId || drop.name;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      hits[key] = (hits[key] || 0) + 1;
-    }
-  }
-  return hits;
-}
-
-function uniqueProgress(boss) {
-  if (!boss.uniques?.length) return { have: 0, total: 0 };
-  const counts = dropCounts(boss.id);
-  const have = boss.uniques.filter((item) => counts[item.id] > 0).length;
-  return { have, total: boss.uniques.length };
-}
-
-function extraDrops(boss) {
-  const catalog = new Set((boss.uniques || []).map((item) => item.id));
-  const counts = dropCounts(boss.id);
-  const hits = dropHits(boss.id);
-  return Object.entries(counts)
-    .filter(([key]) => !catalog.has(key))
-    .map(([name, qty]) => ({ name, qty, hits: hits[name] || 0 }))
-    .sort((a, b) => b.qty - a.qty);
-}
-
-function lootHit(bossId) {
-  const logs = logsFor(bossId);
-  return logs.filter((log) => (log.drops || []).length > 0).length;
-}
-
-function formatPct(part, whole) {
-  if (!whole) return "—";
-  const n = (part / whole) * 100;
-  if (n === 0) return "0%";
-  if (n > 0 && n < 0.1) return "<0.1%";
-  if (Math.abs(n - 100) < 0.05) return "100%";
-  const rounded = Math.round(n * 10) / 10;
-  return (Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1)) + "%";
-}
-
-function rateHtml(qty, hits, kills) {
-  return `<span class="rate-count" title="Copies logged">${qty}</span><span class="pct" title="Kills that dropped it">${esc(formatPct(hits, kills))}</span>`;
-}
-
-function matchesFilter(boss) {
-  if (ui.filter === "all") return true;
-  if (ui.filter === "pinnacle") return boss.category === "pinnacle";
-  if (ui.filter === "citadel") return boss.category === "citadel";
-  if (ui.filter === "custom") return boss.category === "custom";
-  return true;
-}
-
-function matchesSearch(boss) {
-  const q = ui.search.trim().toLowerCase();
-  if (!q) return true;
-  const hay = [
-    boss.name,
-    boss.area,
-    boss.group,
-    boss.access,
-    ...(boss.uniques || []).map((item) => item.name),
-  ]
-    .filter(Boolean)
-    .join(" ")
-    .toLowerCase();
-  return hay.includes(q);
-}
-
-function visibleBosses() {
-  return allBosses().filter((boss) => matchesFilter(boss) && matchesSearch(boss));
-}
-
-const SLIDE_COUNT = 4;
-const SLIDE_WINDOW = 0.92;
-const SLIDE_UI_SCALE = 1.08;
-const SLIDE_ART = "11em";
-
-function slideVars(shown) {
-  return `--slide-count:${shown || SLIDE_COUNT};--slide-window:${SLIDE_WINDOW};--ui-scale:${SLIDE_UI_SCALE};--slide-art:${SLIDE_ART}`;
-}
-
-function updateBossScale() {
-  const root = document.documentElement;
-  if (ui.view !== "bosses") {
-    root.style.setProperty("--boss-scale", "1");
-    return;
-  }
-  const slot = document.querySelector(".boss-stage-slot");
-  const w = slot?.clientWidth || root.clientWidth || window.innerWidth || 1280;
-  const h = slot?.clientHeight || root.clientHeight || window.innerHeight || 800;
-  const scale = Math.max(0.78, Math.min(1.12, w / 1180, h / 760));
-  root.style.setProperty("--boss-scale", scale.toFixed(3));
-}
-
-window.addEventListener("resize", () => {
-  clearTimeout(updateBossScale.timer);
-  updateBossScale.timer = setTimeout(updateBossScale, 80);
-});
-
-function stagedBoss() {
-  const list = visibleBosses();
-  if (!list.length) return null;
-  return list.find((boss) => boss.id === ui.bossId) || list[0];
-}
-
-function slideWindow() {
-  const list = visibleBosses();
-  if (!list.length) return { list, start: 0, shown: 0, slice: [] };
-  const shown = Math.min(SLIDE_COUNT, list.length);
-  let start = list.findIndex((boss) => boss.id === ui.bossId);
-  if (start < 0) start = 0;
-  const slice = [];
-  for (let i = 0; i < shown; i++) slice.push(list[(start + i) % list.length]);
-  return { list, start, shown, slice };
-}
-
-function stepBoss(delta) {
-  const list = visibleBosses();
-  if (list.length < 2) return;
-  const current = stagedBoss();
-  const i = Math.max(0, list.findIndex((boss) => boss.id === current.id));
-  ui.bossId = list[(i + delta + list.length) % list.length].id;
-  render();
-}
 
 function formatWhen(ts) {
   return new Date(ts).toLocaleString(undefined, {
@@ -2150,14 +895,6 @@ function formatHour(ts) {
   });
 }
 
-
-function rarityLabel(rarity) {
-  return (rarity || "common").replace("-", " ");
-}
-
-function recordBossKill(log) {
-  state.logs.unshift(log);
-}
 
 function cardEffectsSetting() {
   return '<label class="settings-check"><input type="checkbox" data-card-effects ' +
@@ -2219,63 +956,6 @@ function confirmEnableCards() {
 function syncCardTab() {
   const enabled = cardsEnabled();
   document.querySelector('[data-view="cards"]')?.toggleAttribute("hidden",!enabled);
-}
-
-function addKill(bossId, extras = {}) {
-  const log = {
-    id: uid(),
-    bossId,
-    at: Date.now(),
-    drops: extras.drops || [],
-  };
-  recordBossKill(log);
-  state.farmBossId = bossId;
-  save();
-  render();
-  return log;
-}
-
-function collectionTradeWarning(box) {
-  const cards=[box,box?.bonus,...(Array.isArray(box?.extraCards) ? box.extraCards : [])];
-  const linked=cards.some(card=>card?.trade);
-  const sold=cards.some(card=>card?.sale);
-  let warning=linked ? " Linked card trades will unwind. SSE will return the remaining inputs." : "";
-  if (linked || sold) warning+=" Related sales will be reversed. Cover any currency shortfall before buying packs.";
-  return warning;
-}
-
-function removeLastKill(bossId) {
-  const index = state.logs.findIndex((log) => log.bossId === bossId);
-  if (index === -1) return;
-  const log = state.logs[index];
-  if (activeGame() === "poe2" && log.uniqueBox) {
-    if (!confirm("Remove this kill, its loot and its collection reward?" + collectionTradeWarning(log.uniqueBox))) return;
-  } else if (log.drops?.length && !confirm("Remove the latest kill? It has loot attached.")) return;
-  if (liveKill.logId === log.id) clearLiveKill();
-  state.logs.splice(index, 1);
-  save();
-  render();
-}
-
-function deleteLog(id) {
-  if (liveKill.logId === id) clearLiveKill();
-  state.logs = state.logs.filter((log) => log.id !== id);
-  save();
-  render();
-}
-
-function clearBossLogs(bossId) {
-  if (!bossId) return;
-  const ids = new Set(logsFor(bossId).map((log) => log.id));
-  if (!ids.size) return;
-  if (ids.has(liveKill.logId)) clearLiveKill();
-  state.logs = state.logs.filter((log) => log.bossId !== bossId);
-  for (let i = dropUndo.length - 1; i >= 0; i--) {
-    if (ids.has(dropUndo[i].logId)) dropUndo.splice(i, 1);
-  }
-  closeInspect();
-  save();
-  render();
 }
 
 function ninjaFetch(path, bust = false) {
@@ -4155,40 +2835,6 @@ function fetchDbIcon(name) {
   return work;
 }
 
-async function mapLimit(items, limit, fn) {
-  const q = items.slice();
-  const n = Math.min(Math.max(1, limit), q.length || 1);
-  await Promise.all(
-    Array.from({ length: q.length ? n : 0 }, async () => {
-      while (q.length) await fn(q.shift());
-    })
-  );
-}
-
-async function prefetchMissingIcons() {
-  const names = new Set();
-  const farm = getBoss(farmBossId());
-  (farm?.uniques || []).forEach((item) => names.add(item.name));
-  const first = [...names].filter((name) => name && !lookupIcon(name));
-  await mapLimit(first, 3, fetchDbIcon);
-  if (first.length) render();
-  SEARCH_ITEMS.forEach((item) => names.add(typeof item === "string" ? item : item?.name));
-  allBosses().forEach((boss) => (boss.uniques || []).forEach((item) => names.add(item.name)));
-  const rest = [...names].filter((name) => name && !lookupIcon(name) && !first.includes(name)).slice(0, 48);
-  if (!rest.length) return;
-  mapLimit(rest, 2, fetchDbIcon).then(() => {
-    if (rest.some((name) => lookupIcon(name))) render();
-  });
-}
-
-function fillSuggestIcons(matches, redraw) {
-  const missing = (matches || []).filter((item) => item?.name && !lookupIcon(item.name)).slice(0, 8);
-  if (!missing.length) return;
-  Promise.all(missing.map((item) => fetchDbIcon(item.name))).then((urls) => {
-    if (urls.some(Boolean)) redraw();
-  });
-}
-
 function mountTesterBanner() {
   const banner = document.getElementById("tester-title-banner");
   if (!banner) return;
@@ -4247,7 +2893,6 @@ if (window.chrome?.webview) {
       companionVisible = !!msg.visible;
       pushCards();
       scheduleBossUnids();
-      if (!standaloneBeta) renderStats(companionVisible && (ui.view === "dash" || ui.view === "log"));
       return;
     }
     if (msg?.type === "companion-hidden" && activeGame() === "poe1" && ui.hotkeyCapture) {
@@ -4283,22 +2928,6 @@ if (window.chrome?.webview) {
     }
     if (msg?.type === "overlay-click") {
       handleOverlayClick(msg);
-      return;
-    }
-    if (msg?.type === "wealth-auto-status") {
-      if (activeGame() === "poe2" && !msg.active && state.wealthAuto?.[leagueId()]?.enabled) {
-        wealthDraft().message = "Automatic capture could not start. Mark the Currency tab again.";
-        repaintWealth();
-      }
-      return;
-    }
-    if (msg?.type === "wealth-hotkey") {
-      ui.wealthHotkey = msg.available;
-      repaintWealth();
-      return;
-    }
-    if (msg?.type === "wealth-capture") {
-      acceptWealthCapture(msg);
       return;
     }
     if (msg?.type === "trade-preview-closed" || msg?.type === "trade-preview-error") {
@@ -5488,10 +4117,6 @@ function itemIconHtml(name, size = "", slot = false) {
   return `<img class="${cls}" src="${esc(src)}" alt="" draggable="false"${lazy} onerror="${fail}" />`;
 }
 
-function itemNameHtml(name, size) {
-  return `<span class="tip-source" ${itemHoverAttr(name)}>${itemIconHtml(name, size)}<span>${esc(name)}</span></span>`;
-}
-
 function dropIconNames(drop) {
   const unique = /^unique$/i.test(String(drop?.rarity || ""));
   const name = isUnidentifiedLine(drop?.name) ? "" : stripItemQualityPrefix(drop?.name);
@@ -5598,20 +4223,6 @@ function srcLabel(hit) {
   return "poe.ninja floor";
 }
 
-function dropValue(drop) {
-  const divine = hitDivine(lookupPrice(drop.name));
-  if (!Number.isFinite(divine)) return 0;
-  return divine * (drop.qty || 1);
-}
-
-function logValue(log) {
-  return (log.drops || []).reduce((sum, drop) => sum + dropValue(drop), 0);
-}
-
-function totalLootValue(logs = state.logs) {
-  return logs.reduce((sum, log) => sum + logValue(log), 0);
-}
-
 function leagueId() {
   if (state.league) return String(state.league).trim();
   const select = document.getElementById("league-input");
@@ -5673,7 +4284,7 @@ function leagueOptionsHtml(choices, current) {
 }
 
 function syncLeagueChooser() {
-  if (ui.view !== "dash" && activeGame() === "poe1") {
+  if (activeGame() === "poe1") {
     const choices = poe1LeagueChoices();
     const current = econLeagueName();
     const signature = "1:" + JSON.stringify(choices);
@@ -5943,12 +4554,11 @@ function compactPriceHit(hit) {
 function catalogNameSet() {
   const names = new Set();
   for (const name of catalogNames()) names.add(priceKey(name));
-  for (const name of dashboardPriceNames()) names.add(priceKey(name));
   return names;
 }
 
 function catalogPriceRows() {
-  const names = new Set([...catalogNames(), ...dashboardPriceNames()]);
+  const names = new Set(catalogNames());
   const rows = [];
   const seen = new Set();
   for (const name of names) {
@@ -6474,7 +5084,6 @@ async function refreshPrices(force = false, cardsOnly = false) {
     if (cardsOnly) persistCardFeed();
     if (!cardsOnly) {
       persistPrices();
-      prefetchMissingIcons();
     }
   } catch (err) {
     if (target !== prices || league !== leagueId()) return;
@@ -6872,22 +5481,6 @@ function kickFirstPriceCheck() {
   refreshPrices(false);
 }
 
-function dashboardPriceNames() {
-  const names = [];
-  const seen = new Set();
-  const add = (name) => {
-    if (!name || seen.has(name)) return;
-    seen.add(name);
-    names.push(name);
-  };
-  const farm = getBoss(farmBossId());
-  (farm?.uniques || []).forEach((item) => add(item.name));
-  for (const log of state.logs.slice(0, 50)) {
-    for (const drop of log.drops || []) add(drop.name);
-  }
-  return names;
-}
-
 function tradeCurrency(unit) {
   const c = String(unit || "")
     .toLowerCase()
@@ -6901,10 +5494,17 @@ function tradeCurrency(unit) {
     alchemy: { name: "Orb of Alchemy", short: "alch" },
     transmutation: { name: "Orb of Transmutation", short: "transmute" },
     augmentation: { name: "Orb of Augmentation", short: "aug" },
+    // The trade site's own short names. Their pictures go by the full name.
+    aug: { name: "Orb of Augmentation", short: "aug" },
+    alt: { name: "Orb of Alteration", short: "alt" },
+    fusing: { name: "Orb of Fusing", short: "fusing" },
+    chrome: { name: "Chromatic Orb", short: "chrome" },
+    scour: { name: "Orb of Scouring", short: "scour" },
+    regret: { name: "Orb of Regret", short: "regret" },
     chance: { name: "Orb of Chance", short: "chance" },
     vaal: { name: "Vaal Orb", short: "vaal" },
-    annul: { name: "Annulment Orb", short: "annul" },
-    annulment: { name: "Annulment Orb", short: "annul" },
+    annul: { name: "Orb of Annulment", short: "annul" },
+    annulment: { name: "Orb of Annulment", short: "annul" },
     mirror: { name: "Mirror of Kalandra", short: "mirror" },
     blessed: { name: "Blessed Orb", short: "blessed" },
     jewellers: { name: "Jeweller's Orb", short: "jeweller" },
@@ -7089,8 +5689,6 @@ async function loadLeagues() {
       state.league = ids[0];
       hydratePriceCache();
       save();
-      syncWealthAuto();
-      if (activeGame() === "poe2") publishWealthLive();
       if (!prices.byName.size) await hydratePriceDisk();
     }
     syncLeagueChooser();
@@ -7130,162 +5728,6 @@ function showToast(text, actions = []) {
   }, actions.some((action) => action.id === "update" || action.id === "update-download") ? 15000 : 6000);
 }
 
-function clearLiveKill() {
-  liveKill = { logId: null, bossId: null };
-}
-
-function liveLog() {
-  if (!liveKill.logId) return null;
-  const log = state.logs.find((item) => item.id === liveKill.logId);
-  if (!log || log.bossId !== liveKill.bossId) {
-    clearLiveKill();
-    return null;
-  }
-  return log;
-}
-
-function mergeDrop(log, drop) {
-  log.drops = log.drops || [];
-  if (drop.rolls?.length) {
-    log.drops.push(drop);
-    return drop;
-  }
-  const existing = log.drops.find((item) => (item.uniqueId || item.name) === (drop.uniqueId || drop.name) && !item.rolls?.length);
-  if (existing) {
-    existing.qty = (existing.qty || 1) + (drop.qty || 1);
-    return existing;
-  }
-  log.drops.push(drop);
-  return drop;
-}
-
-function pushDropUndo(log, drop) {
-  if (!log?.id || !drop) return;
-  dropUndo.push({
-    logId: log.id,
-    key: drop.uniqueId || drop.name,
-    qty: drop.qty || 1,
-    rolls: (drop.rolls || []).length,
-    name: drop.name,
-  });
-  if (dropUndo.length > 40) dropUndo.shift();
-}
-
-function takeDropUndo(bossId) {
-  if (!dropUndo.length) return null;
-  if (!bossId) return dropUndo.pop();
-  for (let i = dropUndo.length - 1; i >= 0; i--) {
-    const log = state.logs.find((item) => item.id === dropUndo[i].logId);
-    if (log?.bossId === bossId) return dropUndo.splice(i, 1)[0];
-  }
-  return null;
-}
-
-function inferDropUndo(bossId) {
-  const live = liveLog();
-  const log =
-    (live && (!bossId || live.bossId === bossId) && live.drops?.length && live) ||
-    state.logs.find((item) => (!bossId || item.bossId === bossId) && item.drops?.length);
-  if (!log?.drops?.length) return null;
-  const last = log.drops[log.drops.length - 1];
-  return { logId: log.id, key: last.uniqueId || last.name, qty: 1, rolls: 0, name: last.name };
-}
-
-function undoLastDrop(bossId) {
-  const step = takeDropUndo(bossId) || inferDropUndo(bossId);
-  if (!step) {
-    showToast("Nothing to undo.");
-    return;
-  }
-  const log = state.logs.find((item) => item.id === step.logId);
-  if (!log) {
-    showToast("Nothing to undo.");
-    return;
-  }
-  const drop = [...(log.drops || [])].reverse().find((item) => (item.uniqueId || item.name) === step.key);
-  if (!drop) {
-    if (!(log.drops || []).length) {
-      if (activeGame() === "poe2" && log.uniqueBox && !confirm("Remove this kill and its collection reward?" + collectionTradeWarning(log.uniqueBox))) return;
-      deleteLog(log.id);
-    }
-    else {
-      save();
-      render();
-    }
-    showToast("Nothing to undo.");
-    return;
-  }
-  if (activeGame() === "poe2" && log.uniqueBox?.item && log.drops.length === 1 &&
-      (drop.qty || 1) <= (step.qty || 1) && !confirm("Undoing the last drop removes this kill and its collection cards. Continue?" + collectionTradeWarning(log.uniqueBox))) {
-    dropUndo.push(step);
-    return;
-  }
-  const name = drop.name || "last drop";
-  drop.qty = (drop.qty || 1) - (step.qty || 1);
-  if (step.rolls && drop.rolls?.length) drop.rolls = drop.rolls.slice(0, Math.max(0, drop.rolls.length - step.rolls));
-  if (drop.qty <= 0) log.drops = log.drops.filter((item) => item !== drop);
-  if (!(log.drops || []).length) {
-    deleteLog(log.id);
-    showToast("Removed " + name + ".");
-    return;
-  }
-  save();
-  render();
-  showToast("Removed " + name + ".");
-}
-
-function toastKill(boss, log) {
-  const names = (log.drops || []).map((drop) => drop.name + (drop.qty > 1 ? " ×" + drop.qty : "")).join(", ") || "nothing dropped";
-  showToast(boss.name + " · " + names + " · " + hotkeys().next + " for Next kill", [
-    { id: "undo", label: "Undo", logId: log.id },
-  ]);
-}
-
-function farmLogDrop(bossId, drop) {
-  const boss = getBoss(bossId);
-  if (!boss || !drop) return;
-  if (!drop.id) drop.id = uid();
-  state.farmBossId = bossId;
-  const open = liveLog();
-  let log;
-  let logged;
-  if (open && open.bossId === bossId) {
-    logged = mergeDrop(open, drop);
-    log = open;
-    pushDropUndo(open, drop);
-  } else {
-    log = {
-      id: uid(),
-      bossId,
-      at: Date.now(),
-      drops: [drop],
-    };
-    logged = drop;
-    recordBossKill(log);
-    liveKill = { logId: log.id, bossId };
-    pushDropUndo(log, drop);
-  }
-  save();
-  render();
-  toastKill(boss, log);
-  return log;
-}
-
-function finishFarmKill(fromHotkey) {
-  if (!liveLog()) {
-    if (fromHotkey) showToast("No open kill. Log a drop first.");
-    return;
-  }
-  clearLiveKill();
-  render();
-  if (fromHotkey) showToast("Next kill.");
-}
-
-function farmPickItem(bossId, item) {
-  if (!item?.name) return;
-  farmLogDrop(bossId, { uniqueId: item.id || slug(item.name), name: item.name, qty: 1 });
-}
-
 function hotkeyMainKey(spec) {
   const parts = String(normalizeHotkey(spec) || "").split("+").filter(Boolean);
   return parts.find((part) => part !== "Ctrl" && part !== "Alt" && part !== "Shift" && part !== "Win") || "";
@@ -7302,13 +5744,11 @@ function priceHotkeyModifier(spec) {
 
 const GAME_HOTKEY_FIELDS = {
   poe1: { price: "poe1HotkeyPrice", open: "poe1HotkeyOpen", hideout: "poe1HotkeyHideout" },
-  poe2: { log: "hotkeyLog", next: "hotkeyNext", price: "hotkeyPrice", open: "hotkeyOpen", hideout: "hotkeyHideout" },
+  poe2: { price: "hotkeyPrice", open: "hotkeyOpen", hideout: "hotkeyHideout" },
 };
 
 function hotkeys() {
   const keys = {
-    log: state.hotkeyLog || "F8",
-    next: state.hotkeyNext || "F9",
     price: activeGame() === "poe1"
       ? (state.poe1HotkeyPrice || lockedPriceHotkey(state.hotkeyPrice))
       : (normalizeHotkey(state.hotkeyPrice) || "Ctrl+D"),
@@ -8849,7 +7289,6 @@ function overlayLogDrop(logId, dropId) {
   const log =
     (logId && state.logs.find((item) => item.id === logId)) ||
     target?.log ||
-    liveLog() ||
     (target ? { id: target.log?.id || "", drops: [target.drop] } : null);
   const drop = dropId
     ? (log?.drops || []).find(item => item.id === dropId) || (target?.drop?.id === dropId ? target.drop : null)
@@ -8875,7 +7314,6 @@ function openInspect(log, drop) {
   if (!drop) return;
   if (!drop.id) drop.id = uid();
   ui.inspect = { logId: log?.id || "", dropId: drop.id, log, drop };
-  ui.dashRollId = drop.id;
   hideItemTip();
   paintPriceOverlay(false, true);
 }
@@ -9069,7 +7507,6 @@ function handleOverlayClick(msg) {
 
 function closeInspect() {
   ui.inspect = null;
-  ui.dashRollId = null;
   overlayRateOpen = false;
   paintPriceOverlay();
 }
@@ -9129,11 +7566,6 @@ function overlayNotice(text) {
 function openHttps(url) {
   if (window.chrome?.webview) chrome.webview.postMessage({ type: "open-url", url });
   else window.open(url, "_blank", "noopener");
-}
-
-function copyText(text) {
-  if (window.chrome?.webview) chrome.webview.postMessage({ type: "copy-text", text });
-  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => {});
 }
 
 function rollKindLabel(roll, tierOverride) {
@@ -11943,141 +10375,6 @@ function overlayLiveEl(wrap, rid, extra) {
   return matched[0] || nodes[0] || null;
 }
 
-function formatDpsLive(n) {
-  return formatDpsShown(n);
-}
-
-function paintDpsValue(el, value) {
-  if (!el || !Number.isFinite(value)) return;
-  if (el.tagName === "INPUT") {
-    if (el.dataset.liveDefault === "1" && document.activeElement !== el) el.value = formatDpsLive(value);
-  } else el.textContent = formatDpsLive(value);
-}
-
-function paintLiveDps(card) {
-  const d = card?.dataset;
-  const baseAps = Number(d?.dpsAps);
-  if (!Number.isFinite(baseAps) || baseAps <= 0) return;
-  const itemQ = Number(d.dpsItemQ) || 0;
-  const q = Number.isFinite(Number(d.dpsShowQ)) ? Number(d.dpsShowQ) : DPS_DISPLAY_QUALITY;
-  let flatLo = 0;
-  let flatHi = 0;
-  let incr = 0;
-  let asIncr = 0;
-  let eleAdd = 0;
-  let hasEflat = false;
-  let hasPflat = false;
-  let hasPincr = false;
-  let hasAsincr = false;
-  const eleAddBy = { fire: 0, cold: 0, lightning: 0 };
-  for (const el of card.querySelectorAll("[data-dps-kind]")) {
-    const liveEl = el.querySelector("[data-roll-live]");
-    const extraEl = el.querySelector("[data-roll-extra]");
-    const a = liveEl ? Number(liveEl.textContent) : Number(el.dataset.dpsA);
-    const b = extraEl ? Number(extraEl.textContent) : Number(el.dataset.dpsB);
-    if (el.dataset.dpsKind === "pincr") {
-      hasPincr = true;
-      if (Number.isFinite(a)) incr += a;
-      continue;
-    }
-    if (el.dataset.dpsKind === "asincr") {
-      hasAsincr = true;
-      if (Number.isFinite(a)) asIncr += a;
-      continue;
-    }
-    if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
-    if (el.dataset.dpsKind === "pflat") {
-      hasPflat = true;
-      flatLo += a;
-      flatHi += b;
-    } else if (el.dataset.dpsKind === "eflat") {
-      hasEflat = true;
-      const type = el.dataset.dpsEle;
-      eleAdd += (a + b) / 2;
-      if (type && eleAddBy[type] != null) eleAddBy[type] += (a + b) / 2;
-    }
-  }
-  const baseIncr = Number(d.dpsIncr) || 0;
-  const baseAs = Number(d.dpsAsIncr) || 0;
-  if (!hasPincr) incr = baseIncr;
-  if (!hasAsincr) asIncr = baseAs;
-  const as0 = 1 + baseAs / 100;
-  const as1 = 1 + asIncr / 100;
-  let aps = baseAps;
-  if (as0 > 0 && as0 !== as1) aps = Math.round((baseAps / as0) * as1 * 100) / 100;
-  const inc0 = 1 + baseIncr / 100;
-  const inc1 = 1 + incr / 100;
-  const more = 1 + q / 100;
-  const f0Lo = Number(d.dpsFlatLo) || 0;
-  const f0Hi = Number(d.dpsFlatHi) || 0;
-  function at(shown, f0, f1) {
-    if (f0 === f1 && inc0 === inc1) return scaleDamageByQuality(shown, itemQ, q);
-    const base = Math.max(0, shown / (1 + itemQ / 100) / inc0 - f0);
-    return (base + f1) * inc1 * more;
-  }
-  const physLo = Number(d.dpsPhysLo);
-  const physHi = Number(d.dpsPhysHi);
-  const phys = Number(d.dpsPhys);
-  let physAt = NaN;
-  if (Number.isFinite(physLo) && Number.isFinite(physHi) && physHi > 0) {
-    // Only strip/reapply flats when those rolls are on the card. Dataset flats alone
-    // (with hidden or missing DOM nodes) were zeroing live flats and eating PDPS.
-    const useFlat = hasPflat;
-    physAt = (at(physLo, useFlat ? f0Lo : 0, useFlat ? flatLo : 0) + at(physHi, useFlat ? f0Hi : 0, useFlat ? flatHi : 0)) / 2;
-  } else if (Number.isFinite(phys) && phys > 0) {
-    if (hasPflat) {
-      physAt = (Math.max(0, phys / (1 + itemQ / 100) / inc0 - (f0Lo + f0Hi) / 2) + (flatLo + flatHi) / 2) * inc1 * more;
-    } else if (f0Lo === flatLo && f0Hi === flatHi && inc0 === inc1) {
-      physAt = scaleDamageByQuality(phys, itemQ, q);
-    } else {
-      physAt = (Math.max(0, phys / (1 + itemQ / 100) / inc0 - (f0Lo + f0Hi) / 2) + (flatLo + flatHi) / 2) * inc1 * more;
-    }
-  }
-  const clipEle = Number(d.dpsEle);
-  const eleParts = [Number(d.dpsFire), Number(d.dpsCold), Number(d.dpsLightning)].filter((n) => Number.isFinite(n) && n > 0);
-  const eleFromParts = eleParts.length ? eleParts.reduce((a, b) => a + b, 0) : NaN;
-  const eleBase = Number(d.dpsEleAdd) || 0;
-  const eleClip = Number.isFinite(eleFromParts) && eleFromParts > 0 ? eleFromParts : clipEle;
-  const eleAt = Number.isFinite(eleClip)
-    ? hasEflat
-      ? Math.max(0, eleClip - eleBase + eleAdd)
-      : eleClip
-    : NaN;
-  const chaos = Number(d.dpsChaos);
-  const physUntouched = incr === baseIncr && asIncr === baseAs && (!hasPflat || (flatLo === f0Lo && flatHi === f0Hi));
-  const eflatUntouched = !hasEflat || Math.abs(eleAdd - eleBase) < 1e-9;
-  // Clip parenthetical DPS only when range/avg missing (game may hide APS precision).
-  const useClip = itemQ === q && physUntouched && eflatUntouched;
-  const clipPdps = Number(d.dpsPhysDps);
-  const clipEdps = Number(d.dpsEleDps);
-  const clipTdps = Number(d.dpsTotalDps);
-  let pdps = Number.isFinite(physAt) ? aps * physAt : NaN;
-  let edps = Number.isFinite(eleAt) ? aps * eleAt : NaN;
-  const cdps = Number.isFinite(chaos) ? aps * chaos : NaN;
-  if (!Number.isFinite(pdps) && useClip && Number.isFinite(clipPdps) && clipPdps > 0) pdps = clipPdps;
-  if (!Number.isFinite(edps) && useClip && Number.isFinite(clipEdps) && clipEdps > 0) edps = clipEdps;
-  let dps = [pdps, edps, cdps].filter((n) => Number.isFinite(n) && n > 0).reduce((a, b) => a + b, 0);
-  if (!(dps > 0) && useClip && Number.isFinite(clipTdps) && clipTdps > 0) dps = clipTdps;
-  const pdpsEl = card.querySelector("[data-live-pdps]");
-  paintDpsValue(pdpsEl, pdps);
-  const edpsEl = card.querySelector("[data-live-edps]");
-  paintDpsValue(edpsEl, edps);
-  const dpsEl = card.querySelector("[data-live-dps]");
-  if (dps > 0) paintDpsValue(dpsEl, dps);
-  const typedEl = card.querySelector("[data-live-typed-dps]");
-  if (!typedEl) return;
-  const type = typedEl.getAttribute("data-live-typed-dps");
-  function partDps(name) {
-    const clip = Number(name === "fire" ? d.dpsFire : name === "cold" ? d.dpsCold : d.dpsLightning);
-    const was = Number(name === "fire" ? d.dpsFireAdd : name === "cold" ? d.dpsColdAdd : d.dpsLightningAdd) || 0;
-    if (!Number.isFinite(clip)) return NaN;
-    if (!hasEflat) return aps * clip;
-    return aps * Math.max(0, clip - was + eleAddBy[name]);
-  }
-  const typed = type === "physical" ? pdps : type === "any" ? edps : partDps(type);
-  if (typed > 0) paintDpsValue(typedEl, typed);
-}
-
 function paintOverlaySpanLive(input) {
   if (!input) return;
   if (input.dataset.spanRid === "runes" || input.dataset.spanRid === "links") sanitizeOverlayMinInput(input);
@@ -12266,53 +10563,6 @@ function setRollWantMin(log, drop, rid, raw, live) {
   delete drop.quoting;
   if (log?.id) save();
   paintPriceOverlay();
-}
-
-function rollChipsHtml(drop, logId) {
-  const rolls = normalizeRolls(drop?.rolls || (Array.isArray(drop) ? drop : []), Array.isArray(drop) ? null : drop);
-  const dropId = drop?.id || "";
-  const canPick = dropId && logId;
-  const ravenFlag = drop && !Array.isArray(drop) && drop.ravenTouched
-    ? canPick
-      ? `<button type="button" class="roll-chip is-flag is-raven${drop.pickRaven !== false ? " is-on" : ""}" data-pick-raven="${esc(dropId)}" data-pick-log="${esc(logId)}" title="${drop.pickRaven !== false ? "Searching Raven-Touched" : "Not searching Raven-Touched"}">${drop.pickRaven !== false ? "Raven-Touched" : "Not Raven-Touched"}</button>`
-      : `<span class="roll-chip is-flag is-raven is-on">Raven-Touched</span>`
-    : "";
-  const fracturedOn = searchFractured(drop) !== false;
-  const fracturedFlag = isFracturedDrop(drop)
-    ? canPick
-      ? `<button type="button" class="roll-chip is-flag is-fractured${fracturedOn ? " is-on" : ""}" data-pick-fractured="${esc(dropId)}" data-pick-log="${esc(logId)}" aria-pressed="${fracturedOn}" title="${fracturedOn ? "Searching fractured mods" : "Searching as regular mods"}"><span class="flag-check${fracturedOn ? " is-checked" : ""}" aria-hidden="true"></span><span>Fractured</span></button>`
-      : `<span class="roll-chip is-flag is-fractured is-on"><span class="flag-check is-checked" aria-hidden="true"></span><span>Fractured</span></span>`
-    : "";
-  const unidFlag = drop && !Array.isArray(drop) && drop.unidentified
-    ? canPick
-      ? `<button type="button" class="roll-chip is-flag is-unid${searchUnidentified(drop) !== false ? " is-on" : ""}" data-pick-unid="${esc(dropId)}" data-pick-log="${esc(logId)}" title="${searchUnidentified(drop) !== false ? "Searching unidentified" : "Searching identified"}">${searchUnidentified(drop) !== false ? "Unidentified" : "Identified"}</button>`
-      : `<span class="roll-chip is-flag is-unid is-on">Unidentified</span>`
-    : "";
-  const showCorrupt =
-    drop &&
-    !Array.isArray(drop) &&
-    typeof drop.corrupted === "boolean" &&
-    !/currency|gem|divination/i.test(drop.rarity || "") &&
-    !/currency|gem|divination/i.test(drop.className || "");
-  const corruptOn = showCorrupt && searchCorrupted(drop) === true;
-  const flag = showCorrupt
-    ? canPick
-      ? `<button type="button" class="roll-chip is-flag is-corrupted${corruptOn ? " is-on" : ""}" data-pick-corrupt="${esc(dropId)}" data-pick-log="${esc(logId)}" aria-pressed="${corruptOn}" title="${corruptOn ? "Searching corrupted" : "Searching not corrupted"}"><span class="flag-check${corruptOn ? " is-checked" : ""}" aria-hidden="true"></span><span>Corrupted</span></button>`
-      : `<span class="roll-chip is-flag is-corrupted${corruptOn ? " is-on" : ""}"><span class="flag-check${corruptOn ? " is-checked" : ""}" aria-hidden="true"></span><span>Corrupted</span></span>`
-    : "";
-  if (!rolls.length && !flag && !ravenFlag && !fracturedFlag && !unidFlag) return "";
-  return `<div class="roll-chips">${ravenFlag}${fracturedFlag}${unidFlag}${flag}${rolls
-    .map((roll, i) => {
-      if (weaponEleFlatOnlyForDps(roll, drop)) return "";
-      const label = shortRoll(roll.text);
-      if (!label) return "";
-      const kind = rollKindClass(roll);
-      const tag = rollKindLabel(roll);
-      const title = (tag ? tag + " · " : "") + roll.text;
-      if (!canPick) return `<span class="roll-chip${kind}" title="${esc(title)}">${esc(label)}</span>`;
-      return `<button type="button" class="roll-chip${roll.pick ? " is-on" : ""}${kind}" data-pick-roll="${i}" data-pick-drop="${esc(dropId)}" data-pick-log="${esc(logId)}" title="${esc(title)}">${esc(label)}</button>`;
-    })
-    .join("")}</div>`;
 }
 
 function tradeWaiting() {
@@ -12507,25 +10757,6 @@ async function quoteRolledDrop(log, drop, force = true, auto = false) {
   }
 }
 
-function catalogOwners(name) {
-  if (!name) return [];
-  const id = slug(name);
-  const canon = canonicalName(name);
-  const canonId = slug(canon);
-  const hits = [];
-  for (const boss of allBosses()) {
-    const item = (boss.uniques || []).find(
-      (row) =>
-        row.id === id ||
-        row.id === canonId ||
-        namesMatch(row.name, name) ||
-        namesMatch(row.name, canon)
-    );
-    if (item) hits.push({ boss, item });
-  }
-  return hits;
-}
-
 function isClipboardCurrency(parsed) {
   if (activeGame() === "poe1") {
     if (parsed?.beast || parsed?.viscera || poe1VisceraItem(parsed)) return false;
@@ -12536,134 +10767,62 @@ function isClipboardCurrency(parsed) {
   return activeGame() === "poe1" && /divination/i.test(parsed?.rarity || parsed?.className || "");
 }
 
-function matchClipboardDrop(parsed) {
-  const candidates = [parsed.name, parsed.baseType, canonicalName(parsed.name), canonicalName(parsed.baseType)].filter(Boolean);
-  const owners = [];
-  const seen = new Set();
-  for (const n of candidates) {
-    for (const hit of catalogOwners(n)) {
-      const key = hit.boss.id + ":" + hit.item.id;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      owners.push(hit);
-    }
-  }
-  if (owners.length) {
-    const live = liveLog();
-    return (live && owners.find((hit) => hit.boss.id === live.bossId)) || owners[0];
-  }
-  if (isClipboardCurrency(parsed)) {
-    return { boss: getBoss(farmBossId()), item: { id: slug(parsed.name), name: parsed.name } };
-  }
-  return null;
-}
-
-function ingestClipboardItem(text, mode) {
+function ingestClipboardItem(text) {
   const parsed = parsePoeItem(text);
   if (!parsed?.name) {
-    const hint = mode === "price" ? hotkeys().price : hotkeys().log;
-    if (mode === "price") overlayNotice("No PoE item on the cursor. Hover it and press " + hint + ".");
-    else showToast("No PoE item on the clipboard. Hover it in-game and press " + hint + ".");
+    overlayNotice("No PoE item on the cursor. Hover it and press " + hotkeys().price + ".");
     return;
   }
-  if (/^Unidentified(?:\s*\(Tier\s*\d+\))?\s*$/im.test(text) && mode !== "price") {
-    showToast("Identify it first, then press " + hotkeys().log + ".");
-    return;
-  }
-  if (mode === "price") {
-    const drop = {
-      id: uid(),
-      uniqueId: slug(parsed.name),
-      name: parsed.name,
-      qty: parsed.qty || 1,
-      stackMax: parsed.stackMax || 0,
-      baseType: parsed.baseType || "",
-      rarity: parsed.rarity || "",
-      className: parsed.className || "",
-      corrupted: !!parsed.corrupted,
-    };
-    if (parsed.mirrored) drop.mirrored = true;
-    if (parsed.sanctified) drop.sanctified = true;
-    if (parsed.foil) drop.foil = true;
-    if (parsed.vaalUnique) drop.vaalUnique = true;
-    if (parsed.desecrated) drop.desecrated = true;
-    if (parsed.ravenTouched) {
-      drop.ravenTouched = true;
-      drop.pickRaven = true;
-    }
-    if (parsed.fractured) drop.fractured = true;
-    if (parsed.unidentified) {
-      drop.unidentified = true;
-      drop.pickUnid = true;
-      if (parsed.unidentifiedTier > 0) drop.unidentifiedTier = parsed.unidentifiedTier;
-    }
-    if (parsed.influences?.length) {
-      drop.influences = parsed.influences;
-      if (activeGame() === "poe1") drop.ignoredInfluences = parsed.influences.slice();
-    }
-    if (parsed.props) drop.props = parsed.props;
-    if (parsed.usesRemaining > 0) drop.usesRemaining = parsed.usesRemaining;
-    if (parsed.runeSockets > 0 && (canHaveRunes(parsed) || (activeGame() !== "poe1" && isSkillGem(parsed)))) {
-      drop.runeSockets = parsed.runeSockets;
-      if (parsed.socketColors?.length) drop.socketColors = parsed.socketColors;
-      if (activeGame() === "poe1") {
-        if (parsed.links > 0) drop.links = parsed.links;
-        if (parsed.links >= 6 && parsed.runeSockets >= 6) {
-          drop.pickRunes = 6;
-          drop.pickLinks = 6;
-        }
-      } else drop.pickRunes = parsed.runeSockets;
-    }
-    if (parsed.charmSlots > 0) drop.charmSlots = parsed.charmSlots;
-    if (parsed.visceraSlot) drop.visceraSlot = parsed.visceraSlot;
-    if (parsed.beast) drop.beast = true;
-    if (!isClipboardCurrency(parsed) && parsed.mods?.length) drop.rolls = parsed.mods.slice(0, 24);
-    const log = { id: "", drops: [drop] };
-    openInspect(log, drop);
-    void quoteRolledDrop(log, drop, false, true);
-    return;
-  }
-  const matched = matchClipboardDrop(parsed);
-  if (!matched) {
-    showToast("Skipped " + parsed.name + " — boss uniques and currency only.");
-    return;
-  }
-  const entry = {
-    uniqueId: matched.item?.id || slug(parsed.name),
-    name: matched.item?.name || parsed.name,
+  const drop = {
+    id: uid(),
+    uniqueId: slug(parsed.name),
+    name: parsed.name,
     qty: parsed.qty || 1,
+    stackMax: parsed.stackMax || 0,
     baseType: parsed.baseType || "",
     rarity: parsed.rarity || "",
     className: parsed.className || "",
     corrupted: !!parsed.corrupted,
   };
-  if (parsed.mirrored) entry.mirrored = true;
-  if (parsed.sanctified) entry.sanctified = true;
-  if (parsed.foil) entry.foil = true;
-  if (parsed.vaalUnique) entry.vaalUnique = true;
-  if (parsed.desecrated) entry.desecrated = true;
+  if (parsed.mirrored) drop.mirrored = true;
+  if (parsed.sanctified) drop.sanctified = true;
+  if (parsed.foil) drop.foil = true;
+  if (parsed.vaalUnique) drop.vaalUnique = true;
+  if (parsed.desecrated) drop.desecrated = true;
   if (parsed.ravenTouched) {
-    entry.ravenTouched = true;
-    entry.pickRaven = true;
+    drop.ravenTouched = true;
+    drop.pickRaven = true;
   }
-  if (parsed.fractured) entry.fractured = true;
-  if (parsed.props) entry.props = parsed.props;
-  if (parsed.usesRemaining > 0) entry.usesRemaining = parsed.usesRemaining;
-  if (parsed.runeSockets > 0 && canHaveRunes(parsed)) {
-    entry.runeSockets = parsed.runeSockets;
-    if (parsed.socketColors?.length) entry.socketColors = parsed.socketColors;
+  if (parsed.fractured) drop.fractured = true;
+  if (parsed.unidentified) {
+    drop.unidentified = true;
+    drop.pickUnid = true;
+    if (parsed.unidentifiedTier > 0) drop.unidentifiedTier = parsed.unidentifiedTier;
+  }
+  if (parsed.influences?.length) {
+    drop.influences = parsed.influences;
+    if (activeGame() === "poe1") drop.ignoredInfluences = parsed.influences.slice();
+  }
+  if (parsed.props) drop.props = parsed.props;
+  if (parsed.usesRemaining > 0) drop.usesRemaining = parsed.usesRemaining;
+  if (parsed.runeSockets > 0 && (canHaveRunes(parsed) || (activeGame() !== "poe1" && isSkillGem(parsed)))) {
+    drop.runeSockets = parsed.runeSockets;
+    if (parsed.socketColors?.length) drop.socketColors = parsed.socketColors;
     if (activeGame() === "poe1") {
-      if (parsed.links > 0) entry.links = parsed.links;
+      if (parsed.links > 0) drop.links = parsed.links;
       if (parsed.links >= 6 && parsed.runeSockets >= 6) {
-        entry.pickRunes = 6;
-        entry.pickLinks = 6;
+        drop.pickRunes = 6;
+        drop.pickLinks = 6;
       }
-    } else entry.pickRunes = parsed.runeSockets;
+    } else drop.pickRunes = parsed.runeSockets;
   }
-  if (parsed.charmSlots > 0) entry.charmSlots = parsed.charmSlots;
-  if (parsed.visceraSlot) entry.visceraSlot = parsed.visceraSlot;
-  if (!isClipboardCurrency(parsed) && parsed.mods?.length) entry.rolls = parsed.mods.slice(0, 24);
-  farmLogDrop(matched.boss?.id || farmBossId(), entry);
+  if (parsed.charmSlots > 0) drop.charmSlots = parsed.charmSlots;
+  if (parsed.visceraSlot) drop.visceraSlot = parsed.visceraSlot;
+  if (parsed.beast) drop.beast = true;
+  if (!isClipboardCurrency(parsed) && parsed.mods?.length) drop.rolls = parsed.mods.slice(0, 24);
+  const log = { id: "", drops: [drop] };
+  openInspect(log, drop);
+  void quoteRolledDrop(log, drop, false, true);
 }
 
 function signalUiPainted() {
@@ -12676,8 +10835,8 @@ function signalUiPainted() {
 function lastCompanionView() {
   const game = activeGame();
   const view = state.lastCompanionViews?.[game];
-  if (COMPANION_VIEWS.has(view) && !(game === "poe1" && view === "dash") && (view !== "cards" || cardsEnabled())) return view;
-  return game === "poe1" ? "econ" : "dash";
+  if (COMPANION_VIEWS.has(view) && (view !== "wealth" || game === "poe1") && (view !== "cards" || cardsEnabled())) return view;
+  return "econ";
 }
 
 function rememberEconPlace() {
@@ -12722,12 +10881,11 @@ function rememberCompanionView() {
 }
 
 function handleAppHotkey(msg) {
-  if (["open-last-view", "open-settings", "open-dashboard", "open-wealth"].includes(msg?.action)) {
+  if (["open-last-view", "open-settings", "open-economy"].includes(msg?.action)) {
     closeInspect();
     const next = msg.action === "open-last-view" ? lastCompanionView()
-      : msg.action === "open-settings" ? "settings" : msg.action === "open-wealth" ? "wealth" : "dash";
-    const resolved = activeGame() === "poe1" && next === "dash" ? "econ" : next;
-    if (ui.view !== resolved) {
+      : msg.action === "open-settings" ? "settings" : "econ";
+    if (ui.view !== next) {
       ui.view = next;
       render();
     }
@@ -12735,7 +10893,8 @@ function handleAppHotkey(msg) {
     return;
   }
   if (msg?.action === "refresh-wealth") {
-    if (msg.auto === true && activeGame() === "poe1" && poe1LaunchReadReady && poe1LaunchReadPending) {
+    if (activeGame() !== "poe1") return;
+    if (msg.auto === true && poe1LaunchReadReady && poe1LaunchReadPending) {
       askPoe1Session();
       schedulePoe1StashRetry();
       return;
@@ -12743,37 +10902,20 @@ function handleAppHotkey(msg) {
     readWealthTab({ auto: msg.auto === true });
     return;
   }
-  if (msg?.action === "next-kill") {
-    finishFarmKill(true);
-    return;
-  }
-  if (msg?.action === "log-item" || msg?.action === "price-item") {
-    const mode = msg.action === "price-item" ? "price" : "log";
+  if (msg?.action === "price-item") {
     const read = () => {
       try {
-        ingestClipboardItem(msg.text || "", mode);
+        ingestClipboardItem(msg.text || "");
       } catch (error) {
         console.error("SSE item hotkey failed", error);
-        if (mode === "price") {
-          const detail = String(error?.message || error || "Unknown error").replace(/\s+/g, " ").slice(0, 180);
-          overlayNotice("Could not open this item (" + detail + ").");
-        } else {
-          showToast("Could not read this item. Try the hotkey again.");
-        }
+        const detail = String(error?.message || error || "Unknown error").replace(/\s+/g, " ").slice(0, 180);
+        overlayNotice("Could not open this item (" + detail + ").");
       }
     };
     const wait = poe2StatsReady();
     if (wait) void wait.then(read);
     else read();
   }
-}
-
-function farmBossId() {
-  return state.farmBossId || state.logs[0]?.bossId || allBosses()[0]?.id || "";
-}
-
-function sessionLogs() {
-  return state.logs.filter((log) => log.at >= sessionStarted);
 }
 
 // Share trade quotes with Cards, keeping them out of general prices, loot and backups.
@@ -12933,59 +11075,13 @@ function checkNextCardTrade() {
   }
 }
 
-// Keep the Cards queue paced. Dashboard jewels only check on an explicit click.
+// Keep the Cards queue paced.
 function scheduleBossUnids() {
   clearTimeout(bossUnidTimer);
   if (cardTradeQueue.size) {
     if (!cardsEnabled() || bossUnidBlocked) cardTradeQueue.clear();
     else if (checkNextCardTrade()) return;
   }
-}
-
-function jewelPriceRow(name) {
-  const league = leagueId();
-  loadUniqueQuotes();
-  const quote = uniqueQuotes.get(uniqueTradeKey(league,name));
-  const description = "Unidentified " + name + " · " + league;
-  const check = 'data-jewel-check="unid"';
-  const price = quote?.amount ? formatAmount(quote.amount,quote.unit) : "";
-  const cached = price && (quote.retryAt || Date.now() - quote.at >= BOSS_UNID_TTL);
-  const details = (quote?.at ? " · " + quote.listings + " listings · Checked " + new Date(quote.at).toLocaleString() : "") +
-    (price && quote.status ? " · " + quote.status : "");
-  const label = price || quote?.status || "Check";
-  const refresh = `<button type="button" ${check} title="${esc("Refresh " + description)}" aria-label="${esc("Refresh " + description)}">↻</button>`;
-  const link = quote?.url && price;
-  const title = esc(description + " · Official trade" + (cached ? " · Last known price" : "") + details);
-  const icon = price ? itemIconHtml(tradeCurrency(quote.unit).name,"sm") : "";
-  const amount = icon ? icon + esc(formatNum(quote.amount)) : esc(label);
-  return `<span class="jewel-quote" data-jewel-side="Unid" aria-live="polite" title="${title}">
-    <span>Unid</span>
-    <button type="button" class="price-chip" ${link ? `data-open-trade="${esc(quote.url)}"` : check}
-      ${quote?.pending ? "disabled" : ""} title="${title}"
-      aria-label="${esc((link ? "" : "Check trade · ") + description + " · " + label + details)}">${amount}</button>
-    ${link && !quote.pending ? refresh : ""}
-    ${cached ? "<small>Cached</small>" : ""}
-  </span>`;
-}
-
-function bossJewelTile(item, meta, marked) {
-  if (activeGame() !== "poe2" || !bossJewelBases.has(item.name)) return "";
-  // Separate hit targets keep the price and its refresh out of the drop button.
-  return `<div class="boss-jewel drop-tile${marked ? " is-on-kill" : ""}" data-jewel="${esc(item.name)}">
-    <button class="jewel-drop" data-farm-drop="${esc(item.id)}" type="button" aria-label="${esc("Log " + item.name)}">
-      <span class="drop-art" ${itemHoverAttr(item.name)}>${itemIconHtml(item.name, "lg")}</span>
-    </button>
-    <span class="drop-copy">
-      <span class="unique-name">${esc(item.name)}</span>
-      <span class="drop-meta">${meta} ${jewelPriceRow(item.name)}</span>
-    </span>
-  </div>`;
-}
-
-function checkBossJewel(name) {
-  const base = bossJewelBases.get(name);
-  if (!base || ui.view !== "dash" || !getBoss(farmBossId())?.uniques?.some(item => item.name === name)) return;
-  return checkUniqueTrade({name,base,type:"Jewels"},false,false);
 }
 
 async function checkUniqueTrade(item,automatic,card,gap=false) {
@@ -13010,14 +11106,6 @@ async function checkUniqueTrade(item,automatic,card,gap=false) {
   }
   function paint(quote) {
     uniqueQuotes.set(key, quote);
-    if (activeGame() !== "poe2" || leagueId() !== league || ui.view !== "dash") return;
-    for (const node of document.querySelectorAll(".drop-grid [data-jewel]")) {
-      if (node.dataset.jewel !== name) continue;
-      const row = node.querySelector('[data-jewel-side="Unid"]');
-      const focused = row?.contains(document.activeElement);
-      if (row) row.outerHTML = jewelPriceRow(name);
-      if (focused) node.querySelector('[data-jewel-side="Unid"] button')?.focus({preventScroll:true});
-    }
   }
   clearTimeout(bossUnidTimer);
   if (card) recordCardTrade();
@@ -13124,146 +11212,6 @@ async function checkUniqueTrade(item,automatic,card,gap=false) {
     }
     scheduleBossUnids();
   }
-}
-
-function renderDash() {
-  const farmId = farmBossId();
-  const farm = getBoss(farmId);
-  const kills = killCount(farmId);
-  const counts = dropCounts(farmId);
-  const hits = dropHits(farmId);
-  const live = liveLog();
-  const liveForFarm = live && live.bossId === farmId ? live : null;
-  const topBosses = allBosses()
-    .map((boss) => ({ boss, kills: killCount(boss.id), value: totalLootValue(logsFor(boss.id)) }))
-    .filter((row) => row.kills)
-    .sort((a, b) => b.kills - a.kills)
-    .slice(0, 6);
-  const maxKills = topBosses[0]?.kills || 1;
-  const tally = new Map();
-  for (const log of state.logs) {
-    for (const drop of log.drops || []) {
-      const key = drop.name;
-      const prev = tally.get(key) || { name: key, qty: 0, divine: 0 };
-      prev.qty += drop.qty || 1;
-      prev.divine += dropValue(drop);
-      tally.set(key, prev);
-    }
-  }
-  const topLoot = [...tally.values()].sort((a, b) => b.divine - a.divine || b.qty - a.qty).slice(0, 8);
-  const recent = state.logs.slice(0, 8);
-  const onKill = new Set((liveForFarm?.drops || []).map((drop) => drop.uniqueId || drop.name));
-  const progress = uniqueProgress(farm);
-  const progressPct = progress.total ? Math.round((progress.have / progress.total) * 100) : 0;
-  const dropTiles = (farm?.uniques || [])
-    .map((item) => {
-      const qty = counts[item.id] || 0;
-      const meta = `${qty} · ${esc(formatPct(hits[item.id] || 0, kills))}`;
-      const jewel = bossJewelTile(item, meta, onKill.has(item.id));
-      if (jewel) return jewel;
-      const tile = `<button class="drop-tile${onKill.has(item.id) ? " is-on-kill" : ""}" data-farm-drop="${esc(item.id)}" type="button">
-        <span class="drop-art" ${itemHoverAttr(item.name)}>${itemIconHtml(item.name, "lg")}</span>
-        <span class="drop-copy">
-          <span class="unique-name">${esc(item.name)}</span>
-          <span class="drop-meta">${meta} ${priceChip(item.name)}</span>
-        </span>
-      </button>`;
-      return tile;
-    })
-    .join("");
-  const canClear = !!(kills || (liveForFarm?.drops || []).length);
-  const completeTile = `<div class="farm-complete">
-        <div class="metrics">
-          <div class="metric"><span>Kills</span><strong>${kills}</strong></div>
-          <div class="metric"><span>Uniques</span><strong>${progress.total ? `${progress.have}/${progress.total}` : "—"}</strong></div>
-          <div class="metric"><span>Complete</span><strong>${progress.total ? esc(formatPct(progress.have, progress.total)) : "—"}</strong></div>
-        </div>
-        <div class="progress" aria-hidden="true"><i style="width:${progressPct}%"></i></div>
-        <button class="btn danger" data-clear-boss="${esc(farmId)}" ${canClear ? "" : "disabled"} type="button">Clear all</button>
-      </div>`;
-  return `
-    <section class="dash">
-      <article class="farm-pad">
-        <div class="farm-art" aria-hidden="true">${bossArtHtml(farm, "farm-art-img")}</div>
-        <div class="farm-head">
-          <div>
-            <h2>${esc(farm?.name || "Pick a boss")}</h2>
-            ${farm?.area ? `<p class="muted">${esc(farm.area)}</p>` : ""}
-          </div>
-        </div>
-        ${
-          liveForFarm && (liveForFarm.drops || []).length
-            ? `<div class="live-kill">
-                <div>
-                  <div class="muted">This kill</div>
-                  ${dropPills(liveForFarm.drops, liveForFarm.id)}
-                </div>
-                <button class="btn gold" data-farm-next type="button">Next kill</button>
-              </div>`
-            : ""
-        }
-        <div class="drop-grid">
-          ${dropTiles || `<p class="muted" style="grid-column:1/-1">Use ${esc(hotkeys().log)} in-game to log a drop.</p>`}
-        </div>
-        <div class="farm-foot">
-          <div class="farm-foot-end">
-            ${completeTile}
-            <button class="btn ghost" data-minus="${esc(farmId)}" ${dropUndo.length || (liveForFarm?.drops || []).length || kills ? "" : "disabled"} type="button">Undo</button>
-          </div>
-        </div>
-      </article>
-      <div class="dash-grid">
-        <article class="panel">
-          <h3>Most farmed</h3>
-          <div class="bar-list">${
-            topBosses.length
-              ? topBosses
-                  .map(
-                    (row) => `<button class="bar-row" data-farm="${esc(row.boss.id)}" type="button">
-                      <span>${esc(row.boss.name)}</span>
-                      <span class="muted">${row.kills} · ${valueHtml(row.value)}</span>
-                      <i style="width:${Math.max(8, (row.kills / maxKills) * 100)}%"></i>
-                    </button>`
-                  )
-                  .join("")
-              : `<p class="muted">Log a kill to fill this in.</p>`
-          }</div>
-        </article>
-        <article class="panel">
-          <h3>Most valuable drops</h3>
-          <div class="bar-list">${
-            topLoot.length
-              ? topLoot
-                  .map(
-                    (row) => `<div class="bar-row static">
-                      <span class="unique-name">${itemNameHtml(row.name)}</span>
-                      <span class="muted">${row.qty} · ${row.divine ? valueHtml(row.divine) : "no price"}</span>
-                    </div>`
-                  )
-                  .join("")
-              : `<p class="muted">Loot with a known price will show here.</p>`
-          }</div>
-        </article>
-      </div>
-      <article class="panel">
-        <h3>Recent kills</h3>
-        ${
-          recent.length
-            ? `<div class="log-list" style="margin-top:10px">${recent
-                .map((log) => {
-                  const boss = getBoss(log.bossId);
-                  const value = logValue(log);
-                  return `<div class="log-item">
-                    <div class="when">${esc(boss?.name || "Unknown")} · ${esc(formatWhen(log.at))}${value ? " · " + valueHtml(value) : ""}</div>
-                    ${dropPills(log.drops, log.id)}
-                  </div>`;
-                })
-                .join("")}</div>`
-            : `<p class="muted">Nothing yet. Pick a boss and tap a drop.</p>`
-        }
-      </article>
-    </section>
-  `;
 }
 
 function ninjaTypes() {
@@ -14082,206 +12030,6 @@ function renderDivineTape() {
     </table>`;
 }
 
-function renderStats(show = true) {
-  const stats = document.getElementById("stats");
-  if (!show) {
-    if (!stats.firstChild) return;
-    renderStats.generation = (renderStats.generation || 0) + 1;
-    destroyRankFx();
-    stats.replaceChildren();
-    return;
-  }
-  const html = rankBadgeHtml();
-  if (renderStats.html === html && stats.querySelector(".rank-stat")) return;
-  renderStats.html = html;
-  const isCoin = html.includes("rank-coin");
-  const currentCoin = isCoin && stats.querySelector(".rank-coin .rank-icon-stage");
-  if (currentCoin && currentCoin.dataset.rank === bossRankProgress().current.id) {
-    // Keep the WebGL context, pointer tracking and keyboard focus between unlocks.
-    const template = document.createElement("template");
-    template.innerHTML = html;
-    stats.querySelector(".rank-copy").replaceWith(template.content.querySelector(".rank-copy"));
-    return;
-  }
-  const generation = (renderStats.generation || 0) + 1;
-  renderStats.generation = generation;
-  destroyRankFx();
-  stats.innerHTML = html;
-  const mount = () => {
-    if (renderStats.generation === generation) mountRankFx();
-  };
-  const later = typeof requestIdleCallback === "function"
-    ? (fn) => requestIdleCallback(fn, { timeout: 1500 })
-    : (fn) => setTimeout(fn, 600);
-  if (isCoin) mount();
-  else later(mount);
-}
-
-function renderFilters() {
-  document.getElementById("filters").innerHTML = FILTERS.map(
-    ([id, label]) =>
-      `<button class="chip ${ui.filter === id ? "is-active" : ""}" data-filter="${id}">${label}</button>`
-  ).join("");
-}
-
-function renderBossCard(boss) {
-  const kills = killCount(boss.id);
-  const progress = uniqueProgress(boss);
-  const progressPct = progress.total ? Math.round((progress.have / progress.total) * 100) : 0;
-  const done = progress.total > 0 && progress.have === progress.total;
-  const counts = dropCounts(boss.id);
-  const pips = (boss.uniques || [])
-    .map((item) => {
-      const got = (counts[item.id] || 0) > 0;
-      return `<span class="drop-pip${got ? " got" : ""}">${itemNameHtml(item.name, "xs")}</span>`;
-    })
-    .join("");
-  const badge = done
-    ? `<span class="badge complete">All drops</span>`
-    : progress.total
-      ? `<span class="badge">${progress.have}/${progress.total}</span>`
-      : `<span class="badge muted">No drop table</span>`;
-  const artState = progress.total
-    ? `<div class="card-art-state${done ? " is-done" : ""}"><b>${progress.have}/${progress.total}</b><span>${done ? "Complete" : esc(formatPct(progress.have, progress.total))}</span></div>`
-    : "";
-  return `
-    <article class="card ${esc(boss.category)}${done ? " is-complete" : ""}" data-open="${esc(boss.id)}">
-      <div class="card-art" aria-hidden="true">${bossArtHtml(boss, "card-art-img")}${artState}</div>
-      <div class="card-body">
-      <div class="card-top">
-        <div class="tags">
-          <span class="tag">${esc(boss.group || boss.category)}</span>
-          ${boss.optional ? `<span class="tag">Optional</span>` : ""}
-        </div>
-        ${badge}
-      </div>
-      <div class="card-copy">
-        <h3>${esc(boss.name)}</h3>
-        <div class="area">${esc(boss.area || "")}</div>
-      </div>
-      ${
-        progress.total
-          ? `<div class="drop-pips">${pips}</div>`
-          : `<p class="muted">Custom fight — no unique catalog.</p>`
-      }
-      <div class="metrics">
-        <div class="metric"><span>Kills</span><strong>${kills}</strong></div>
-        <div class="metric"><span>Uniques</span><strong>${
-          progress.total ? `${progress.have}/${progress.total}` : "—"
-        }</strong></div>
-        <div class="metric"><span>Complete</span><strong>${progress.total ? esc(formatPct(progress.have, progress.total)) : "—"}</strong></div>
-      </div>
-      ${progress.total ? `<div class="progress" aria-hidden="true"><i style="width:${progressPct}%"></i></div>` : ""}
-      </div>
-    </article>
-  `;
-}
-
-function renderBosses() {
-  const { list, start, shown, slice } = slideWindow();
-  if (!list.length) {
-    return `<div class="empty">No bosses match that search.</div>`;
-  }
-  const boss = slice[0];
-  ui.bossId = boss.id;
-  const many = list.length > 1;
-  const cards = slice
-    .map((item, i) => `<div class="boss-slide${i === 0 ? " is-current" : ""}">${renderBossCard(item)}</div>`)
-    .join("");
-  return `
-    <div class="boss-stage-slot">
-    <section class="boss-stage" data-count="${shown}" style="${slideVars(shown)}">
-      <button class="boss-arrow" data-boss-step="-1" type="button" aria-label="Previous boss" ${many ? "" : "disabled"}><span>‹</span></button>
-      <div class="boss-stage-main">
-        <div class="boss-stage-track">${cards}</div>
-        <p class="muted boss-stage-count">${start + 1} of ${list.length}</p>
-      </div>
-      <button class="boss-arrow" data-boss-step="1" type="button" aria-label="Next boss" ${many ? "" : "disabled"}><span>›</span></button>
-    </section>
-    </div>
-  `;
-}
-
-function renderLogView() {
-  if (!state.logs.length) {
-    return `<div class="empty">No kills logged yet. Farm from the dashboard, then this catalog fills in.</div>`;
-  }
-  const items = state.logs
-    .map((log) => {
-      const boss = getBoss(log.bossId);
-      return `
-        <article class="log-item">
-          <div style="display:flex;justify-content:space-between;gap:12px;align-items:flex-start">
-            <div>
-              <strong>${esc(boss?.name || "Unknown boss")}</strong>
-              <div class="when">${esc(formatWhen(log.at))}</div>
-            </div>
-            <button class="btn danger" data-delete-log="${esc(log.id)}" type="button">Delete</button>
-          </div>
-          ${dropPills(log.drops, log.id)}
-        </article>`;
-    })
-    .join("");
-  const rates = allBosses()
-    .map((boss) => {
-      const kills = killCount(boss.id);
-      if (!kills) return "";
-      const counts = dropCounts(boss.id);
-      const hits = dropHits(boss.id);
-      const rows = [
-        ...(boss.uniques || []).map((item) => ({ name: item.name, qty: counts[item.id] || 0, hits: hits[item.id] || 0 })),
-        ...extraDrops(boss),
-      ];
-      if (!rows.length) return "";
-      return `
-        <article class="log-item">
-          <strong>${esc(boss.name)}</strong>
-          <div class="when">${kills} kills · loot ${esc(formatPct(lootHit(boss.id), kills))}</div>
-          <div class="unique-list" style="margin-top:10px">
-            ${rows
-              .map(
-                (row) => `
-              <div class="unique-row compact">
-                <div class="unique-name">${itemNameHtml(row.name)}</div>
-                ${rateHtml(row.qty, row.hits || 0, kills)}
-              </div>`
-              )
-              .join("")}
-          </div>
-        </article>`;
-    })
-    .join("");
-  return `
-    <h2 class="section-title">Drop rates</h2>
-    <p class="muted">Percent is how often it dropped per kill. Two copies on one kill still count as one drop.</p>
-    <div class="log-list" style="margin-top:10px">${rates || `<div class="empty">Log kills from the dashboard to see rates.</div>`}</div>
-    <h2 class="section-title" style="margin-top:28px">Kill history</h2>
-    <div class="log-list" style="margin-top:10px">${items}</div>
-  `;
-}
-
-const WEALTH_STASHES = [
-  { id: "abyss", name: "Abyss", price: "waystone-1" },
-  { id: "breach", name: "Breach", price: "waystone-2" },
-  { id: "currency", name: "Currency", price: "waystone-3", category: "currency" },
-  { id: "delirium", name: "Delirium", price: "waystone-4" },
-  { id: "essences", name: "Essences", price: "waystone-5" },
-  { id: "expedition", name: "Expedition", price: "waystone-6" },
-  { id: "fragments", name: "Fragments", price: "waystone-7" },
-  { id: "ritual", name: "Ritual", price: "waystone-8" },
-  { id: "socketables", name: "Augments", price: "waystone-9" },
-];
-
-function wealthTabName(stash) {
-  return "~price 99 " + stash.price;
-}
-
-function wealthOn(id) {
-  const flags = state.wealthTabs;
-  if (!flags || typeof flags !== "object" || !Object.prototype.hasOwnProperty.call(flags, id)) return true;
-  return !!flags[id];
-}
-
 function poe1TabName(name) {
   const text = String(name ?? "");
   return /^currancy$/i.test(text.trim()) ? "Currency" : text;
@@ -14959,318 +12707,6 @@ function wealthValue(slots, unitForSlot = slot => wealthUnit(slot.name, slot)) {
   return { total, unpriced };
 }
 
-function wealthTotalText(draft) {
-  const value = wealthValue(draft.slots);
-  if (!prices.byName.size) return "poe.ninja prices are still loading.";
-  return formatDivine(value.total) + " divine · poe.ninja" +
-    (value.unpriced ? " · " + value.unpriced + " without a price" : "");
-}
-
-function syncWealthAuto() {
-  if (!window.chrome?.webview) return;
-  const saved = activeGame() === "poe2" ? state.wealthAuto?.[leagueId()] : null;
-  chrome.webview.postMessage({ type: "wealth-auto-config", config: saved?.enabled ? saved : null });
-}
-
-function setWealthAuto(config) {
-  const draft = wealthDraft();
-  const previous = state.wealthAuto;
-  state.wealthAuto = { ...previous, [draft.league]: config };
-  try {
-    save();
-  } catch {
-    state.wealthAuto = previous;
-    draft.message = "Could not save automatic capture settings.";
-    repaintWealth();
-    return;
-  }
-  syncWealthAuto();
-  repaintWealth();
-}
-
-const CURRENCY_FRAME = { x: 13, y: 171, w: 594, h: 594 };
-const CURRENCY_CONTENT = { x: 18, y: 168, w: 582, h: 606 };
-const CURRENCY_SLOTS = [
-  [50, 209, "Orb of Transmutation"], [108, 209, "Greater Orb of Transmutation"], [164, 209, "Perfect Orb of Transmutation"],
-  [240, 208, "Orb of Alchemy"], [301, 209, "Vaal Orb"], [378, 209, "Orb of Annulment"],
-  [438, 209, "Lesser Jeweller's Orb"], [495, 209, "Greater Jeweller's Orb"], [550, 208, "Perfect Jeweller's Orb"],
-  [47, 271, "Orb of Augmentation"], [107, 271, "Greater Orb of Augmentation"], [161, 272, "Perfect Orb of Augmentation"],
-  [240, 272, "Orb of Chance"], [300, 272, "Fracturing Orb"], [368, 271, "Divine Orb"], [554, 271, "Artificer's Orb"],
-  [51, 334, "Regal Orb"], [104, 334, "Greater Regal Orb"], [159, 334, "Perfect Regal Orb"],
-  [429, 354, "Arcanist's Etcher"], [491, 353, "Armourer's Scrap"], [555, 354, "Blacksmith's Whetstone"],
-  [54, 397, "Exalted Orb"], [106, 397, "Greater Exalted Orb"], [163, 397, "Perfect Exalted Orb"],
-  [489, 416, "Glassblower's Bauble"], [556, 416, "Gemcutter's Prism"],
-  [53, 460, "Chaos Orb"], [101, 461, "Greater Chaos Orb"], [157, 460, "Perfect Chaos Orb"],
-  [553, 498, "Scroll of Wisdom"],
-  [200, 581, "Transmutation Shard"], [264, 580, "Regal Shard"], [328, 581, "Chance Shard"], [390, 581, "Artificer's Shard"],
-];
-
-function stashHue(r, g, b) {
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
-  const span = max - min;
-  if (!max || span / max < 0.25 || max < 52) return -1;
-  let hue = max === r ? 60 * (((g - b) / span) % 6)
-    : max === g ? 60 * ((b - r) / span + 2)
-    : 60 * ((r - g) / span + 4);
-  if (hue < 0) hue += 360;
-  return Math.min(23, Math.floor(hue / 15));
-}
-
-function longestHueRun(hues, offset, stride, count, hue) {
-  let best = 0;
-  let bestStart = 0;
-  let start = -1;
-  let end = 0;
-  let gap = 0;
-  const finish = () => {
-    const length = end - start + 1;
-    if (length > best) {
-      best = length;
-      bestStart = start;
-    }
-  };
-  for (let index = 0; index < count; index++) {
-    if (hues[offset + index * stride] === hue) {
-      if (start < 0) start = index;
-      end = index;
-      gap = 0;
-    } else if (start >= 0 && ++gap > 2) {
-      finish();
-      start = -1;
-      gap = 0;
-    }
-  }
-  if (start >= 0) finish();
-  return best ? { start: bestStart, len: best } : null;
-}
-
-function findStashPanel(pixels, width, height) {
-  const step = Math.max(1, Math.round(Math.min(width, height) / 700));
-  const columns = Math.ceil(width / step);
-  const rows = Math.ceil(height / step);
-  const hues = new Uint8Array(columns * rows);
-  hues.fill(255);
-  for (let row = 0; row < rows; row++) {
-    const y = Math.min(height - 1, row * step);
-    for (let column = 0; column < columns; column++) {
-      const x = Math.min(width - 1, column * step);
-      const index = (y * width + x) * 4;
-      const hue = stashHue(pixels[index], pixels[index + 1], pixels[index + 2]);
-      if (hue >= 0) hues[row * columns + column] = hue;
-    }
-  }
-  let best = null;
-  for (let hue = 0; hue < 24; hue++) {
-    const horizontal = [];
-    for (let row = 0; row < rows; row++) {
-      const run = longestHueRun(hues, row * columns, 1, columns, hue);
-      if (run && run.len * step >= 200) horizontal.push({ row, x0: run.start, x1: run.start + run.len - 1 });
-    }
-    const verticalMemo = new Map();
-    const verticalAt = column => {
-      if (verticalMemo.has(column)) return verticalMemo.get(column);
-      const run = longestHueRun(hues, column, columns, rows, hue);
-      verticalMemo.set(column, run);
-      return run;
-    };
-    for (let top = 0; top < horizontal.length; top++) {
-      for (let bottom = horizontal.length - 1; bottom > top; bottom--) {
-        const upper = horizontal[top];
-        const lower = horizontal[bottom];
-        const sharesEnd = Math.abs(upper.x0 - lower.x0) <= 4 || Math.abs(upper.x1 - lower.x1) <= 4;
-        const overlap = Math.min(upper.x1, lower.x1) - Math.max(upper.x0, lower.x0);
-        if (!sharesEnd || overlap < Math.min(upper.x1 - upper.x0, lower.x1 - lower.x0) * 0.6) continue;
-        const x = Math.min(upper.x0, lower.x0) * step;
-        const w = (Math.max(upper.x1, lower.x1) - Math.min(upper.x0, lower.x0)) * step;
-        const y = upper.row * step;
-        const h = (lower.row - upper.row) * step;
-        if (w < 200 || h < 200 || Math.min(w, h) / Math.max(w, h) < 0.8) continue;
-        let vertical = null;
-        const center = Math.round(x / step);
-        for (let delta = -4; delta <= 4; delta++) {
-          const column = Math.max(0, Math.min(columns - 1, center + delta));
-          const run = verticalAt(column);
-          if (run && (!vertical || run.len > vertical.len)) vertical = run;
-        }
-        if (!vertical || vertical.len * step < h * 0.8) continue;
-        if (!best || w * h > best.w * best.h) best = { x, y, w, h };
-      }
-    }
-  }
-  return best;
-}
-
-function currencySlotsInFrame(image, frame) {
-  const canvas = document.createElement("canvas");
-  canvas.width = image.naturalWidth;
-  canvas.height = image.naturalHeight;
-  const context = canvas.getContext("2d", { willReadFrequently: true });
-  context.drawImage(image, 0, 0);
-  if (!frame) return [];
-  const scaleX = frame.w / CURRENCY_FRAME.w;
-  const scaleY = frame.h / CURRENCY_FRAME.h;
-  const content = {
-    x: frame.x + (CURRENCY_CONTENT.x - CURRENCY_FRAME.x) * scaleX,
-    y: frame.y + (CURRENCY_CONTENT.y - CURRENCY_FRAME.y) * scaleY,
-    w: CURRENCY_CONTENT.w * scaleX,
-    h: CURRENCY_CONTENT.h * scaleY,
-  };
-  const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
-  return CURRENCY_SLOTS.flatMap(([cx, cy, name]) => {
-    const centerX = content.x + (cx - CURRENCY_CONTENT.x) / CURRENCY_CONTENT.w * content.w;
-    const centerY = content.y + (cy - CURRENCY_CONTENT.y) / CURRENCY_CONTENT.h * content.h;
-    const box = snapDigitBox(pixels, canvas.width, canvas.height, centerX, centerY, scaleX, scaleY);
-    if (!box) return [];
-    return [{
-      name, count: "",
-      x: box.left / canvas.width, y: box.top / canvas.height,
-      w: box.width / canvas.width, h: box.height / canvas.height,
-    }];
-  });
-}
-
-function snapDigitBox(pixels, width, height, centerX, centerY, scaleX, scaleY) {
-  const reachX = Math.max(14, 22 * scaleX);
-  const reachY = Math.max(8, 16 * scaleY);
-  const x0 = Math.max(0, Math.floor(centerX - reachX * 0.45));
-  const y0 = Math.max(0, Math.floor(centerY - reachY * 0.25));
-  const x1 = Math.min(width, Math.ceil(centerX + reachX));
-  const y1 = Math.min(height, Math.ceil(centerY + reachY * 1.15));
-  const cols = x1 - x0;
-  const rows = y1 - y0;
-  if (cols < 8 || rows < 6) return null;
-  const on = new Uint8Array(cols * rows);
-  for (let y = y0; y < y1; y++) {
-    for (let x = x0; x < x1; x++) {
-      const index = (y * width + x) * 4;
-      const max = Math.max(pixels[index], pixels[index + 1], pixels[index + 2]);
-      const min = Math.min(pixels[index], pixels[index + 1], pixels[index + 2]);
-      if (max >= 168 && max - min <= 40) on[(y - y0) * cols + (x - x0)] = 1;
-    }
-  }
-  const seen = new Uint8Array(on.length);
-  let best = null;
-  for (let start = 0; start < on.length; start++) {
-    if (!on[start] || seen[start]) continue;
-    const stack = [start];
-    seen[start] = 1;
-    let count = 0;
-    let minX = cols;
-    let minY = rows;
-    let maxX = 0;
-    let maxY = 0;
-    let sumX = 0;
-    let sumY = 0;
-    while (stack.length) {
-      const at = stack.pop();
-      const x = at % cols;
-      const y = (at / cols) | 0;
-      count++;
-      sumX += x;
-      sumY += y;
-      if (x < minX) minX = x;
-      if (y < minY) minY = y;
-      if (x > maxX) maxX = x;
-      if (y > maxY) maxY = y;
-      for (let dy = -1; dy <= 1; dy++) {
-        const ny = y + dy;
-        if (ny < 0 || ny >= rows) continue;
-        for (let dx = -1; dx <= 1; dx++) {
-          const nx = x + dx;
-          if (nx < 0 || nx >= cols) continue;
-          const next = ny * cols + nx;
-          if (!on[next] || seen[next]) continue;
-          seen[next] = 1;
-          stack.push(next);
-        }
-      }
-    }
-    const boxW = maxX - minX + 1;
-    const boxH = maxY - minY + 1;
-    if (count < 8 || boxH < 4 || boxW < 3 || boxH > reachY * 1.25 || boxW > reachX * 1.7) continue;
-    const foundX = x0 + sumX / count;
-    const foundY = y0 + sumY / count;
-    const dist = Math.hypot((foundX - centerX) / Math.max(scaleX, 0.2), (foundY - centerY) / Math.max(scaleY, 0.2));
-    if (!best || dist < best.dist) best = { dist, minX: x0 + minX, minY: y0 + minY, maxX: x0 + maxX, maxY: y0 + maxY };
-  }
-  if (!best) return null;
-  const pad = Math.max(1, Math.round(Math.min(scaleX, scaleY)));
-  const left = Math.max(0, best.minX - pad);
-  const top = Math.max(0, best.minY - pad);
-  const right = Math.min(width, best.maxX + 1 + pad);
-  const bottom = Math.min(height, best.maxY + 1 + pad);
-  if (right - left < 6 || bottom - top < 5) return null;
-  return { left, top, width: right - left, height: bottom - top };
-}
-
-async function readFramedCurrency(draft, region) {
-  const image = new Image();
-  image.src = draft.image;
-  await image.decode();
-  if (draft !== wealthDraft() || image.src !== draft.image) return;
-  const frame = {
-    x: region.x * image.naturalWidth,
-    y: region.y * image.naturalHeight,
-    w: region.w * image.naturalWidth,
-    h: region.h * image.naturalHeight,
-  };
-  if (frame.w < 180 || frame.h < 180) {
-    draft.message = "Draw the box around the whole Currency tab, along the colored border.";
-    repaintWealth();
-    return;
-  }
-  const found = currencySlotsInFrame(image, frame);
-  draft.frameTab = false;
-  draft.autoCurrency = found.length > 0;
-  draft.slots = found;
-  draft.message = found.length
-    ? "Reading Currency tab stacks…"
-    : "No stack numbers were inside that box. Draw it again along the colored border.";
-  if (!found.length) draft.frameTab = true;
-  repaintWealth();
-  if (found.length) await readWealthCounts();
-}
-
-async function markWealthTab(draft, region) {
-  const image = new Image();
-  image.src = draft.image;
-  await image.decode();
-  if (draft !== wealthDraft() || image.src !== draft.image) return;
-  const { width, height } = draft;
-  const x = Math.floor(region.x * width), y = Math.floor(region.y * height);
-  const w = Math.floor(region.w * width), h = Math.floor(region.h * height);
-  if (w < 40 || w > 600 || h < 24 || h > 300) {
-    draft.message = "Mark a region between 40 × 24 and 600 × 300 game pixels.";
-    repaintWealth();
-    return;
-  }
-  const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext("2d");
-  ctx.drawImage(image, x, y, w, h, 0, 0, w, h);
-  const pixels = ctx.getImageData(0, 0, w, h).data;
-  const signature = [];
-  for (let row = 0; row < 16; row++) {
-    for (let column = 0; column < 24; column++) {
-      const px = Math.floor((2 * column + 1) * w / 48);
-      const py = Math.floor((2 * row + 1) * h / 32);
-      const i = (py * w + px) * 4;
-      signature.push((pixels[i] * 77 + pixels[i + 1] * 150 + pixels[i + 2] * 29) >> 8);
-    }
-  }
-
-  if (Math.max(...signature) - Math.min(...signature) < 55 ||
-      signature.filter(pixel => pixel >= 95).length < 20) {
-    draft.message = "Mark a small, clear section of the Currency tab artwork. Include a distinctive bright icon or border and avoid stack numbers.";
-    repaintWealth();
-    return;
-  }
-  draft.markTab = false;
-  draft.message = "Auto capture enabled. Open the Currency tab again to try it.";
-  setWealthAuto({ enabled: true, width, height, x, y, w, h, signature: btoa(String.fromCharCode(...signature)) });
-}
 
 function wealthCountText(count) {
   const n = Number(count);
@@ -15281,18 +12717,17 @@ function wealthCountText(count) {
 }
 
 function wealthSamples(draft) {
-  const poe1 = activeGame() === "poe1";
-  const scope = poe1 ? poe1WealthScope() : null;
-  const ignored = poe1 ? new Set(state.poe1IgnoredWealth || []) : null;
+  const scope = poe1WealthScope();
+  const ignored = new Set(state.poe1IgnoredWealth || []);
   const rows = [];
   const push = (row, includePreviousScopes = false) => {
-    if (poe1 && row?.priceArchived) return;
+    if (row?.priceArchived) return;
     if (includePreviousScopes ? row?.league !== draft.league : !wealthHistoryMatches(row, draft.league, scope)) return;
     const at = Number(row.at);
     let total = Number(row.total);
     if (!Number.isFinite(at) || !Number.isFinite(total)) return;
     let stashes = Array.isArray(row.stashes) ? row.stashes : [];
-    if (poe1 && Array.isArray(row.cardValues)) {
+    if (Array.isArray(row.cardValues)) {
       const changes = new Map();
       for (const entry of row.cardValues) {
         if (!Array.isArray(entry)) continue;
@@ -15307,14 +12742,10 @@ function wealthSamples(draft) {
       else if (changes.size) stashes = stashes.map(stash => ({ ...stash, total: Math.max(0, stash.total + (changes.get(stash.id) || 0)) }));
       total = Math.max(0, total);
     }
-    rows.push({ at, total, stashes, ...(poe1 ? { scope: poe1WealthScopeId(row.poe1Scope) } : {}) });
+    rows.push({ at, total, stashes, scope: poe1WealthScopeId(row.poe1Scope) });
   };
-  for (const row of (poe1 ? state.poe1WealthSeries : state.wealthSeries) || []) push(row, poe1);
+  for (const row of state.poe1WealthSeries || []) push(row, true);
   for (const row of state.wealthSnapshots || []) push(row);
-  if (!poe1) {
-    const slots = trackedWealthSlots(draft);
-    if (slots.length) push({ at: Date.now(), league: draft.league, total: wealthValue(slots).total, stashes: wealthStashTotals(slots) });
-  }
   rows.sort((a, b) => a.at - b.at);
   const out = [];
   for (const row of rows) {
@@ -15323,21 +12754,6 @@ function wealthSamples(draft) {
     else out.push(row);
   }
   return out;
-}
-
-function wealthPerHour(points) {
-  if (points.length < 2) return null;
-  const last = points[points.length - 1];
-  let first = points[0];
-  for (let i = points.length - 2; i >= 0; i--) {
-    if (last.at - points[i].at >= 3600000) {
-      first = points[i];
-      break;
-    }
-  }
-  const hours = (last.at - first.at) / 3600000;
-  if (hours < 1 / 60) return null;
-  return (last.total - first.total) / hours;
 }
 
 function poe1WealthPerHour(points) {
@@ -15387,15 +12803,6 @@ function wealthPlotAmount(divine, unit) {
   return Number.isFinite(amount) ? amount : divine;
 }
 
-function wealthAxisMax(peak) {
-  if (!(peak > 0)) return 1;
-  const padded = peak * 1.12;
-  const pow = Math.pow(10, Math.floor(Math.log10(padded)));
-  const n = padded / pow;
-  const nice = n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10;
-  return nice * pow;
-}
-
 function poe1WealthAxis(peakDivine, unit) {
   const max = peakDivine > 0 ? wealthPlotAmount(peakDivine + Math.min(25, peakDivine / 2), unit) : 1;
   const target = max / 5;
@@ -15426,29 +12833,21 @@ function wealthPointTitle(point, unit) {
 }
 
 function wealthLiveLabel() {
-  const poe1 = activeGame() === "poe1";
-  const draft = poe1 ? wealthDraft() : null;
-  const rows = poe1 ? wealthSamples(draft) : [];
-  for (const row of poe1 ? [] : [...(state.wealthSeries || []), ...(state.wealthSnapshots || [])]) {
-    if (!wealthHistoryMatches(row, wealthLeague(), null)) continue;
-    const at = Number(row.at);
-    const total = Number(row.total);
-    if (!Number.isFinite(at) || !Number.isFinite(total)) continue;
-    rows.push({ at, total });
-  }
+  const draft = wealthDraft();
+  const rows = wealthSamples(draft);
   rows.sort((a, b) => a.at - b.at);
-  const slots = draft?.completeRead ? trackedWealthSlots(draft) : null;
+  const slots = draft.completeRead ? trackedWealthSlots(draft) : null;
   const live = slots && poe1WealthPricesReady(draft, slots);
   if (!rows.length && !live) return "";
   const total = live ? wealthValue(slots).total : rows.at(-1).total;
-  const perHour = poe1 ? poe1WealthRate(rows) : wealthPerHour(rows);
+  const perHour = poe1WealthRate(rows);
   const rate = perHour == null ? "" : `   ${wealthRateText(perHour)}`;
   return `Total wealth  ${wealthAmountText(total, wealthDisplayUnit(total))}${rate}`;
 }
 
 function publishWealthLive(label) {
   if (!window.chrome?.webview) return;
-  chrome.webview.postMessage({ type: "wealth-live", label: label == null ? wealthLiveLabel() : String(label) });
+  chrome.webview.postMessage({ type: "wealth-live", label: activeGame() !== "poe1" ? "" : label == null ? wealthLiveLabel() : String(label) });
 }
 
 function wealthStashTotals(slots, unitForSlot = slot => wealthUnit(slot.name, slot)) {
@@ -15488,21 +12887,14 @@ function poe1WealthPricesReady(draft, slots) {
 }
 
 function rememberWealthPoint(draft) {
-  const poe1 = activeGame() === "poe1";
   const slots = trackedWealthSlots(draft);
-  if (poe1 && (!draft.completeRead || !poe1WealthPricesReady(draft, slots))) return false;
+  if (!draft.completeRead || !poe1WealthPricesReady(draft, slots)) return false;
   const { total, unpriced } = wealthValue(slots);
-  if (!Number.isFinite(total) || (poe1 ? !total && unpriced > 0 : !slots.length)) return false;
-  const point = { at: (poe1 && draft.stashReadAt) || Date.now(), league: draft.league, total, stashes: wealthStashTotals(slots) };
-  if (poe1) {
-    point.poe1Scope = poe1WealthScope();
-    point.cardValues = poe1WealthCardValues(slots);
-    state.poe1WealthSeries = compactPoe1WealthSeries([point, ...(state.poe1WealthSeries || [])], point.at);
-  } else {
-    const rows = (Array.isArray(state.wealthSeries) ? state.wealthSeries : [])
-      .filter(row => row && Number.isFinite(Number(row.at)) && Number.isFinite(Number(row.total)));
-    state.wealthSeries = [point, ...rows].slice(0, 400);
-  }
+  if (!Number.isFinite(total) || (!total && unpriced > 0)) return false;
+  const point = { at: draft.stashReadAt || Date.now(), league: draft.league, total, stashes: wealthStashTotals(slots) };
+  point.poe1Scope = poe1WealthScope();
+  point.cardValues = poe1WealthCardValues(slots);
+  state.poe1WealthSeries = compactPoe1WealthSeries([point, ...(state.poe1WealthSeries || [])], point.at);
   try { save(); } catch { /* the chart still shows this read */ }
   publishWealthLive();
   return true;
@@ -15543,7 +12935,6 @@ function wealthHistoryLines(line, area, left, height, stashLines = "") {
 }
 
 function wealthChart(points) {
-  if (activeGame() !== "poe1") return poe2WealthChart(points);
   const h = 236;
   const left = 78;
   const right = 28;
@@ -15685,65 +13076,6 @@ function toggleWealthReplay(button) {
   label.hidden = false;
   button.textContent = "Stop replay";
   draw(started);
-}
-
-function poe2WealthChart(points) {
-  const w = 720;
-  const h = 236;
-  const left = 78;
-  const right = 22;
-  const top = 16;
-  const bottom = 36;
-  const plotW = w - left - right;
-  const plotH = h - top - bottom;
-  const base = top + plotH;
-  const latest = points.length ? points[points.length - 1].total : 0;
-  const unit = wealthDisplayUnit(latest);
-  const amounts = points.map(point => Math.max(0, wealthPlotAmount(point.total, unit)));
-  const max = wealthAxisMax(amounts.length ? Math.max(...amounts) : 0);
-  const yAt = value => top + (1 - value / max) * plotH;
-  const t0 = points[0]?.at ?? Date.now();
-  const t1 = points[points.length - 1]?.at ?? t0;
-  const span = Math.max(t1 - t0, 1);
-  const xAt = at => points.length < 2 ? left + plotW * 0.5 : left + ((at - t0) / span) * plotW;
-  const grid = [1, 0.5, 0].map(step => {
-    const value = max * step;
-    const y = yAt(value);
-    return `<line x1="${left}" y1="${y.toFixed(1)}" x2="${w - right}" y2="${y.toFixed(1)}" /><text x="${left - 10}" y="${(y + 4).toFixed(1)}" text-anchor="end">${esc(formatAmount(value, unit))}</text>`;
-  }).join("");
-  const xy = points.map((point, index) => [xAt(point.at), yAt(amounts[index])]);
-  const line = xy.length > 1 ? xy.map((point, index) => `${index ? "L" : "M"}${point[0].toFixed(1)} ${point[1].toFixed(1)}`).join(" ") : "";
-  const area = line
-    ? `${line} L${xy[xy.length - 1][0].toFixed(1)} ${base.toFixed(1)} L${xy[0][0].toFixed(1)} ${base.toFixed(1)} Z`
-    : "";
-  const marks = wealthHoverMarkup(points, xy, unit, top, base, left, plotW, plotH);
-  const minute = 60000;
-  const steps = [15, 30, 60, 120, 180, 360, 720, 1440, 2880, 10080, 43200].map(count => count * minute);
-  let step = steps[steps.length - 1];
-  for (const candidate of steps) {
-    if (span / candidate <= 5) { step = candidate; break; }
-  }
-  const rawTicks = [t0];
-  for (let at = Math.ceil(t0 / step) * step; at < t1 - step * 0.2; at += step) rawTicks.push(at);
-  if (points.length > 1) rawTicks.push(t1);
-  const ticks = [];
-  for (const at of rawTicks) {
-    const x = xAt(at);
-    const prev = ticks[ticks.length - 1];
-    if (prev && Math.abs(x - prev.x) < 84 && at !== t1) continue;
-    if (prev && at === t1 && Math.abs(x - prev.x) < 84) ticks.pop();
-    ticks.push({ at, x });
-  }
-  const axis = ticks.map((tick, index) => {
-    const anchor = ticks.length === 1 ? "middle" : index === 0 ? "start" : index === ticks.length - 1 ? "end" : "middle";
-    const x = anchor === "start" ? Math.max(left, tick.x) : anchor === "end" ? Math.min(w - right, tick.x) : tick.x;
-    return `<text x="${x.toFixed(1)}" y="${h - 12}" text-anchor="${anchor}">${esc(wealthTickLabel(tick.at, span, step))}</text>`;
-  }).join("");
-  return `<div class="wealth-chart-wrap"><svg class="wealth-chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Currency over time">
-    <g class="wealth-grid">${grid}</g>
-    ${wealthHistoryLines(line, area, left, h)}
-    ${marks}${axis}
-  </svg>${wealthCursorHtml()}<p class="wealth-hover" hidden><span class="wealth-hover-when"></span><span class="wealth-hover-value"></span></p></div>`;
 }
 
 function wealthDonut(parts, activeCategory = null) {
@@ -15961,29 +13293,27 @@ function poe1WealthSlotVisible(slot, draft, cardView, waitingPrices, unitForSlot
 
 function renderWealth() {
   const draft = wealthDraft();
-  const poe1 = activeGame() === "poe1";
-  if (poe1 && ui.poe1SyncSettingsOpen) {
+  if (ui.poe1SyncSettingsOpen) {
     askPoe1Session();
     queuePoe1Tabs(draft);
     return renderPoe1SyncSettings(draft);
   }
   const slots = trackedWealthSlots(draft);
-  const waitingPrices = poe1 && !!draft.completeRead && !poe1WealthPricesReady(draft, slots);
+  const waitingPrices = !!draft.completeRead && !poe1WealthPricesReady(draft, slots);
   const units = new Map();
   const unitForSlot = slot => {
-    if (!poe1) return wealthUnit(slot.name, slot);
     if (!units.has(slot)) units.set(slot, wealthUnit(slot.name, slot));
     return units.get(slot);
   };
-  const scope = poe1 ? poe1WealthScope() : null;
+  const scope = poe1WealthScope();
   const history = (Array.isArray(state.wealthSnapshots) ? state.wealthSnapshots : [])
     .filter(snapshot => wealthHistoryMatches(snapshot, draft.league, scope) && Number.isFinite(snapshot.total));
   const query = priceKey(draft.find || "");
-  const cardView = poe1 && poe1WealthCardView(draft);
+  const cardView = poe1WealthCardView(draft);
   const itemOptions = [["all", "All items"], ["filtered-items", cardView ? "Filtered cards" : "Filtered items"]];
   const itemFilter = draft.itemFilter === "filtered-items" ? "filtered-items" : "all";
   const filteredCardView = cardView && itemFilter === "filtered-items";
-  const sort = poe1 ? draft.sort || "value" : "value";
+  const sort = draft.sort || "value";
   const sortValue = slot => {
     if (waitingPrices) return 0;
     const unit = unitForSlot(slot);
@@ -15993,7 +13323,7 @@ function renderWealth() {
   };
   const shown = slots.filter(slot => {
     if (!wealthSlotMatches(slot, draft.stashFilter, query)) return false;
-    return !poe1 || poe1WealthSlotVisible(slot, draft, cardView, waitingPrices, unitForSlot);
+    return poe1WealthSlotVisible(slot, draft, cardView, waitingPrices, unitForSlot);
   }).sort((a, b) => {
     if (sort === "name") return a.name.localeCompare(b.name);
     if (sort === "quantity") return Number(b.count) - Number(a.count);
@@ -16002,62 +13332,59 @@ function renderWealth() {
   const bulkSelection = filteredCardView
     ? `<button type="button" class="btn ghost" data-wealth-card-select="all" title="Include all matching cards" ${shown.length ? "" : "disabled"}>Select all</button>`
     : '<button type="button" class="btn ghost" data-wealth-card-select="none" title="Exclude all matching cards">Deselect all</button>';
-  const limit = poe1 ? (draft.limit || 100) : shown.length;
+  const limit = draft.limit || 100;
   const rows = shown.slice(0, limit).map(slot => {
-    const card = poe1 && isPoe1WealthCard(slot);
+    const card = isPoe1WealthCard(slot);
     const count = Number(slot.count);
     const unit = waitingPrices ? null : unitForSlot(slot);
-    const each = waitingPrices ? "—" : unit != null ? wealthShown(unit) : !poe1 ? '<span class="muted">unpriced</span>' :
-      card ? '<span class="muted" title="No reliable market price">Unpriced</span>' : "—";
+    const each = waitingPrices ? "—" : unit != null ? wealthShown(unit) : card ? '<span class="muted" title="No reliable market price">Unpriced</span>' : "—";
     const line = unit == null || !(count > 0) ? "—" : wealthShown(unit * count);
-    const art = poe1 && slot.icon ? gameIcon(slot.icon) : "";
-    const beastLabel = poe1 ? poe1BeastPriceName(slot) : "";
+    const art = slot.icon ? gameIcon(slot.icon) : "";
+    const beastLabel = poe1BeastPriceName(slot);
     const itemLabel = beastLabel || slot.name;
     let variant = "";
     if (beastLabel && priceKey(beastLabel) !== priceKey(slot.name)) variant = `<small>${esc(slot.name)}</small>`;
-    if (poe1 && slot.frameType === 4) {
+    if (slot.frameType === 4) {
       variant = `<small>Level ${esc(slot.gemLevel ?? "?")} · ${esc(slot.gemQuality || 0)}% quality${slot.corrupted ? " · corrupted" : ""}</small>`;
     }
-    if (poe1 && slot.ultimatum) {
+    if (slot.ultimatum) {
       const { sacrifice, sacrificeAmount, challenge } = slot.ultimatum;
       variant = `<small>${esc(sacrifice)} ×${esc(String(sacrificeAmount).replace(/^x/i, ""))} · ${esc(challenge)}</small>`;
     }
-    const volume = poe1 && !waitingPrices ? poe1WealthCardVolume(slot) : undefined;
+    const volume = !waitingPrices ? poe1WealthCardVolume(slot) : undefined;
     const volumeLabel = typeof volume === "number" ? volume.toLocaleString(undefined, { maximumFractionDigits: 2 }) : "";
-    const ignored = poe1 && ignoredWealth(slot.name, slot);
+    const ignored = ignoredWealth(slot.name, slot);
     if (typeof volume === "number") {
       variant = `<small title="Exchange volume per hour in Chaos Orbs">${esc(volumeLabel)}c/h</small>`;
     }
     const item = `${art ? `<img class="item-icon" src="${esc(art)}" alt="">` : itemIconHtml(itemLabel)}<span>${esc(itemLabel)}${variant}</span>`;
     const preview = card ? `<span class="wealth-card-preview" data-tip="${esc(slot.name)}" tabindex="0" aria-describedby="item-tip">${item}</span>` : item;
     return `<tr${ignored ? ' class="wealth-excluded"' : ""}>
-      <td><div class="wealth-item">${poe1 ? `<button type="button" class="wealth-include" data-wealth-ignore="${esc(slot.name)}" aria-label="${ignored ? "Include" : "Exclude"} ${esc(itemLabel)}" aria-pressed="${!ignored}"${card ? ' data-wealth-card' : ""} title="Include or exclude all stacks with this name">${ignored ? "−" : "✓"}</button>` : ""}${preview}</div></td>
+      <td><div class="wealth-item"><button type="button" class="wealth-include" data-wealth-ignore="${esc(slot.name)}" aria-label="${ignored ? "Include" : "Exclude"} ${esc(itemLabel)}" aria-pressed="${!ignored}"${card ? ' data-wealth-card' : ""} title="Include or exclude all stacks with this name">${ignored ? "−" : "✓"}</button>${preview}</div></td>
       <td><span class="wealth-stash">${esc(poe1TabName(slot.stashName || ""))}</span></td>
       <td class="num">${esc(wealthCountText(count))}</td>
       <td class="num">${each}</td>
       <td class="num wealth-line">${line}</td>
     </tr>`;
   }).join("");
-  if (poe1) askPoe1Session();
-  const stashRows = poe1
-    ? draft.poe1Tabs.length ? poe1WealthTabs().map(tab => ({ ...tab, id: String(tab.index) }))
-      : [...new Map(slots.map(slot => [slot.stash, poe1TabName(slot.stashName || "Stash")])).entries()].map(([id, name]) => ({ id, name }))
-    : WEALTH_STASHES.map(stash => ({ id: stash.id, name: stash.name }));
+  askPoe1Session();
+  const stashRows = draft.poe1Tabs.length ? poe1WealthTabs().map(tab => ({ ...tab, id: String(tab.index) }))
+      : [...new Map(slots.map(slot => [slot.stash, poe1TabName(slot.stashName || "Stash")])).entries()].map(([id, name]) => ({ id, name }));
   const allPoints = wealthSamples(draft);
   const lastValuation = allPoints.at(-1);
   const stashValues = waitingPrices ? lastValuation?.stashes || [] : wealthStashTotals(slots, unitForSlot);
   const totalsById = new Map(stashValues.map(row => [row.id, row.total]));
   const byStash = stashRows.map(stash => ({ name: stash.name, value: totalsById.get(stash.id) || 0 }));
-  const days = WEALTH_HISTORY_PERIODS.includes(Number(draft.days)) ? Number(draft.days) : poe1 && draft.days !== "league" ? 7 : null;
+  const days = WEALTH_HISTORY_PERIODS.includes(Number(draft.days)) ? Number(draft.days) : (draft.days !== "league") ? 7 : null;
   const from = days == null ? 0 : Date.now() - days * 86400000;
   const points = allPoints.filter(p => p.at >= from);
-  const perHour = poe1 ? poe1WealthRate(points) : wealthPerHour(allPoints);
-  let value = (poe1 ? points : allPoints).at(-1)?.total ?? 0;
+  const perHour = poe1WealthRate(points);
+  let value = points.at(-1)?.total ?? 0;
   if (waitingPrices) value = lastValuation?.total;
-  else if (slots.length || (poe1 && draft.completeRead)) value = wealthValue(slots, unitForSlot).total;
+  else if (slots.length || draft.completeRead) value = wealthValue(slots, unitForSlot).total;
   const categories = new Map();
   let belowMinimum = 0;
-  if (poe1 && !waitingPrices) for (const slot of slots) {
+  if (!waitingPrices) for (const slot of slots) {
     if (ignoredWealth(slot.name, slot)) continue;
     const unit = unitForSlot(slot);
     const count = Number(slot.count);
@@ -16066,68 +13393,57 @@ function renderWealth() {
     const key = poe1WealthCategory(slot);
     categories.set(key, (categories.get(key) || 0) + unit * count);
   }
-  const byCategory = poe1 && !waitingPrices && draft.breakdown !== "tabs";
+  const byCategory = !waitingPrices && draft.breakdown !== "tabs";
   const breakdown = byCategory
     ? [...categories].map(([key, value]) => ({ key, name: econTypeLabel(key), value })).sort((a, b) => b.value - a.value) : byStash;
-  const ignored = poe1 ? slots.filter(slot => ignoredWealth(slot.name, slot)).length : 0;
+  const ignored = slots.filter(slot => ignoredWealth(slot.name, slot)).length;
   const readStatus = `<p id="wealth-status" role="status">${esc(draft.message)}</p>`;
-  return `<section class="wealth-view${poe1 ? " poe1-wealth" : ""}">
-    ${poe1 ? '<div class="wealth-overview">' : ""}
+  return `<section class="wealth-view poe1-wealth">
+    <div class="wealth-overview">
     <header class="wealth-top panel">
       <div>
-        <p class="wealth-kicker">${poe1 ? "PoE 1" : "PoE 2"}</p>
+        <p class="wealth-kicker">PoE 1</p>
         <h2>Wealth</h2>
       </div>
       <div class="wealth-read">
-        ${poe1
-          ? `<span class="muted">${esc(draft.league)}</span>${poe1StashReadActions(draft)}`
-          : `<button type="button" class="btn ghost" data-wealth-add ${draft.busy ? "disabled" : ""}>Add stash</button>
-        <label for="wealth-account">Account</label>
-        <input id="wealth-account" data-wealth-account aria-describedby="wealth-lookup-note" value="${esc(draft.account)}" maxlength="60" placeholder="Account#1234" ${draft.busy ? "disabled" : ""}>
-        <button type="button" class="btn gold" data-wealth-read-tab ${draft.busy ? "disabled" : ""}>${draft.busy ? "Reading…" : "Read tabs"}</button>`}
+        <span class="muted">${esc(draft.league)}</span>${poe1StashReadActions(draft)}
       </div>
-      ${poe1 ? `${readStatus}<div class="wealth-market-status">
+      ${readStatus}<div class="wealth-market-status">
         <span>${waitingPrices ? (lastValuation ? "Prices unavailable. Showing the last valued stash read." : "Waiting for market prices.") : poe1Prices.fetchedAt && poe1Prices.league === draft.league ? "Prices checked " + esc(formatWhen(poe1Prices.fetchedAt)) : "Prices not loaded"}</span>
         <span>${ignored} filtered items${belowMinimum ? " · " + belowMinimum + " below minimum" : ""}</span>
         ${poe1Prices.error || poe1Prices.watchError ? '<span>Some prices could not be refreshed.</span>' : ""}
-      </div>` : ""}
+      </div>
     </header>
-    ${poe1 ? "" : `<p class="poe2-guide" id="wealth-lookup-note"><strong>Account lookup is a work in progress.</strong> Read tabs searches public trade listings in ${esc(draft.league)} and may return incomplete or empty results. Choose <b>Add stash</b> for the exact public tab name, then enter your account name including #number.</p>` + readStatus}
-    ${slots.length || (poe1 ? draft.completeRead || points.length : allPoints.length) ? `<div class="wealth-summary">
+    ${slots.length || (draft.completeRead || points.length) ? `<div class="wealth-summary">
       <article class="panel wealth-hero">
         <div class="wealth-panel-title"><h3>Value over time</h3><div class="wealth-history-controls">
           <button type="button" class="btn ghost" data-wealth-replay ${points.length < 2 ? 'disabled title="Replay needs at least two points"' : ""}>Replay</button>
           <select data-wealth-option="days" aria-label="History period">${WEALTH_HISTORY_PERIODS.map(d => `<option value="${d}" ${days === d ? "selected" : ""}>${d} day${d > 1 ? "s" : ""}</option>`).join("")}<option value="league" ${days == null ? "selected" : ""}>League</option></select>
         </div></div>
-        <p class="wealth-headline">${value == null ? "—" : wealthTotalHtml(value)}${perHour == null ? "" : `<span class="wealth-rate"${poe1 ? ' title="Estimated change per hour, including market price changes"' : ""}>${esc(wealthRateText(perHour))}</span>`}
+        <p class="wealth-headline">${value == null ? "—" : wealthTotalHtml(value)}${perHour == null ? "" : `<span class="wealth-rate" title="Estimated change per hour, including market price changes">${esc(wealthRateText(perHour))}</span>`}
           <span class="wealth-replay-label" hidden><span data-wealth-replay-value></span><span class="wealth-rate" data-wealth-replay-date></span></span>
         </p>
         ${wealthChart(points)}
       </article>
-      <article class="panel${poe1 ? " wealth-breakdown-panel" : ""}">
-        <div class="wealth-panel-title"><h3>Value breakdown</h3>${poe1 ? `<select data-wealth-option="breakdown" aria-label="Breakdown by"><option value="categories" ${draft.breakdown !== "tabs" ? "selected" : ""}>Categories</option><option value="tabs" ${draft.breakdown === "tabs" ? "selected" : ""}>Tabs</option></select>` : ""}</div>
+      <article class="panel wealth-breakdown-panel">
+        <div class="wealth-panel-title"><h3>Value breakdown</h3><select data-wealth-option="breakdown" aria-label="Breakdown by"><option value="categories" ${draft.breakdown !== "tabs" ? "selected" : ""}>Categories</option><option value="tabs" ${draft.breakdown === "tabs" ? "selected" : ""}>Tabs</option></select></div>
         ${waitingPrices && lastValuation ? '<p class="muted wealth-breakdown-hint">Last valued stash read</p>' : byCategory ? '<p class="muted wealth-breakdown-hint">Items across tracked tabs</p>' : ""}
         ${wealthDonut(breakdown, byCategory ? draft.categoryFilter || "" : null)}
       </article>
     </div>` : ""}
-    ${poe1 ? "</div>" : ""}
-    ${poe1 ? `<div class="wealth-items-layout">${poe1WealthSidebar(draft, stashRows, totalsById)}` : ""}
-    ${poe1 || slots.length ? `
+    </div>
+    <div class="wealth-items-layout">${poe1WealthSidebar(draft, stashRows, totalsById)}
     <article class="panel wealth-sheet">
       <div class="wealth-toolbar">
         <input id="wealth-find" value="${esc(draft.find || "")}" placeholder="Search items" ${draft.busy ? "disabled" : ""}>
-        ${!poe1 ? `<select id="wealth-stash-filter" ${draft.busy ? "disabled" : ""}>
-          <option value="">All stashes</option>
-          ${stashRows.map(stash => `<option value="${esc(stash.id)}" ${draft.stashFilter === stash.id ? "selected" : ""}>${esc(stash.name)}</option>`).join("")}
-        </select>` : ""}
-        ${poe1 ? `<select data-wealth-option="itemFilter" aria-label="Item visibility">${itemOptions.map(([v,t]) => `<option value="${v}" ${itemFilter === v ? "selected" : ""}>${t}</option>`).join("")}</select><select data-wealth-option="sort" aria-label="Sort items">${[["value","Highest total value"],["unit-value","Highest unit value"],["quantity","Most items"],["name","Name"]].map(([v,t]) => `<option value="${v}" ${sort === v ? "selected" : ""}>${t}</option>`).join("")}</select>` : ""}
+        <select data-wealth-option="itemFilter" aria-label="Item visibility">${itemOptions.map(([v,t]) => `<option value="${v}" ${itemFilter === v ? "selected" : ""}>${t}</option>`).join("")}</select><select data-wealth-option="sort" aria-label="Sort items">${[["value","Highest total value"],["unit-value","Highest unit value"],["quantity","Most items"],["name","Name"]].map(([v,t]) => `<option value="${v}" ${sort === v ? "selected" : ""}>${t}</option>`).join("")}</select>
       </div>
       ${cardView && (filteredCardView || shown.length) ? `<div class="wealth-toolbar" role="group" aria-label="Divination card selection">${bulkSelection}</div>` : ""}
       <table class="rate-table wealth-counts"><thead><tr><th>Item</th><th>Stash</th><th>Units</th><th>Unit value</th><th>Total value</th></tr></thead>
-        <tbody>${rows || `<tr><td colspan="5" class="muted">${poe1 && !draft.slots.length ? "Read stash to see your items." : "Nothing matches."}</td></tr>`}</tbody></table>
-        ${poe1 && shown.length > limit ? `<button class="btn ghost" data-wealth-more>Show 100 more (${limit} of ${shown.length})</button>` : ""}
-    </article>` : ""}
-    ${poe1 ? "</div>" : ""}
+        <tbody>${rows || `<tr><td colspan="5" class="muted">${!draft.slots.length ? "Read stash to see your items." : "Nothing matches."}</td></tr>`}</tbody></table>
+        ${(shown.length > limit) ? `<button class="btn ghost" data-wealth-more>Show 100 more (${limit} of ${shown.length})</button>` : ""}
+    </article>
+    </div>
     ${history.length ? `<article class="panel"><h3>History</h3>
       <table class="rate-table"><thead><tr><th>Saved</th><th>Estimated value</th><th>Change</th></tr></thead><tbody>
       ${history.map((snapshot, index) => {
@@ -16142,61 +13458,9 @@ function renderWealth() {
   </section>`;
 }
 
-function renderWealthSetup() {
-  const poe2 = activeGame() === "poe2";
-  const draft = wealthDraft();
-  const index = Math.min(WEALTH_STASHES.length - 1, Math.max(0, Number(draft.setupAt) || 0));
-  const stash = WEALTH_STASHES[index];
-  const pick = `<select id="wealth-add-stash" aria-label="Stash">${WEALTH_STASHES.map((row, rowIndex) =>
-    `<option value="${rowIndex}" ${rowIndex === index ? "selected" : ""}>${esc(row.name)}</option>`).join("")}</select>`;
-  return `<div class="sheet-inner wealth-setup-sheet">
-    <header>
-      <h2>Add stash</h2>
-      <button class="close" data-wealth-setup-later type="button" aria-label="Close">×</button>
-    </header>
-    ${pick}
-    <ol class="wealth-setup-steps">
-      <li>${poe2 ? `In ${esc(draft.league)}, open the selected stash tab’s settings in PoE 2. ` : ""}<b>Make this stash tab public</b>${poe2 ? " only if you want its contents listed for trade." : ""}</li>
-      <li>
-        <b>Use this exact tab name</b>${poe2 ? " in game. The price in the name identifies this stash on the trade site." : ""}
-        <div class="wealth-setup-name">
-          <input readonly value="${esc(wealthTabName(stash))}" aria-label="Tab name">
-          <button type="button" class="btn ghost" data-wealth-copy="${esc(stash.id)}" aria-label="Copy tab name">Copy</button>
-        </div>
-      </li>
-      ${poe2 ? `<li>Save the tab in game and change zones. Click <b>Add</b> here to include it in searches. Enter Account#1234 with your own name and number, then click <b>Read tabs</b>. Listings can take time to appear.</li>` : ""}
-    </ol>
-    <div class="wealth-setup-actions">
-      <button type="button" class="btn ghost" data-wealth-setup-later>Cancel</button>
-      <button type="button" class="btn gold" data-wealth-add-confirm>Add</button>
-    </div>
-  </div>`;
-}
-
-function setWealthListed(id, on) {
-  state.wealthTabs = { ...(state.wealthTabs || {}), [id]: !!on };
-  try { save(); } catch { /* the choice still shows */ }
-}
-
-function paintWealthSetup() {
-  const dialog = document.getElementById("wealth-setup");
-  if (!dialog) return;
-  if (!dialog.dataset.wired) {
-    dialog.dataset.wired = "1";
-    dialog.addEventListener("close", () => { wealthDraft().setupOpen = false; });
-  }
-  const draft = wealthDraft();
-  if (ui.view !== "wealth" || !draft.setupOpen) {
-    if (dialog.open) dialog.close();
-    return;
-  }
-  dialog.innerHTML = renderWealthSetup();
-  if (!dialog.open) dialog.showModal();
-}
-
 function repaintWealth() {
-  if (ui.view !== "wealth" || wealthDraft().drawing) return;
-  if (activeGame() === "poe1") hideItemTip();
+  if (ui.view !== "wealth") return;
+  hideItemTip();
   document.getElementById("main").innerHTML = renderWealth();
   paintPoe1StashWait();
   const draft = wealthDraft();
@@ -16207,171 +13471,8 @@ function repaintWealth() {
       if (typeof draft.focusAt === "number" && field.setSelectionRange) field.setSelectionRange(draft.focusAt, draft.focusAt);
     }
   }
-  const capture = document.getElementById("wealth-capture");
-  paintWealthSetup();
-  if (!capture) return;
-  capture.addEventListener("pointerdown", event => {
-    if (event.button !== 0 || draft.drawing || draft.busy || (!draft.markTab && !draft.frameTab && draft.slots.length >= 48)) return;
-    event.preventDefault();
-    const rect = capture.getBoundingClientRect();
-    const point = e => ({
-      x: Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)),
-      y: Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height)),
-    });
-    const start = point(event);
-    const marker = document.createElement("span");
-    marker.className = "wealth-region";
-    capture.append(marker);
-    capture.setPointerCapture(event.pointerId);
-    draft.drawing = true;
-    let region;
-    const move = e => {
-      if (e.pointerId !== event.pointerId) return;
-      const end = point(e);
-      region = { x: Math.min(start.x, end.x), y: Math.min(start.y, end.y),
-        w: Math.abs(end.x - start.x), h: Math.abs(end.y - start.y) };
-      Object.assign(marker.style, { left: region.x * 100 + "%", top: region.y * 100 + "%",
-        width: region.w * 100 + "%", height: region.h * 100 + "%" });
-    };
-    const finish = e => {
-      if (e.pointerId !== event.pointerId) return;
-      capture.removeEventListener("pointermove", move);
-      capture.removeEventListener("pointerup", finish);
-      capture.removeEventListener("pointercancel", finish);
-      capture.removeEventListener("lostpointercapture", finish);
-      draft.drawing = false;
-      marker.remove();
-      if (e.type !== "pointerup" || !region || region.w * rect.width < 5 || region.h * rect.height < 5) return;
-      if (draft.frameTab) {
-        readFramedCurrency(draft, region).catch(() => {
-          draft.message = "Could not read that box. Draw it again along the colored border.";
-          repaintWealth();
-        });
-        return;
-      }
-      if (draft.markTab) {
-        markWealthTab(draft, region).catch(() => {
-          draft.message = "Could not read the marked region. Try again.";
-          repaintWealth();
-        });
-        return;
-      }
-      draft.slots.push({ ...region, name: "", count: "" });
-      draft.dirty = true;
-      repaintWealth();
-    };
-    capture.addEventListener("pointermove", move);
-    capture.addEventListener("pointerup", finish);
-    capture.addEventListener("pointercancel", finish);
-    capture.addEventListener("lostpointercapture", finish);
-  });
 }
 
-async function acceptWealthCapture(msg) {
-  const draft = wealthDraft();
-  if (msg.automatic && (!state.wealthAuto?.[draft.league]?.enabled || draft.dirty || draft.busy || draft.markTab || draft.drawing)) return;
-  draft.busy = false;
-  if (msg.error) {
-    draft.message = msg.error;
-    repaintWealth();
-    return;
-  }
-  if (typeof msg.image !== "string" || !msg.image.startsWith("data:image/png;base64,")) {
-    draft.message = "SSE did not receive a screenshot. Try marking the Currency tab again.";
-    repaintWealth();
-    return;
-  }
-  const capture = draft.capture = {};
-  const image = new Image();
-  image.src = msg.image;
-  try { await image.decode(); }
-  catch {
-    if (draft.capture === capture) {
-      draft.busy = false;
-      draft.message = "The screenshot could not be read.";
-      repaintWealth();
-    }
-    return;
-  }
-  if (draft.capture !== capture || draft !== wealthDraft()) return;
-  const calibration = state.wealthCalibration?.[draft.league];
-  const width = draft.width || calibration?.width;
-  const height = draft.height || calibration?.height;
-  if (width !== image.naturalWidth || height !== image.naturalHeight) draft.slots = [];
-  draft.image = msg.image;
-  draft.dirty = false;
-  draft.markTab = !!msg.markTab;
-  draft.width = image.naturalWidth;
-  draft.height = image.naturalHeight;
-  draft.busy = false;
-  draft.autoCurrency = false;
-  draft.frameTab = false;
-  if (!draft.markTab) {
-    draft.frameTab = true;
-    draft.slots = [];
-    draft.message = "Draw a tight box around the Currency tab, along the colored border.";
-  } else {
-    draft.slots.forEach(slot => { slot.count = ""; });
-    draft.message = "Draw a box on the image below.";
-  }
-  if (ui.view !== "wealth" && (draft.markTab || !msg.automatic)) {
-    ui.view = "wealth";
-    render();
-  } else {
-    repaintWealth();
-  }
-  if (draft.markTab || draft.frameTab) document.querySelector(".shell")?.scrollTo({ top: 0, left: 0 });
-  else if (draft.slots.length) await readWealthCounts();
-}
-
-async function readWealthCounts() {
-  const draft = wealthDraft();
-  if (!draft.image || draft.busy || !draft.slots.length) return;
-  const source = draft.image;
-  const capture = draft.capture;
-  const slots = draft.slots.slice();
-  draft.busy = true;
-  draft.message = "Reading counts…";
-  repaintWealth();
-  try {
-    const image = new Image();
-    image.src = source;
-    await image.decode();
-    const canvas = document.createElement("canvas");
-    const context = canvas.getContext("2d");
-    const crops = slots.map(slot => {
-      const width = Math.max(1, Math.round(slot.w * image.naturalWidth));
-      const height = Math.max(1, Math.round(slot.h * image.naturalHeight));
-      const scale = Math.min(8, Math.max(4, Math.ceil(72 / height)));
-      const pad = 12;
-      canvas.width = Math.min(420, width * scale + pad * 2);
-      canvas.height = Math.min(180, height * scale + pad * 2);
-      context.fillStyle = "#000";
-      context.fillRect(0, 0, canvas.width, canvas.height);
-      context.imageSmoothingEnabled = false;
-      context.drawImage(image, Math.round(slot.x * image.naturalWidth),
-        Math.round(slot.y * image.naturalHeight), width, height, pad, pad, width * scale, height * scale);
-      return canvas.toDataURL("image/png").split(",")[1];
-    });
-    const counts = await webviewJson({ type: "wealth-ocr", crops }, 35000, "Count recognition timed out.");
-    if (draft.capture !== capture || draft !== wealthDraft()) return;
-    if (!Array.isArray(counts) || counts.length !== slots.length) throw new Error("Count recognition returned an incomplete result.");
-    slots.forEach((slot, index) => {
-      const text = String(counts[index] || "").trim().replace(/[,\s]/g, "");
-      slot.count = /^\d{1,7}$/.test(text) ? text : "";
-    });
-    const read = slots.filter(slot => slot.count !== "").length;
-    draft.message = draft.autoCurrency
-      ? `Read ${read} stack${read === 1 ? "" : "s"}. Fix any blank or wrong count, then save.`
-      : "Review the counts. Enter 0 for an empty slot.";
-  } catch (err) {
-    if (draft.capture === capture) draft.message = err.message;
-  } finally {
-    if (draft.image === source) { draft.busy = false; repaintWealth(); }
-  }
-}
-
-const POE2_WEALTH_REFRESH_MS = 15 * 60 * 1000;
 const POE1_HOURLY_STASH_MS = 60 * 60 * 1000;
 const poe1StashSessionStartedAt = Date.now();
 const poe1StashScheduleFrom = new Map();
@@ -16384,8 +13485,6 @@ const POE1_STASH_ATTEMPT_KEY = `${STORAGE_KEY}:poe1-stash-attempt`;
 const poe1ManualStashPacing = loadPoe1StashPacing();
 let poe1LaunchReadReady = false;
 let poe1LaunchReadPending = true;
-let wealthReadStarted = 0;
-let wealthRetryAt = 0;
 let wealthRefreshTimer = 0;
 let stashCountdownTimer = 0;
 let poe1SignedIn = false;
@@ -16430,7 +13529,7 @@ function askPoe1Session() {
 
 function wealthLastReadAt() {
   let latest = 0;
-  const series = activeGame() === "poe1" ? state.poe1WealthSeries : state.wealthSeries;
+  const series = state.poe1WealthSeries;
   for (const row of series || []) {
     if (!row || row.league !== wealthLeague()) continue;
     const at = Number(row.at);
@@ -16461,12 +13560,6 @@ function poe1NextHourlyStashAt(draft) {
 function poe1HourlyStashDue(draft) {
   if (!poe1HourlyStashEnabled(draft.league) || draft.stashRead || draft.tabsRetryAt) return false;
   return Date.now() >= poe1NextHourlyStashAt(draft);
-}
-
-function poe2WealthRefreshDue() {
-  if (wealthRetryAt && Date.now() < wealthRetryAt) return false;
-  const last = Math.max(wealthLastReadAt(), wealthReadStarted);
-  return !last || Date.now() - last >= POE2_WEALTH_REFRESH_MS;
 }
 
 function schedulePoe1StashRetry() {
@@ -16631,25 +13724,16 @@ function paintPoe1StashWait() {
 async function readWealthTab(opts) {
   const draft = wealthDraft();
   const auto = opts?.auto === true;
-  const poe1 = activeGame() === "poe1";
   const launch = opts?.launch === true;
-  if (launch && (!poe1 || !poe1LaunchReadReady || !poe1LaunchReadPending || poe1StashReadWasRecent(draft))) return;
-  if (draft.busy || (poe1 && Date.now() < (draft.nextStashReadAt || 0))) return;
-  if (poe1 && (!auto || launch) && Date.now() < poe1ManualStashPacing.until) return;
-  if (auto && !poe1 && !poe2WealthRefreshDue()) return;
-  if (auto && poe1) {
+  if (launch && (!poe1LaunchReadReady || !poe1LaunchReadPending || poe1StashReadWasRecent(draft))) return;
+  if (draft.busy || (Date.now() < (draft.nextStashReadAt || 0))) return;
+  if ((!auto || launch) && Date.now() < poe1ManualStashPacing.until) return;
+  if (auto) {
     if (!launch && !draft.stashRead && !poe1HourlyStashDue(draft)) return;
     if (!poe1SignedIn) {
       askPoe1Session();
       return;
     }
-  }
-  const account = draft.account.trim();
-  if (!poe1 && account.length < 2) {
-    if (auto) return;
-    draft.message = "Enter the account name from the Path of Exile website.";
-    repaintWealth();
-    return;
   }
   if (!window.chrome?.webview) {
     if (auto) return;
@@ -16657,12 +13741,9 @@ async function readWealthTab(opts) {
     repaintWealth();
     return;
   }
-  if (poe1 && (!Array.isArray(draft.poe1Tabs) || !draft.poe1Tabs.length)) draft.poe1Tabs = savedPoe1Tabs(draft.league);
-  const poe1Tabs = poe1 ? (Array.isArray(draft.poe1Tabs) ? draft.poe1Tabs : []).filter(tab => poe1StashOn(tab.index)) : [];
-  const stashes = poe1 ? [] : WEALTH_STASHES.filter(stash => wealthOn(stash.id)).map(stash => ({
-    id: stash.id, name: stash.name, price: stash.price, category: stash.category || "",
-  }));
-  if (poe1 && !poe1Tabs.length) {
+  if (!Array.isArray(draft.poe1Tabs) || !draft.poe1Tabs.length) draft.poe1Tabs = savedPoe1Tabs(draft.league);
+  const poe1Tabs = (Array.isArray(draft.poe1Tabs) ? draft.poe1Tabs : []).filter(tab => poe1StashOn(tab.index));
+  if (!poe1Tabs.length) {
     if (auto) return;
     if (!draft.poe1Tabs.length && poe1SignedIn) {
       draft.readAfterTabList = true;
@@ -16673,7 +13754,7 @@ async function readWealthTab(opts) {
     repaintWealth();
     return;
   }
-  if (poe1 && poe1Tabs.length > POE1_WEALTH_TAB_LIMIT) {
+  if (poe1Tabs.length > POE1_WEALTH_TAB_LIMIT) {
     if (auto) return;
     draft.message = `Choose up to ${POE1_WEALTH_TAB_LIMIT} stash tabs before reading.`;
     repaintWealth();
@@ -16681,11 +13762,11 @@ async function readWealthTab(opts) {
   }
   const tabIndices = poe1Tabs.map(tab => tab.index);
   const selection = tabIndices.join(",");
-  const pending = poe1 && draft.stashRead?.selection === selection ? draft.stashRead : null;
-  if (poe1 && auto && !launch && !pending && !poe1HourlyStashDue(draft)) return;
-  const manualPoe1Read = poe1 && (pending?.manual ?? opts?.manual ?? (launch || !auto));
-  if (poe1 && draft.stashRead && Date.now() < draft.retryAt) return;
-  const lastRead = poe1 ? draft.lastStashRead : null;
+  const pending = (draft.stashRead?.selection === selection) ? draft.stashRead : null;
+  if (auto && !launch && !pending && !poe1HourlyStashDue(draft)) return;
+  const manualPoe1Read = pending?.manual ?? opts?.manual ?? (launch || !auto);
+  if (draft.stashRead && Date.now() < draft.retryAt) return;
+  const lastRead = draft.lastStashRead;
   if (!pending && lastRead?.selection === selection && Date.now() < lastRead.until) {
     if (!auto && !lastRead.noticeShown) {
       lastRead.noticeShown = true;
@@ -16693,136 +13774,113 @@ async function readWealthTab(opts) {
     }
     return;
   }
-  if (poe1 && !pending) draft.stashRead = null;
-  if (!poe1 && !stashes.length) {
-    if (auto) return;
-    draft.message = "Turn on at least one stash tab.";
-    repaintWealth();
-    return;
-  }
-  if (!poe1) {
-    state.wealthAccount = account;
-    try { save(); } catch { /* the read can still run */ }
-  }
-  if (poe1) {
-    poe1LaunchReadPending = false;
-    const now = Date.now();
-    poe1StashScheduleFrom.set(draft.league, now);
-    try { localStorage.setItem(POE1_STASH_ATTEMPT_KEY, String(now)); }
-    catch { /* This session still tracks the attempt in memory. */ }
-  }
-  else wealthReadStarted = Date.now();
+  if (!pending) draft.stashRead = null;
+  poe1LaunchReadPending = false;
+  const now = Date.now();
+  poe1StashScheduleFrom.set(draft.league, now);
+  try { localStorage.setItem(POE1_STASH_ATTEMPT_KEY, String(now)); }
+  catch { /* This session still tracks the attempt in memory. */ }
   draft.busy = true;
-  draft.message = poe1 ? "Reading stash tabs…" : "Reading public stash tabs…";
+  draft.message = "Reading stash tabs…";
   publishWealthLive("Reading…");
   repaintWealth();
   let retryWithUpdatedTabs = false;
   try {
-    if (poe1) maybeRefreshPoe1();
+    maybeRefreshPoe1();
     const remaining = pending ? tabIndices.filter(index => !pending.groups.has(String(index))) : tabIndices;
     const result = await webviewJson(
-      poe1
-        ? { type: "wealth-stash", game: "poe1", league: draft.league, tabs: remaining, resume: !!pending?.tabs, knownTabs: poe1Tabs,
-          fullReadRequests: tabIndices.length + (tabIndices.includes(0) ? 0 : 1) }
-        : { type: "wealth-stash", league: draft.league, account, stashes },
-      poe1 ? 150000 : 90000,
-      poe1 ? "The stash read timed out. Try again in a moment." : "The trade site timed out. Try again in a moment.",
-      poe1 ? wait => showPoe1StashWait(draft, wait) : undefined);
+      { type: "wealth-stash", game: "poe1", league: draft.league, tabs: remaining, resume: !!pending?.tabs, knownTabs: poe1Tabs,
+          fullReadRequests: tabIndices.length + (tabIndices.includes(0) ? 0 : 1) },
+      150000,
+      "The stash read timed out. Try again in a moment.",
+      wait => showPoe1StashWait(draft, wait));
     if (draft !== wealthDraft()) return;
     let groups = Array.isArray(result?.stashes) ? result.stashes : [];
     const partial = groups.some(group => group?.partial);
-    if (poe1) {
-      if (result?.tabsChanged && Array.isArray(result.tabs)) {
-        applyPoe1StashTabs(draft, result.tabs);
-        draft.stashRead = null;
-        draft.retryAt = 0;
-        retryWithUpdatedTabs = !opts?.tabsUpdated;
-        draft.message = retryWithUpdatedTabs ? "Stash tabs updated. Reading again…" : "Stash tabs changed during the read. Click Read stash to try again.";
-        return;
-      }
-      const selected = new Set(tabIndices.map(String));
-      const read = pending?.groups || new Map();
-      const tabs = result?.tabs || pending?.tabs;
-      const names = new Map((tabs || poe1Tabs).map(tab => [String(tab.index), tab.name]));
-      for (const group of groups) {
-        const id = String(group?.id);
-        if (selected.has(id) && !group.partial && Array.isArray(group.stacks))
-          read.set(id, { ...group, name: names.get(id) || group.name });
-      }
-      if (result?.retryAfterMs > 0 && read.size < tabIndices.length) {
-        draft.retryAt = Date.now() + result.retryAfterMs;
-        draft.stashRead = { selection, groups: read, tabs, manual: manualPoe1Read };
-        draft.message = `${poe1StashPauseMessage(result)} ${read.size}/${tabIndices.length} tabs read. SSE will resume automatically.`;
-        return;
-      }
+    if (result?.tabsChanged && Array.isArray(result.tabs)) {
+      applyPoe1StashTabs(draft, result.tabs);
       draft.stashRead = null;
-      if (result?.limited || partial || read.size < tabIndices.length) {
-        draft.retryAt = 0;
-        const unread = poe1Tabs.filter(tab => !read.has(String(tab.index)));
-        const names = unread.slice(0, 3).map(tab => tab.name).join(", ");
-        const failed = names
-          ? `Could not read ${names}${unread.length > 3 ? ` and ${unread.length - 3} more` : ""}.`
-          : "Some selected tabs could not be read.";
-        draft.message = draft.completeRead || wealthHasBaseline()
-          ? `${failed} Wealth still shows the last complete read.`
-          : `${failed} Try reading the stash again.`;
-        return;
-      }
-      groups = tabIndices.map(index => read.get(String(index)));
-      applyPoe1StashTabs(draft, tabs);
-      draft.completeRead = true;
+      draft.retryAt = 0;
+      retryWithUpdatedTabs = !opts?.tabsUpdated;
+      draft.message = retryWithUpdatedTabs ? "Stash tabs updated. Reading again…" : "Stash tabs changed during the read. Click Read stash to try again.";
+      return;
     }
+    const selected = new Set(tabIndices.map(String));
+    const read = pending?.groups || new Map();
+    const tabs = result?.tabs || pending?.tabs;
+    const names = new Map((tabs || poe1Tabs).map(tab => [String(tab.index), tab.name]));
+    for (const group of groups) {
+      const id = String(group?.id);
+      if (selected.has(id) && !group.partial && Array.isArray(group.stacks))
+        read.set(id, { ...group, name: names.get(id) || group.name });
+    }
+    if (result?.retryAfterMs > 0 && read.size < tabIndices.length) {
+      draft.retryAt = Date.now() + result.retryAfterMs;
+      draft.stashRead = { selection, groups: read, tabs, manual: manualPoe1Read };
+      draft.message = `${poe1StashPauseMessage(result)} ${read.size}/${tabIndices.length} tabs read. SSE will resume automatically.`;
+      return;
+    }
+    draft.stashRead = null;
+    if (result?.limited || partial || read.size < tabIndices.length) {
+      draft.retryAt = 0;
+      const unread = poe1Tabs.filter(tab => !read.has(String(tab.index)));
+      const names = unread.slice(0, 3).map(tab => tab.name).join(", ");
+      const failed = names
+        ? `Could not read ${names}${unread.length > 3 ? ` and ${unread.length - 3} more` : ""}.`
+        : "Some selected tabs could not be read.";
+      draft.message = draft.completeRead || wealthHasBaseline()
+        ? `${failed} Wealth still shows the last complete read.`
+        : `${failed} Try reading the stash again.`;
+      return;
+    }
+    groups = tabIndices.map(index => read.get(String(index)));
+    applyPoe1StashTabs(draft, tabs);
+    draft.completeRead = true;
     draft.slots = groups.flatMap(group => (Array.isArray(group?.stacks) ? group.stacks : []).filter(row => row && row.name).map(row => ({
-      ...(poe1 ? { frameType: row.frameType, gemLevel: row.gemLevel, gemQuality: row.gemQuality,
-        corrupted: row.corrupted, identified: row.identified, baseType: row.baseType, icon: row.icon,
-        ultimatum: row.ultimatum, cardRewards: row.cardRewards, cardSetSize: row.cardSetSize, cardArtFilename: row.cardArtFilename } : {}),
+      frameType: row.frameType, gemLevel: row.gemLevel, gemQuality: row.gemQuality,
+      corrupted: row.corrupted, identified: row.identified, baseType: row.baseType, icon: row.icon,
+      ultimatum: row.ultimatum, cardRewards: row.cardRewards, cardSetSize: row.cardSetSize, cardArtFilename: row.cardArtFilename,
       name: String(row.name),
       count: String(row.count ?? ""),
       stash: String(group.id || ""),
       stashName: String(group.name || ""),
     })));
-    if (poe1) draft.stashReadAt = Date.now();
+    draft.stashReadAt = Date.now();
     const recorded = rememberWealthPoint(draft);
     let snapshotSaved = true;
-    if (poe1) {
-      const now = draft.stashReadAt;
-      draft.lastStashRead = { selection, until: now + POE1_STASH_REPEAT_MS };
-      if (manualPoe1Read) {
-        advancePoe1ManualStashPacing(poe1ManualStashPacing, now);
-        try { localStorage.setItem(POE1_STASH_PACING_KEY, JSON.stringify(poe1ManualStashPacing)); }
-        catch { /* The cooldown still applies for this session. */ }
-      }
-      draft.nextStashReadAt = Number(result?.nextReadAt) || 0;
-      draft.nextAutoStashReadAt = Number(result?.nextAutoReadAt) || 0;
-      draft.retryAt = 0;
-      draft.awaitingValuation = !recorded;
-      snapshotSaved = savePoe1StashSnapshot(draft);
-    } else {
-      wealthReadStarted = Date.now();
-      wealthRetryAt = 0;
+    const now = draft.stashReadAt;
+    draft.lastStashRead = { selection, until: now + POE1_STASH_REPEAT_MS };
+    if (manualPoe1Read) {
+      advancePoe1ManualStashPacing(poe1ManualStashPacing, now);
+      try { localStorage.setItem(POE1_STASH_PACING_KEY, JSON.stringify(poe1ManualStashPacing)); }
+      catch { /* The cooldown still applies for this session. */ }
     }
+    draft.nextStashReadAt = Number(result?.nextReadAt) || 0;
+    draft.nextAutoStashReadAt = Number(result?.nextAutoReadAt) || 0;
+    draft.retryAt = 0;
+    draft.awaitingValuation = !recorded;
+    snapshotSaved = savePoe1StashSnapshot(draft);
     draft.message = draft.slots.length
-      ? `${poe1 && !manualPoe1Read ? "Hourly read" : "Read"} ${draft.slots.length} stacks${partial || result.limited ? (poe1 ? ". Some selected tabs were not read." : ". The trade site stopped before every tab finished.") : "."}`
-      : (poe1 ? "Nothing in the selected stash tabs." : "Nothing listed yet. Name each tab exactly as shown, set it public, change zones, then read again.");
-    if (poe1 && !recorded) draft.message += " Waiting for market prices.";
+      ? `${!manualPoe1Read ? "Hourly read" : "Read"} ${draft.slots.length} stacks${partial || result.limited ? ". Some selected tabs were not read." : "."}`
+      : "Nothing in the selected stash tabs.";
+    if (!recorded) draft.message += " Waiting for market prices.";
     if (!snapshotSaved) draft.message += " Could not save this stash read locally.";
   } catch (err) {
     if (draft === wealthDraft()) {
       draft.message = err.message || "Could not read the tab.";
       if (/sign in again/i.test(draft.message)) poe1SignedIn = false;
-      if (poe1) draft.retryAt = draft.stashRead ? Date.now() + 2 * 60000 : 0;
-      else wealthRetryAt = Date.now() + 2 * 60000;
+      draft.retryAt = draft.stashRead ? Date.now() + 2 * 60000 : 0;
     }
   } finally {
     if (draft === wealthDraft()) {
-      if (poe1) draft.stashWaitUntil = 0;
+      draft.stashWaitUntil = 0;
       draft.busy = false;
       publishWealthLive();
       repaintWealth();
     }
     if (retryWithUpdatedTabs && draft === wealthDraft()) {
       await readWealthTab({ tabsUpdated: true, manual: manualPoe1Read });
-    } else if (poe1) schedulePoe1StashRetry();
+    } else schedulePoe1StashRetry();
   }
 }
 
@@ -16845,18 +13903,6 @@ function renderSettings() {
         <div class="hotkey-rows">
           <div class="hotkey-row"><span>Open app</span><button class="hotkey-btn${ui.hotkeyCapture === "open" ? " is-listening" : ""}" data-hotkey-bind="open" type="button">${ui.hotkeyCapture === "open" ? "Press a key…" : esc(hotkeys().open)}</button></div>
           <div class="hotkey-row"><span>Go to hideout</span><button class="hotkey-btn${ui.hotkeyCapture === "hideout" ? " is-listening" : ""}" data-hotkey-bind="hideout" type="button">${ui.hotkeyCapture === "hideout" ? "Press a key…" : esc(hotkeys().hideout)}</button></div>
-          ${poe1 ? "" : `<div class="hotkey-row">
-            <span>Log copied item</span>
-            <button class="hotkey-btn${ui.hotkeyCapture === "log" ? " is-listening" : ""}" data-hotkey-bind="log" type="button">${
-              ui.hotkeyCapture === "log" ? "Press a key…" : esc(hotkeys().log)
-            }</button>
-          </div>
-          <div class="hotkey-row">
-            <span>Next kill</span>
-            <button class="hotkey-btn${ui.hotkeyCapture === "next" ? " is-listening" : ""}" data-hotkey-bind="next" type="button">${
-              ui.hotkeyCapture === "next" ? "Press a key…" : esc(hotkeys().next)
-            }</button>
-          </div>`}
           <div class="hotkey-row">
             <span>Price overlay</span>
             <span class="hotkey-combo">
@@ -16934,138 +13980,6 @@ function renderSettings() {
   `;
 }
 
-function renderBossDialog(boss) {
-  const kills = killCount(boss.id);
-  const counts = dropCounts(boss.id);
-  const hits = dropHits(boss.id);
-  const progress = uniqueProgress(boss);
-  const recent = logsFor(boss.id).slice(0, 8);
-  const uniqueRows = (boss.uniques || [])
-    .map((item) => {
-      const qty = counts[item.id] || 0;
-      return `
-        <div class="unique-row">
-          <div>
-            <div class="unique-name">${itemNameHtml(item.name)} ${priceChip(item.name)}</div>
-            ${item.notes ? `<div class="muted">${esc(item.notes)}</div>` : ""}
-          </div>
-          <span class="rarity">${esc(rarityLabel(item.rarity))}</span>
-          ${rateHtml(qty, hits[item.id] || 0, kills)}
-        </div>`;
-    })
-    .join("");
-  const extraRows = extraDrops(boss)
-    .map(
-      (item) => `
-        <div class="unique-row">
-          <div><div class="unique-name">${itemNameHtml(item.name)}</div></div>
-          <span class="rarity">logged</span>
-          ${rateHtml(item.qty, item.hits || 0, kills)}
-        </div>`
-    )
-    .join("");
-  const copiesByUnique = new Map();
-  for (const log of logsFor(boss.id)) {
-    for (const drop of log.drops || []) {
-      if (!drop.rolls?.length) continue;
-      if (!drop.id) drop.id = uid();
-      const id = drop.uniqueId || slug(drop.name);
-      if (!copiesByUnique.has(id)) copiesByUnique.set(id, { name: drop.name, copies: [] });
-      copiesByUnique.get(id).copies.push({ at: log.at, log, drop });
-    }
-  }
-  const rollHistory = [...copiesByUnique.values()]
-    .map(
-      (group) => `<div>
-        <h3>${esc(group.name)} rolls</h3>
-        <p class="muted">Logged copies of this unique.</p>
-        <div class="log-list" style="margin-top:10px">${group.copies
-          .map(
-            (copy) => `<div class="log-item"><div class="when">${esc(formatWhen(copy.at))}</div><div class="pill-block"><span class="pill">${itemNameHtml(copy.drop.name, "xs")}</span>${priceChip(copy.drop.name)}</div></div>`
-          )
-          .join("")}</div>
-      </div>`
-    )
-    .join("");
-
-  const rewards = (boss.rewards || [])
-    .map((reward) => {
-      const claimed = !!state.claimed[boss.id + "::" + reward];
-      return `<label class="check">
-        <input type="checkbox" data-claim="${esc(boss.id)}" data-reward="${esc(reward)}" ${claimed ? "checked" : ""} />
-        <span>${esc(reward)}</span>
-      </label>`;
-    })
-    .join("");
-
-  document.getElementById("boss-dialog-body").innerHTML = `
-    <div class="sheet-inner">
-      <div class="sheet-art" aria-hidden="true">${bossArtHtml(boss, "sheet-art-img")}</div>
-      <header>
-        <div>
-          <div class="tags">
-            <span class="tag">${esc(boss.group || boss.category)}</span>
-            ${
-              progress.total && progress.have === progress.total
-                ? `<span class="badge complete">All drops</span>`
-                : progress.total
-                  ? `<span class="badge">${progress.have}/${progress.total}</span>`
-                  : ""
-            }
-          </div>
-          <h2 style="margin-top:8px">${esc(boss.name)}</h2>
-          <p class="muted">${esc(boss.area || "")}${boss.access ? " · " + esc(boss.access) : ""}</p>
-        </div>
-        <button class="close" data-close="boss-dialog" type="button" aria-label="Close">×</button>
-      </header>
-      ${
-        uniqueRows
-          ? `<div><h3>Drop table</h3><p class="muted">Drop % is kills that dropped it, not copies. Two of the same item on one kill is 100%, not 200%.</p><div class="unique-list" style="margin-top:10px">${uniqueRows}</div></div>`
-          : `<p class="muted">No exclusive unique table for this fight. Farm it from the dashboard to log whatever dropped.</p>`
-      }
-      ${
-        extraRows
-          ? `<div><h3>Other logged drops</h3><div class="unique-list" style="margin-top:10px">${extraRows}</div></div>`
-          : ""
-      }
-      <div class="metrics">
-        <div class="metric"><span>Kills</span><strong>${kills}</strong></div>
-        <div class="metric"><span>Drops found</span><strong>${
-          progress.total ? `${progress.have}/${progress.total}` : "—"
-        }</strong></div>
-        <div class="metric"><span>Complete</span><strong>${progress.total ? esc(formatPct(progress.have, progress.total)) : "—"}</strong></div>
-      </div>
-      <div class="card-actions">
-        <button class="btn gold" data-farm="${esc(boss.id)}" type="button">Farm this</button>
-      </div>
-      ${rollHistory}
-      ${rewards ? `<div><h3>First-kill rewards</h3><div class="check-grid" style="margin-top:10px">${rewards}</div></div>` : ""}
-      <div>
-        <h3>Recent kills</h3>
-        ${
-          recent.length
-            ? `<div class="log-list" style="margin-top:10px">${recent
-                .map((log) => {
-                  return `<div class="log-item"><div class="when">${esc(formatWhen(log.at))}</div>${dropPills(log.drops, log.id)}</div>`;
-                })
-                .join("")}</div>`
-            : `<p class="muted">No kills yet.</p>`
-        }
-      </div>
-    </div>
-  `;
-}
-
-function uniqueById(id) {
-  if (!id) return null;
-  const aliases = new Set([id, slug(canonicalName(String(id).replace(/-/g, " ")))]);
-  for (const boss of allBosses()) {
-    const hit = (boss.uniques || []).find((item) => aliases.has(item.id) || item.id === id);
-    if (hit) return hit;
-  }
-  return null;
-}
-
 function matchFrom(list, query) {
   const q = query.trim().toLowerCase();
   if (!q) return [];
@@ -17077,313 +13991,6 @@ function matchFrom(list, query) {
     else if (lower.includes(q)) contains.push(name);
   }
   return starts.concat(contains).slice(0, 10);
-}
-
-function dropPriceChip(drop, logId) {
-  if (drop?.quoting) return `<span class="price-chip is-empty">this roll…</span>`;
-  const quote = drop?.quote;
-  const league = quote?.league || leagueId();
-  const listed = quote?.listings ? quote.listings.toLocaleString() + " with these rolls" : "these rolls";
-  const title = `PoE 2 trade · ${league} · ${listed}`;
-  const mapped = Number(quote?.mapped) || 0;
-  if (quote?.url && mapped > 0 && n) {
-    if (pricedHit(quote) && Number(quote.amount) > 0) {
-      const label = quote.unit && Number.isFinite(quote.amount) ? formatAmount(quote.amount, quote.unit) : formatDivine(quote.divine);
-      const currency = quoteCurrencyName(quote);
-      return `<button type="button" class="price-chip" data-open-trade="${esc(quote.url)}" title="${esc(title)}" ${itemHoverAttr(currency)}>${itemIconHtml(currency)}${esc(label)}</button>`;
-    }
-    return `<button type="button" class="price-chip is-empty is-lookup" data-open-trade="${esc(quote.url)}" title="${esc(title)}">no listing</button>`;
-  }
-  if (drop?.rolls?.length) {
-    const err = quote?.error ? ` · ${quote.error}` : "";
-    return `<button type="button" class="price-chip is-empty is-lookup" data-quote-drop="${esc(drop.id || "")}" data-quote-log="${esc(logId || "")}" title="${esc("Click to search PoE 2 trade for the selected mods" + err)}">Check trade</button>`;
-  }
-  return priceChip(drop?.name);
-}
-
-function dropPills(drops, logId) {
-  if (!drops?.length) return `<div class="muted" style="margin-top:8px">Nothing dropped</div>`;
-  return `<div class="drop-pills">${drops
-    .map((drop) => {
-      return `<div class="pill-block"><span class="pill">${itemNameHtml(drop.name, "xs")}${drop.qty > 1 ? " ×" + drop.qty : ""}</span>${priceChip(drop.name)}</div>`;
-    })
-    .join("")}</div>`;
-}
-
-function dropCheckHtml(item, counts, hits, kills, nameClass) {
-  const qty = counts[item.id] || 0;
-  return `
-    <div class="drop-block">
-      <label class="check">
-        <input type="checkbox" data-drop-id="${esc(item.id)}" data-drop-name="${esc(item.name)}" />
-        <span class="${nameClass}">${itemNameHtml(item.name)}</span>
-        <span class="pct">${esc(formatPct(hits[item.id] || 0, kills))}</span>
-        <input type="number" min="1" value="1" data-qty="${esc(item.id)}" />
-      </label>
-    </div>`;
-}
-
-function suggestCatalog() {
-  const seen = new Set();
-  const items = [];
-  function add(item) {
-    if (!item?.name) return;
-    const id = item.id || slug(item.name);
-    if (seen.has(id)) return;
-    seen.add(id);
-    items.push({ id, name: item.name });
-  }
-  SEARCH_ITEMS.forEach((name) => add(typeof name === "string" ? { name } : name));
-  allBosses().forEach((boss) => (boss.uniques || []).forEach(add));
-  for (const hit of prices.byName.values()) add({ name: hit.name });
-  return items;
-}
-
-function matchSuggest(query) {
-  const q = query.trim().toLowerCase();
-  if (!q) return [];
-  const starts = [];
-  const contains = [];
-  for (const item of suggestCatalog()) {
-    const name = item.name.toLowerCase();
-    if (name.startsWith(q)) starts.push(item);
-    else if (name.includes(q)) contains.push(item);
-  }
-  return starts.concat(contains).slice(0, 10);
-}
-
-function renderLogDialog(boss) {
-  const kills = killCount(boss.id);
-  const counts = dropCounts(boss.id);
-  const hits = dropHits(boss.id);
-  const uniqueChecks = (boss.uniques || [])
-    .map((item) => dropCheckHtml(item, counts, hits, kills, "unique-name"))
-    .join("");
-
-  document.getElementById("log-dialog-body").innerHTML = `
-    <form class="panel-form" id="loot-form" data-boss="${esc(boss.id)}" data-log="${esc(ui.editLogId || "")}">
-      <header style="display:flex;justify-content:space-between;align-items:flex-start">
-        <div>
-          <h2>What dropped?</h2>
-          <p class="muted">${esc(boss.name)}</p>
-        </div>
-        <button class="close" data-close="log-dialog" type="button" aria-label="Close">×</button>
-      </header>
-      <p class="muted">Pick uniques, or type anything else that dropped.</p>
-      ${uniqueChecks ? `<div><h3>From this fight</h3><div class="check-grid" style="margin-top:8px">${uniqueChecks}</div></div>` : ""}
-      <div>
-        <h3>Something else</h3>
-        <div class="chips" id="extra-chips"></div>
-        <div class="suggest-wrap">
-          <input id="extra-input" type="text" autocomplete="off" spellcheck="false" placeholder="Type divine, mirror, unique name…" />
-          <div class="suggest-list" id="extra-suggest" hidden></div>
-        </div>
-      </div>
-      <p class="loot-error" id="loot-error" hidden>Pick what dropped.</p>
-      <div class="row-actions">
-        <button class="btn ghost" data-close="log-dialog" type="button">Cancel</button>
-        <button class="btn gold" type="submit">Save kill</button>
-      </div>
-    </form>
-  `;
-  wireLootForm(document.getElementById("loot-form"));
-}
-
-function openBoss(id) {
-  const boss = getBoss(id);
-  if (!boss) return;
-  ui.selectedId = id;
-  renderBossDialog(boss);
-  document.getElementById("boss-dialog").showModal();
-}
-
-function openLoot(id, logId) {
-  const boss = getBoss(id);
-  if (!boss) return;
-  ui.logBossId = id;
-  ui.editLogId = logId || "";
-  renderLogDialog(boss);
-  document.getElementById("log-dialog").showModal();
-}
-
-function wireLootForm(form) {
-  if (!form) return;
-  const error = form.querySelector("#loot-error");
-  const input = form.querySelector("#extra-input");
-  const list = form.querySelector("#extra-suggest");
-  const chips = form.querySelector("#extra-chips");
-  let active = -1;
-
-  function hideSuggest() {
-    if (list) {
-      list.hidden = true;
-      list.innerHTML = "";
-    }
-    active = -1;
-  }
-
-  function showSuggest(matches) {
-    if (!list) return;
-    if (!matches.length) {
-      hideSuggest();
-      return;
-    }
-    list.hidden = false;
-    list.innerHTML = matches
-      .map(
-        (item, i) =>
-          `<button type="button" class="suggest-item ${i === active ? "is-active" : ""}" data-suggest-id="${esc(item.id)}" data-suggest-name="${esc(item.name)}">${itemNameHtml(item.name)}</button>`
-      )
-      .join("");
-    fillSuggestIcons(matches, () => showSuggest(matchSuggest(input.value)));
-  }
-
-  function addExtra(item) {
-    if (!item?.name || !chips) return;
-    const id = item.id || slug(item.name);
-    const catalogBox = form.querySelector(`[data-drop-id="${CSS.escape(id)}"]`);
-    if (catalogBox) {
-      catalogBox.checked = true;
-      if (error) error.hidden = true;
-      if (input) {
-        input.value = "";
-        input.focus();
-      }
-      hideSuggest();
-      return;
-    }
-    const existing = chips.querySelector(`[data-extra-id="${CSS.escape(id)}"]`);
-    if (existing) {
-      const qty = existing.querySelector("[data-extra-qty]");
-      qty.value = String(Math.max(1, Number(qty.value || 1) + 1));
-    } else {
-      chips.insertAdjacentHTML(
-        "beforeend",
-        `<span class="extra-chip" data-extra-id="${esc(id)}" data-extra-name="${esc(item.name)}" ${itemHoverAttr(item.name)}>
-          ${itemNameHtml(item.name)}
-          <input type="number" min="1" value="1" data-extra-qty />
-          <button type="button" class="chip-x" data-remove-chip aria-label="Remove">×</button>
-        </span>`
-      );
-    }
-    if (error) error.hidden = true;
-    if (input) {
-      input.value = "";
-      input.focus();
-    }
-    hideSuggest();
-  }
-
-  form.addEventListener("change", () => {
-    if (error) error.hidden = true;
-  });
-
-  form.addEventListener("click", (event) => {
-    const pick = event.target.closest("[data-suggest-id]");
-    if (pick) {
-      addExtra({ id: pick.dataset.suggestId, name: pick.dataset.suggestName });
-      return;
-    }
-    if (event.target.closest("[data-remove-chip]")) {
-      const chip = event.target.closest("[data-extra-id]");
-      const id = chip?.dataset.extraId;
-      chip?.remove();
-    }
-  });
-
-  input?.addEventListener("input", () => {
-    if (error) error.hidden = true;
-    const matches = matchSuggest(input.value);
-    active = matches.length ? 0 : -1;
-    showSuggest(matches);
-  });
-
-  input?.addEventListener("keydown", (event) => {
-    const matches = matchSuggest(input.value);
-    if (event.key === "ArrowDown" && matches.length) {
-      event.preventDefault();
-      active = (active + 1) % matches.length;
-      showSuggest(matches);
-      return;
-    }
-    if (event.key === "ArrowUp" && matches.length) {
-      event.preventDefault();
-      active = (active - 1 + matches.length) % matches.length;
-      showSuggest(matches);
-      return;
-    }
-    if (event.key === "Escape") {
-      hideSuggest();
-      return;
-    }
-    if (event.key === "Enter") {
-      event.preventDefault();
-      if (matches[active] || matches[0]) addExtra(matches[active] ?? matches[0]);
-      else if (input.value.trim()) addExtra({ id: slug(input.value.trim()), name: input.value.trim() });
-    }
-  });
-
-  input?.addEventListener("blur", () => {
-    setTimeout(hideSuggest, 120);
-  });
-}
-
-function wireFarmPad() {
-  const input = document.getElementById("farm-extra");
-  const list = document.getElementById("farm-extra-suggest");
-  if (!input || !list) return;
-  let active = -1;
-
-  function hide() {
-    list.hidden = true;
-    list.innerHTML = "";
-    active = -1;
-  }
-
-  function show(matches) {
-    if (!matches.length) return hide();
-    list.hidden = false;
-    list.innerHTML = matches
-      .map(
-        (item, i) =>
-          `<button type="button" class="suggest-item ${i === active ? "is-active" : ""}" data-farm-suggest-id="${esc(item.id)}" data-farm-suggest-name="${esc(item.name)}">${itemNameHtml(item.name)}</button>`
-      )
-      .join("");
-    fillSuggestIcons(matches, () => show(matchSuggest(input.value)));
-  }
-
-  function pickTyped() {
-    const matches = matchSuggest(input.value);
-    const item = matches[active] || matches[0];
-    if (item) farmPickItem(farmBossId(), item);
-    else if (input.value.trim()) {
-      const name = input.value.trim();
-      farmPickItem(farmBossId(), { id: slug(name), name });
-    }
-  }
-
-  input.addEventListener("input", () => {
-    const matches = matchSuggest(input.value);
-    active = matches.length ? 0 : -1;
-    show(matches);
-  });
-  input.addEventListener("keydown", (event) => {
-    const matches = matchSuggest(input.value);
-    if (event.key === "ArrowDown" && matches.length) {
-      event.preventDefault();
-      active = (active + 1) % matches.length;
-      show(matches);
-    } else if (event.key === "ArrowUp" && matches.length) {
-      event.preventDefault();
-      active = (active - 1 + matches.length) % matches.length;
-      show(matches);
-    } else if (event.key === "Escape") hide();
-    else if (event.key === "Enter") {
-      event.preventDefault();
-      pickTyped();
-    }
-  });
-  input.addEventListener("blur", () => setTimeout(hide, 120));
 }
 
 // The standalone Cards client fetches only part of the economy. Keep a
@@ -17600,7 +14207,7 @@ function render() {
   if (standaloneBeta) return renderBeta();
   ensurePoe2Items();
   warmPoe2Stats();
-  if (ui.view === "cards" && !cardsEnabled()) ui.view = activeGame()==="poe1" ? "econ" : "dash";
+  if (ui.view === "cards" && !cardsEnabled()) ui.view = "econ";
   manageCardGame();
   pushCards([]);
   if (ui.view !== "settings" && ui.hotkeyCapture) {
@@ -17608,24 +14215,13 @@ function render() {
     syncHotkeys();
   }
   const shown = document.getElementById("item-tip")?.dataset.for || "";
-  if (ui.view === "hunt" || ui.view === "bosses" || ui.view === "title" || ui.view === "decks" || ui.view === "guides") ui.view = "dash";
-  if (activeGame() === "poe1" && ui.view === "dash") ui.view = "econ";
+  if (!COMPANION_VIEWS.has(ui.view) || (ui.view === "wealth" && activeGame() !== "poe1")) ui.view = "econ";
   syncCardTab();
   document.body.classList.toggle("view-cards", ui.view === "cards");
   rememberCompanionView();
-  document.querySelector('[data-view="dash"]')?.toggleAttribute("hidden", activeGame() === "poe1");
-  document.body.classList.toggle("view-bosses", ui.view === "bosses");
+  document.querySelector('[data-view="wealth"]')?.toggleAttribute("hidden", activeGame() !== "poe1");
   document.body.classList.toggle("view-econ", ui.view === "econ");
-  document.body.classList.toggle("view-dash", ui.view === "dash");
-  const showStats = ui.view === "dash" || ui.view === "log";
-  renderStats(companionVisible && showStats);
   renderDivineTape();
-  renderFilters();
-  const bossPicker = document.getElementById("boss-picker");
-  bossPicker.hidden = ui.view !== "dash";
-  document.getElementById("farm-boss").innerHTML = allBosses()
-    .map((boss) => `<option value="${esc(boss.id)}" ${boss.id === farmBossId() ? "selected" : ""}>${esc(boss.name)}</option>`)
-    .join("");
   syncLeagueChooser();
   if (activeGame() === "poe1") maybeRefreshPoe1();
   document.querySelectorAll("[data-view]").forEach((tab) => {
@@ -17633,20 +14229,12 @@ function render() {
     if (tab.dataset.view === ui.view) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
   });
-  document.getElementById("boss-toolbar").style.display = ui.view === "bosses" ? "flex" : "none";
-  document.getElementById("stats").style.display = showStats ? "grid" : "none";
 
   const focused = document.activeElement?.id;
   const selStart = document.activeElement?.selectionStart;
   const main = document.getElementById("main");
-  if (ui.view === "dash") {
-    main.innerHTML = renderDash();
-    wireFarmPad();
-  }
   scheduleBossUnids();
   if (ui.view === "cards") openUniqueVault(main);
-  if (ui.view === "bosses") main.innerHTML = renderBosses();
-  if (ui.view === "log") main.innerHTML = renderLogView();
   if (ui.view === "econ") {
     const page = {};
     main.innerHTML = renderEcon(page);
@@ -17655,16 +14243,11 @@ function render() {
     fillEconChart();
   }
   if (ui.view === "wealth") repaintWealth();
-  else document.getElementById("wealth-setup")?.close();
   if (ui.view === "settings") {
     main.innerHTML = renderSettings();
     checkAppUpdate();
   }
 
-  if (ui.selectedId && document.getElementById("boss-dialog").open) {
-    const boss = getBoss(ui.selectedId);
-    if (boss) renderBossDialog(boss);
-  }
   const econSearch = document.getElementById("econ-search");
   if (econSearch) {
     econSearch.value = ui.econSearch;
@@ -17679,8 +14262,6 @@ function render() {
     else hideItemTip();
   }
   paintPriceOverlay();
-  updateBossScale();
-  if (ui.view === "bosses") requestAnimationFrame(updateBossScale);
   paintPriceClock();
   syncCardView();
 }
@@ -17780,52 +14361,8 @@ function onClick(event) {
     }
     if (event.target.closest("[data-wealth-more]")) { wealthDraft().limit = (wealthDraft().limit || 100) + 100; repaintWealth(); return; }
   }
-  if (event.target.closest("[data-wealth-copy]")) {
-    const stash = WEALTH_STASHES.find(row => row.id === event.target.closest("[data-wealth-copy]").dataset.wealthCopy);
-    if (!stash) return;
-    copyText(wealthTabName(stash));
-    const button = event.target.closest("button");
-    if (button) {
-      const previous = button.textContent;
-      button.textContent = "Copied";
-      setTimeout(() => { if (button.isConnected) button.textContent = previous; }, 900);
-    }
-    return;
-  }
   if (event.target.closest("[data-poe1-login]")) { signInPoe1(); return; }
-  if (event.target.closest("[data-wealth-add]")) {
-    const draft = wealthDraft();
-    const off = WEALTH_STASHES.findIndex(stash => !wealthOn(stash.id));
-    draft.setupOpen = true;
-    draft.setupMode = "add";
-    draft.setupAt = off >= 0 ? off : 0;
-    repaintWealth();
-    return;
-  }
-  if (event.target.closest("[data-wealth-add-confirm]")) {
-    const draft = wealthDraft();
-    const stash = WEALTH_STASHES[Math.min(WEALTH_STASHES.length - 1, Math.max(0, Number(draft.setupAt) || 0))];
-    if (stash) setWealthListed(stash.id, true);
-    draft.setupOpen = false;
-    repaintWealth();
-    return;
-  }
-  if (event.target.closest("[data-wealth-setup-later]")) {
-    wealthDraft().setupOpen = false;
-    repaintWealth();
-    return;
-  }
   if (event.target.closest("[data-wealth-read-tab]")) { readWealthTab(); return; }
-  const removeRegion = event.target.closest("[data-wealth-remove]");
-  if (removeRegion) {
-    const draft = wealthDraft();
-    if (!draft.busy) {
-      draft.slots.splice(Number(removeRegion.dataset.wealthRemove), 1);
-      draft.dirty = true;
-      repaintWealth();
-    }
-    return;
-  }
   const previewToggle = event.target.closest("[data-preview-enabled]");
   if (previewToggle) {
     event.preventDefault();
@@ -17855,16 +14392,7 @@ function onClick(event) {
   if (toastAct) {
     const toast = document.getElementById("toast");
     if (toast) toast.hidden = true;
-    if (toastAct.dataset.toast === "undo") undoLastDrop();
-    if (toastAct.dataset.toast === "loot") openLoot(toastAct.dataset.boss, toastAct.dataset.log);
     if (toastAct.dataset.toast === "update") startAppUpdate();
-    return;
-  }
-  const jewelCheck = event.target.closest("[data-jewel-check]");
-  if (jewelCheck) {
-    event.preventDefault();
-    event.stopPropagation();
-    checkBossJewel(jewelCheck.closest("[data-jewel]")?.dataset.jewel);
     return;
   }
   const priceLookup = event.target.closest("[data-price-lookup]");
@@ -18052,45 +14580,6 @@ function onClick(event) {
     toggleInspectRoll(log, drop, pickText.dataset.pickText, pickText.dataset.pickKind, pickText.dataset.pickRid, pickText.dataset.current);
     return;
   }
-  const pickRoll = event.target.closest("[data-pick-roll]");
-  if (pickRoll) {
-    event.preventDefault();
-    event.stopPropagation();
-    const log = state.logs.find((item) => item.id === pickRoll.dataset.pickLog) || liveLog();
-    const drop = (log?.drops || []).find((item) => item.id === pickRoll.dataset.pickDrop);
-    if (!drop) return;
-    drop.rolls = normalizeRolls(drop.rolls, drop);
-    const i = Number(pickRoll.dataset.pickRoll);
-    if (!drop.rolls[i]) return;
-    drop.rolls[i].pick = !drop.rolls[i].pick;
-    drop.rolls[i].pickedOff = !drop.rolls[i].pick;
-    const row = drop.rolls[i];
-    if (Number.isInteger(row.affix) && row.affix > 0 && drop.rolls.some((roll) => roll.affix === row.affix && roll.text !== row.text)) {
-      const on = row.pick;
-      const affix = row.affix;
-      drop.rolls.forEach((roll) => {
-        if (roll.affix === affix) {
-          roll.pick = on;
-          roll.pickedOff = !on;
-        }
-      });
-    }
-    drop.quoteTried = false;
-    delete drop.quote;
-    save();
-    if (ui.inspect) paintPriceOverlay();
-    else render();
-    return;
-  }
-  const inspectDrop = event.target.closest("[data-inspect-drop]");
-  if (inspectDrop) {
-    event.preventDefault();
-    event.stopPropagation();
-    const log = state.logs.find((item) => item.id === inspectDrop.dataset.inspectLog) || liveLog();
-    const drop = (log?.drops || []).find((item) => item.id === inspectDrop.dataset.inspectDrop);
-    if (drop) openInspect(log, drop);
-    return;
-  }
   if (event.target.closest("[data-close-inspect]")) {
     event.preventDefault();
     closeInspect();
@@ -18137,79 +14626,6 @@ function onClick(event) {
   if (event.target.closest("[data-check-prices]")) {
     if (activeGame() === "poe1") refreshPoe1Prices(true);
     else refreshPrices(true);
-    return;
-  }
-  const farmNext = event.target.closest("[data-farm-next]");
-  if (farmNext) {
-    finishFarmKill();
-    return;
-  }
-  const farmDrop = event.target.closest("[data-farm-drop]");
-  if (farmDrop) {
-    const boss = getBoss(farmBossId());
-    const item = (boss?.uniques || []).find((unique) => unique.id === farmDrop.dataset.farmDrop);
-    if (item) farmPickItem(boss.id, item);
-    return;
-  }
-  const farmSuggest = event.target.closest("[data-farm-suggest-id]");
-  if (farmSuggest) {
-    farmPickItem(farmBossId(), { id: farmSuggest.dataset.farmSuggestId, name: farmSuggest.dataset.farmSuggestName });
-    return;
-  }
-  const farm = event.target.closest("[data-farm]");
-  if (farm) {
-    state.farmBossId = farm.dataset.farm;
-    ui.inspect = null;
-    ui.dashRollId = null;
-    if (activeGame() !== "poe1") ui.view = "dash";
-    clearLiveKill();
-    document.getElementById("boss-dialog")?.close();
-    save();
-    render();
-    return;
-  }
-  const plus = event.target.closest("[data-plus]");
-  if (plus) {
-    event.stopPropagation();
-    finishFarmKill();
-    return;
-  }
-  const minus = event.target.closest("[data-minus]");
-  if (minus) {
-    event.stopPropagation();
-    undoLastDrop(minus.dataset.minus);
-    return;
-  }
-  const clearBoss = event.target.closest("[data-clear-boss]");
-  if (clearBoss) {
-    event.stopPropagation();
-    const id = clearBoss.dataset.clearBoss;
-    const rewards = activeGame() === "poe2" ? logsFor(id).filter(log => log.uniqueBox) : [];
-    const warning = collectionTradeWarning(rewards.find(log => collectionTradeWarning(log.uniqueBox))?.uniqueBox);
-    if (confirm(rewards.length ? "Clear all kills for this boss, including their packs and collected uniques?" + warning : "Clear all kills for this boss?")) clearBossLogs(id);
-    return;
-  }
-  const loot = event.target.closest("[data-loot]");
-  if (loot) {
-    event.stopPropagation();
-    openLoot(loot.dataset.loot);
-    return;
-  }
-  const step = event.target.closest("[data-boss-step]");
-  if (step) {
-    event.stopPropagation();
-    stepBoss(Number(step.dataset.bossStep));
-    return;
-  }
-  const open = event.target.closest("[data-open]");
-  if (open) {
-    openBoss(open.dataset.open);
-    return;
-  }
-  const filter = event.target.closest("[data-filter]");
-  if (filter) {
-    ui.filter = filter.dataset.filter;
-    render();
     return;
   }
   const ignore = event.target.closest("[data-wealth-ignore]");
@@ -18273,21 +14689,9 @@ function onClick(event) {
   }
   const tab = event.target.closest("[data-view]");
   if (tab) {
-    ui.view = activeGame() === "poe1" && tab.dataset.view === "dash" ? "econ" : tab.dataset.view;
+    ui.view = tab.dataset.view;
     render();
     document.querySelector(".shell")?.scrollTo({ top: 0, left: 0 });
-    return;
-  }
-  const close = event.target.closest("[data-close]");
-  if (close) {
-    document.getElementById(close.dataset.close)?.close();
-    return;
-  }
-  const del = event.target.closest("[data-delete-log]");
-  if (del) {
-    const box = activeGame() === "poe2" && state.logs.find(row => row.id === del.dataset.deleteLog)?.uniqueBox;
-    if (box && !confirm("Remove this kill and its collection reward?" + collectionTradeWarning(box))) return;
-    deleteLog(del.dataset.deleteLog);
     return;
   }
   const modifierButton = event.target.closest("[data-price-hotkey-modifier]");
@@ -18367,7 +14771,7 @@ function onChange(event) {
     window.chrome?.webview?.postMessage({ type: "close-with-game", enabled: closeWithGame });
     return;
   }
-  if (activeGame() === "poe1" && (target.id === "wealth-poe1-league" || (ui.view !== "dash" && target.id === "league-input"))) {
+  if (activeGame() === "poe1" && (target.id === "wealth-poe1-league" || target.id === "league-input")) {
     selectPoe1League(target.value);
     return;
   }
@@ -18434,43 +14838,6 @@ function onChange(event) {
     schedulePoe1StashRetry();
     return;
   }
-  if (target.matches("[data-wealth-tab]")) {
-    state.wealthTabs = { ...(state.wealthTabs || {}), [target.dataset.wealthTab]: target.checked };
-    try { save(); } catch { /* the checkbox still shows */ }
-    return;
-  }
-  if (target.id === "wealth-stash-filter" || target.id === "wealth-add-stash") {
-    const draft = wealthDraft();
-    if (target.id === "wealth-add-stash") draft.setupAt = Number(target.value) || 0;
-    else draft.stashFilter = target.value;
-    repaintWealth();
-    return;
-  }
-  if (target.matches("[data-wealth-account]")) {
-    const draft = wealthDraft();
-    draft.account = target.value.trim();
-    state.wealthAccount = draft.account;
-    try { save(); } catch { /* keep the typed name */ }
-    return;
-  }
-  if (target.matches("[data-wealth-name], [data-wealth-count]")) {
-    const draft = wealthDraft();
-    const isName = target.hasAttribute("data-wealth-name");
-    const slot = draft.slots[Number(isName ? target.dataset.wealthName : target.dataset.wealthCount)];
-    if (slot) {
-      if (slot[isName ? "name" : "count"] !== target.value.trim()) draft.dirty = true;
-      slot[isName ? "name" : "count"] = target.value.trim();
-      if (!isName) {
-        const valueCell = target.closest("tr")?.lastElementChild;
-        const unit = wealthUnit(slot.name);
-        const count = Number(slot.count);
-        if (valueCell) valueCell.innerHTML = unit == null || !(count > 0) ? "—" : wealthShown(unit * count);
-      }
-      const total = document.getElementById("wealth-total");
-      if (total) total.textContent = wealthTotalText(draft);
-    }
-    return;
-  }
   if (event.target?.matches?.("[data-overlay-click-away]")) {
     state.overlayClickAway = !!event.target.checked;
     state._clickAwaySet = true;
@@ -18501,8 +14868,6 @@ function onChange(event) {
     hydratePriceCache();
     const targetPrices = prices;
     save();
-    syncWealthAuto();
-    publishWealthLive();
     render();
     hydratePriceDisk().then(() => {
       if (targetPrices !== prices) return;
@@ -18512,32 +14877,11 @@ function onChange(event) {
     });
     return;
   }
-  if (event.target.id === "farm-boss") {
-    state.farmBossId = event.target.value;
-    ui.inspect = null;
-    ui.dashRollId = null;
-    clearLiveKill();
-    save();
-    render();
-    return;
-  }
-  if (event.target.id === "search") {
-    ui.search = event.target.value;
-    render();
-    return;
-  }
   if (event.target.id === "econ-search") {
     ui.econSearch = event.target.value;
     if (activeGame() === "poe2") ui.econLimit = 100;
     render();
     return;
-  }
-  const claim = event.target.closest("[data-claim]");
-  if (claim) {
-    const key = claim.dataset.claim + "::" + claim.dataset.reward;
-    if (event.target.checked) state.claimed[key] = true;
-    else delete state.claimed[key];
-    save();
   }
 }
 
@@ -18566,7 +14910,6 @@ document.addEventListener("input", (event) => {
     repaintWealth();
     return;
   }
-  if (event.target.matches("[data-wealth-name], [data-wealth-count]")) { onChange(event); return; }
   const span = event.target.closest("[data-span-rid]");
   if (span) {
     if (span.classList?.contains("price-overlay-q-input")) {
@@ -18579,7 +14922,7 @@ document.addEventListener("input", (event) => {
     setRollWantMin(log, drop, span.dataset.spanRid, span.value, true);
     return;
   }
-  if (event.target.id === "search" || event.target.id === "econ-search") {
+  if (event.target.id === "econ-search") {
     onChange(event);
   }
 });
@@ -18607,84 +14950,6 @@ document.addEventListener(
   },
   { passive: false }
 );
-
-document.addEventListener("submit", (event) => {
-  if (event.target.id === "loot-form") {
-    event.preventDefault();
-    const form = event.target;
-    const bossId = form.dataset.boss;
-    const drops = [];
-    form.querySelectorAll("[data-drop-id]").forEach((box) => {
-      if (!box.checked) return;
-      const qtyInput = form.querySelector(`[data-qty="${box.dataset.dropId}"]`);
-      drops.push({
-        uniqueId: box.dataset.dropId,
-        name: box.dataset.dropName,
-        qty: Math.max(1, Number(qtyInput?.value || 1)),
-      });
-    });
-    form.querySelectorAll("[data-extra-id]").forEach((chip) => {
-      const qty = Math.max(1, Number(chip.querySelector("[data-extra-qty]")?.value || 1));
-      drops.push({
-        uniqueId: chip.dataset.extraId,
-        name: chip.dataset.extraName,
-        qty,
-      });
-    });
-    const typed = form.querySelector("#extra-input")?.value?.trim();
-    if (typed) drops.push({ uniqueId: slug(typed), name: typed, qty: 1 });
-    if (!drops.length) {
-      const error = form.querySelector("#loot-error");
-      if (error) error.hidden = false;
-      return;
-    }
-    const logId = form.dataset.log;
-    if (logId) {
-      const log = state.logs.find((item) => item.id === logId);
-      if (log) {
-        log.drops = drops;
-        log.bossId = bossId;
-        save();
-        render();
-      } else {
-        addKill(bossId, { drops });
-      }
-    } else {
-      addKill(bossId, { drops });
-    }
-    ui.editLogId = "";
-    clearLiveKill();
-    document.getElementById("log-dialog").close();
-    return;
-  }
-});
-
-document.getElementById("wealth-screenshot-file").addEventListener("change", async event => {
-  const file = event.target.files?.[0];
-  event.target.value = "";
-  if (!file) return;
-  const draft = wealthDraft();
-  try {
-    if (file.size > 24_000_000) throw new Error("Choose a screenshot under 24 MB.");
-    const bitmap = await createImageBitmap(file);
-    let capture;
-    try {
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.floor(bitmap.width / 2);
-      canvas.height = bitmap.height;
-      if (canvas.width < 100 || canvas.height < 100 || canvas.width * canvas.height > 12_000_000)
-        throw new Error("Choose a full-size game-window screenshot.");
-      canvas.getContext("2d").drawImage(bitmap, 0, 0);
-      capture = canvas.toDataURL("image/png");
-    } finally {
-      bitmap.close();
-    }
-    if (draft === wealthDraft()) await acceptWealthCapture({ image: capture, markTab: true });
-  } catch (error) {
-    draft.message = error.message || "Could not open the screenshot.";
-    repaintWealth();
-  }
-});
 
 document.getElementById("import-file").addEventListener("change", (event) => {
   const file = event.target.files?.[0];
@@ -18742,15 +15007,7 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") hideItemTip();
   if (ui.view === "cards" || event.target.closest("input, textarea, select, dialog")) return;
   if (document.querySelector("dialog[open]")) return;
-  if (ui.view === "bosses" && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
-    event.preventDefault();
-    stepBoss(event.key === "ArrowRight" ? 1 : -1);
-    return;
-  }
-  if (event.key === "k" || event.key === "K" || event.code === "Space") {
-    event.preventDefault();
-    finishFarmKill();
-  }
+  if (event.code === "Space") event.preventDefault();
 });
 
 function isCurrencyTipKind(lore) {
@@ -19013,11 +15270,6 @@ document.addEventListener("pointerover", (event) => {
     hideItemTip();
     return;
   }
-  if (event.target.closest(".drop-tile") && !event.target.closest(".drop-art")) {
-    clearTimeout(tipTimer);
-    hideItemTip();
-    return;
-  }
   const el = event.target.closest("[data-tip]");
   if (!el?.dataset.tip) return;
   const name = el.dataset.tip;
@@ -19085,7 +15337,6 @@ if (standaloneBeta) {
   render();
   syncHotkeys();
   syncAppScale();
-  syncWealthAuto();
   publishWealthLive();
   signalUiPainted();
   requestAnimationFrame(() => {
@@ -19116,7 +15367,6 @@ if (standaloneBeta) {
       askPoe1Session();
       schedulePoe1StashRetry();
     }
-    else readWealthTab({ auto: true });
   }, 5000);
   setTimeout(() => ensureIcons(), 1600);
   setTimeout(() => checkAppUpdate(), 2800);

@@ -6,7 +6,15 @@ const {sse:app,shared,take} = require("./page-source.cjs");
 const start=app.indexOf("const BOSS_UNID_CACHE =");
 const code=take(shared,"cardsEnabled","uniqueTradeKey","CARD_TRADE_INTERVAL","CARD_GAP_INTERVAL","CARD_TRADE_STEP","knownJewel",
   "bossJewelBases","cardCacheReady","cardQuoteUsable","cardCheckPriced","cardTradeDueAt","cardTradeDue","cardUnlisted","cardTradeQuote","packTradeState")+
-  app.slice(start,app.indexOf("function renderDash()",start));
+  app.slice(start,app.indexOf("function ninjaTypes(",start))+`
+// A jewel check and its saved price, as a page would use them.
+function checkBossJewel(name){const base=bossJewelBases.get(name);if(base)return checkUniqueTrade({name,base,type:"Jewels"},false,false);}
+function jewelPriceRow(name){
+  loadUniqueQuotes();const q=uniqueQuotes.get(uniqueTradeKey(leagueId(),name)),price=q?.amount?formatAmount(q.amount,q.unit):"";
+  return [price||q?.status||"Check",price&&q.status,q?.at?"Checked "+q.at:"",price&&q.url?"data-open-trade":"",
+    price&&(q.retryAt||Date.now()-q.at>=BOSS_UNID_TTL)?"Cached":""].join(" ");
+}
+`;
 const calls=[];
 // Only automatic Cards lookups may enter the background queue.
 {
@@ -43,7 +51,7 @@ let reply, release;
 const ctx=vm.createContext({
   state:{poe2CardsEnabled:true},companionVisible:false, clearTimeout:()=>{},
   itemHoverAttr:()=>"",itemIconHtml:()=>"",tradeCurrency:()=>({name:"Exalted Orb"}),
-  ui:{view:"dash"}, activeGame:()=>game, leagueId:()=>league, farmBossId:()=>"arbiter-of-ash",
+  ui:{view:"econ"}, activeGame:()=>game, leagueId:()=>league, farmBossId:()=>"arbiter-of-ash",
   document:{querySelectorAll:()=>[]}, esc:s=>s, tradeUnit:u=>u,
   formatAmount:(v,u)=>v+" "+u, tradeWaiting:()=>paused, tradeRate:{readyAt:0}, showToast:()=>{},
   tradeRateError:()=>false, tradeBlockedError:()=>false,
@@ -57,19 +65,9 @@ vm.runInContext(fs.readFileSync("bosses.js","utf8")+
   "\nthis.items=BOSSES.flatMap(b=>b.uniques);",ctx);
 async function verify(){
   const prism="Prism of Belief";
-  const rows=ctx.items.filter(item=>ctx.bossJewelTile(item,"tile"));
-  assert.equal(new Set(rows.map(x=>x.name)).size,11);
-  for(const row of rows){
-    const html=ctx.bossJewelTile(row,"tile");
-    assert.match(html,/class="drop-meta">tile [\s\S]*data-jewel-side="Unid"/);
-    assert.doesNotMatch(html,/data-jewel-side="ID"|data-jewel-check="id"|jewel-prices/);
-    assert.match(html,/Check trade/);
-    assert.equal((html.match(/data-jewel-side=/g)||[]).length,1);
-  }
-  assert.equal(calls.length,0);
-  assert.equal(ctx.bossJewelTile({name:"Morior Invictus"}, "tile"),"");
+  const bases=vm.runInContext("bossJewelBases",ctx);
+  assert.equal(new Set(ctx.items.filter(item=>bases.has(item.name)).map(x=>x.name)).size,11);
   await ctx.checkBossJewel("Morior Invictus");
-  await ctx.checkBossJewel("Against the Darkness");
   paused=true;
   await ctx.checkBossJewel(prism);
   paused=false;
@@ -93,11 +91,10 @@ async function verify(){
   assert.match(ctx.jewelPriceRow(prism),/No listing/);
   game="poe1";
   await ctx.checkBossJewel(prism);
-  assert.equal(ctx.bossJewelTile({name:prism}, "tile"),"");
   assert.equal(calls.length,3);
   const desktop=fs.readFileSync("desktop/Program.cs","utf8");
   assert.ok(desktop.includes('unidFlag ? "false" : "true"'));
-  console.log("11 boss jewel tiles passed. Unid-only prices, request guards, league and game isolation.");
+  console.log("11 boss jewels passed. Unid-only prices, request guards, league and game isolation.");
 }
 // Deterministic clock and a new page per launch. No network or user profile.
 async function autoChecks() {
@@ -113,7 +110,7 @@ async function autoChecks() {
     const view=vm.createContext({
       // SSE tells the game's page about a finished check.
       pushCards:refresh=>refresh && view.SSEVault?.refresh(...refresh),
-      state:{poe2CardsEnabled:true},game:"poe2", selectedBoss:"arbiter-of-ash", league, companionVisible:true, ui:{view:"dash"},
+      state:{poe2CardsEnabled:true},game:"poe2", selectedBoss:"arbiter-of-ash", league, companionVisible:true, ui:{view:"econ"},
       window:{chrome:{webview:{}},navigator:{onLine:true}},
       document:{hidden:false,querySelectorAll:()=>[],getElementById:()=>null},
       localStorage:{getItem:k=>store.get(k),setItem:(k,v)=>{assert([cacheKey,"sse-poe2-card-trade-pace-v1",readyKey].includes(k));store.set(k,v)}},
@@ -146,7 +143,7 @@ async function autoChecks() {
   let v=launch();
   reply=good(12);
   for (const stop of ["companion","tab","offline","vault","game","hidden","web"]) {
-    v.companionVisible=stop!=="companion";v.ui.view=stop==="tab"?"econ":"dash";
+    v.companionVisible=stop!=="companion";v.ui.view=stop==="tab"?"settings":"econ";
     v.window.navigator.onLine=stop!=="offline";v.document.hidden=stop==="hidden";
     v.game=stop==="game"?"poe1":"poe2";v.window.chrome.webview=stop!=="web";
     v.document.getElementById=()=>({open:stop==="vault"});
@@ -163,11 +160,11 @@ async function autoChecks() {
   assert.equal(calls[0].cardBackground,false,"Dashboard checks get priority");
   assert.equal(calls[0].typeLine,"Diamond");assert.equal(calls[0].bust,true);
   assert.match(v.row(),/12 divine/);assert.match(v.row(),/Checked /);assert.match(v.row(),/data-open-trade/);
-  assert.doesNotMatch(v.row(),/Check trade|data-jewel-side="ID"/);
+  assert.doesNotMatch(v.row(),/Check trade/);
   await v.checkBossJewel(prism);
   assert.equal(calls.at(-1).bust,true);
   assert.equal(JSON.parse(store.get(cacheKey)).length,1,"Manual refresh must replace the same Unid quote");
-  v=launch();assert.match(v.row(),/12 divine/);assert.doesNotMatch(v.row(),/Check trade|data-jewel-side="ID"/);
+  v=launch();assert.match(v.row(),/12 divine/);assert.doesNotMatch(v.row(),/Check trade/);
   v.scheduleBossUnids();await v.tick(599999);assert.equal(calls.length,2);
   reply=new Error("429");await v.tick(1);assert.equal(calls.length,2,"Expiry must not trigger a trade");
   await v.checkBossJewel(prism);assert.equal(calls.length,3);
@@ -203,9 +200,6 @@ async function autoChecks() {
   v=launch();v.ui.view="cards";v.showToast=()=>{};
   assert.doesNotMatch(v.row("Voices"),/27 divine/);
   assert.equal(v.cardTradeQuote(voice).amount,27);
-  await v.checkBossJewel("Voices");
-  await v.checkBossJewel(prism);
-  assert.equal(calls.length,10);
   await v.checkUniqueTrade(voice,false,true);
   assert.equal(calls.at(-1).name,"Voices");
   assert.equal(calls.at(-1).unidentified,true);

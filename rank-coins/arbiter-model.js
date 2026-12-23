@@ -5,7 +5,8 @@ window.SSEArbiterReal=async kit=>{
   const {T,time,texture,picture,plane,spark,burst,VIEW,EYE,HITS,renderer}=kit,art=window.SSERaidArbiter,{meta,sheets,data}=window.SSEArbiterModel;
   const {PI,sin,cos,exp,min,max,random,hypot,abs,sqrt,floor}=Math,clamp=(v,a=0,b=1)=>min(b,max(a,v)),between=(a,b)=>a+(b-a)*random();
   const step=(a,b,v)=>{const k=clamp((v-a)/(b-a));return k*k*(3-2*k);};
-  const breath=()=>new Promise(requestAnimationFrame),HOT="#ff8038",FPS=30;
+  // A covered window draws no pictures, so there a timer goes on.
+  const breath=()=>new Promise(ok=>{requestAnimationFrame(ok);setTimeout(ok,120);}),HOT="#ff8038",FPS=30;
 
   // --- the packed model
   const bytes=(()=>{
@@ -24,10 +25,21 @@ window.SSEArbiterReal=async kit=>{
   // --- pictures. One a frame, so the page keeps moving while they load.
   const [room,noise]=(await Promise.all([art.room,art.noise].map(picture))).map(i=>texture(i));
   noise.wrapS=noise.wrapT=T.RepeatWrapping;
-  const skins=await Promise.all(sheets.map(async s=>({name:s.name,holes:s.holes,maps:await Promise.all([s.colour,s.surface,s.extra].map(picture))})));
+  // These are large. Unpacked off the page's own thread, they no longer freeze it.
+  const unpacked=async src=>{
+    try{
+      const at=src.indexOf(","),kind=src.slice(5,src.indexOf(";")),s=src.slice(at+1);
+      const raw=Uint8Array.fromBase64?Uint8Array.fromBase64(s):Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+      return await createImageBitmap(new Blob([raw],{type:kind}),{premultiplyAlpha:"none",colorSpaceConversion:"none"});
+    }catch{return picture(src);}
+  };
+  const skins=await Promise.all(sheets.map(async s=>({name:s.name,holes:s.holes,maps:await Promise.all([s.colour,s.surface,s.extra].map(unpacked))})));
   for(const s of skins)for(const [i,image] of s.maps.entries()){
     const t=s.maps[i]=texture(image);t.flipY=false;t.wrapS=t.wrapT=T.RepeatWrapping;t.anisotropy=i<2?4:1;
-    renderer.initTexture(t);await breath();
+    renderer.initTexture(t);
+    // The graphics card has its own copy now.
+    image.close?.();
+    await breath();
   }
 
   // --- the skeleton: one row per joint

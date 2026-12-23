@@ -21,7 +21,8 @@ static class Program
     [STAThread]
     static void Main(string[] args)
     {
-        SingleInstance = new Mutex(true, @"Local\StillSaneExile.SingleInstance", out var created);
+        var instance = @"Local\StillSaneExile.SingleInstance";
+        SingleInstance = new Mutex(true, instance, out var created);
         if (!created) { SingleInstance.Dispose(); return; }
         bool resetRequested, modeChanged;
         CardResetBackup? savedCards;
@@ -108,12 +109,9 @@ sealed partial class TrackerWindow : Form
         DefaultBackgroundColor = Color.FromArgb(12, 10, 8),
     };
 
-    const int HotLogId = 1;
-    const int HotNextId = 2;
     const int HotPriceId = 3;
     const int HotHideoutId = 4;
     const int HotSettingsId = 5;
-    const int HotWealthId = 6;
     const double CompanionRefWidth = 1920;
     const double CompanionRefHeight = 1080;
     const double CompanionWidthOfGame = 0.5328;
@@ -174,7 +172,7 @@ sealed partial class TrackerWindow : Form
     bool _appReady;
     string _indexPage = "";
     Task? _webReady;
-    string _companionViewAction = "open-dashboard";
+    string _companionViewAction = "open-economy";
     long _companionOpeningUntil;
     GameLauncherForm? _launcher;
     Process? _gameExitProcess;
@@ -182,13 +180,8 @@ sealed partial class TrackerWindow : Form
     bool _sendingHideout;
     const uint ModNoRepeat = 0x4000;
     const int WmHotkey = 0x0312;
-    string _hotLog = "F8";
-    string _hotNext = "F9";
     string _hotPrice = "F7";
     bool _capturingItem;
-    bool _wealthSnapshot;
-    WealthTabDetector? _wealthTabDetector;
-    long _nextWealthTabCheck;
     readonly MovementShortcutState _movementShortcuts = new();
     readonly GameMenuVisibility _gameMenus = new();
     readonly System.Windows.Forms.Timer _wealthRefresh = new() { Interval = 60_000 };
@@ -265,7 +258,7 @@ sealed partial class TrackerWindow : Form
         {
             TellMinimized();
             // Card-only minimizes to its taskbar button like any app; the companion hides to the tray.
-            if (WindowState == FormWindowState.Minimized && !_openingCompanion && !_wealthSnapshot &&
+            if (WindowState == FormWindowState.Minimized && !_openingCompanion &&
                 !(BetaAccess && _companionAboveGame))
             {
                 HideCompanionWindow();
@@ -335,7 +328,7 @@ sealed partial class TrackerWindow : Form
     bool _renderingParked;
     void SetCompanionRendering(bool opening)
     {
-        var park = !opening && _pagePainted && !_poe1Hotkeys && !BetaAccess && !_wealthSnapshot;
+        var park = !opening && _pagePainted && !_poe1Hotkeys && !BetaAccess;
         if (_renderingParked == park) return;
         _renderingParked = park;
         _web.Visible = !park;
@@ -432,10 +425,9 @@ sealed partial class TrackerWindow : Form
         {
             "open-last-view" => "",
             "open-settings" => "settings",
-            "open-wealth" => "wealth",
-            _ => "dash",
+            _ => "econ",
         };
-        if (want.Length > 0 && view != want && !(want == "dash" && view == "econ")) return;
+        if (want.Length > 0 && view != want) return;
         RestoreFromTray();
     }
 
@@ -456,7 +448,7 @@ sealed partial class TrackerWindow : Form
     bool SettingsShortcutAvailable()
     {
         if (_hotkeysPaused || !OpenHotkey(out var openMod, out var openKey)) return false;
-        var bindings = _poe1Hotkeys ? new[] { _hotPrice, _hotHideout } : new[] { _hotLog, _hotNext, _hotPrice, _hotHideout };
+        var bindings = new[] { _hotPrice, _hotHideout };
         return !bindings
             .Any(spec => TryParseHotkey(spec, out var mod, out var key) && (mod & 15) == (openMod & 15) && key == openKey);
     }
@@ -618,7 +610,7 @@ sealed partial class TrackerWindow : Form
         _companionAboveGame = false;
         _desktopHost = null;
         HideTradePreview();
-        if (!BetaAccess && _webWarm && IsHandleCreated && !_wealthSnapshot)
+        if (!BetaAccess && _webWarm && IsHandleCreated)
         {
             ParkCompanion();
             return;
@@ -649,8 +641,7 @@ sealed partial class TrackerWindow : Form
         {
             "last" => "open-last-view",
             "settings" => "open-settings",
-            "wealth" => "open-wealth",
-            _ => "open-dashboard",
+            _ => "open-economy",
         };
         _openingCompanion = true;
         _companionOpeningUntil = Environment.TickCount64 + 600;
@@ -680,7 +671,6 @@ sealed partial class TrackerWindow : Form
     {
         if (BetaAccess) return;
         WatchGameExit();
-        if (_wealthSnapshot) return;
         NoteFocusedGame();
         if (gameFocused && Environment.TickCount64 >= _nextGameMenuConfigCheck)
         {
@@ -691,7 +681,6 @@ sealed partial class TrackerWindow : Form
         else if (!_companionAboveGame && !_webWarm) ParkCompanion();
         else if (!_companionAboveGame && _webWarm && !CompanionArea().IsEmpty && CompanionArea() != _lastCompanionArea)
             PlaceCompanionWindow(recenter: true);
-        WatchWealthTab(gameFocused);
         _overlay?.ConstrainToGame();
         _previewOverlay?.ConstrainToGame();
         if (_companionAboveGame && !_openingCompanion && CompanionArea() != _lastCompanionArea)
@@ -769,7 +758,7 @@ sealed partial class TrackerWindow : Form
 
     void OnCompanionDeactivated(object? sender, EventArgs e)
     {
-        if (BetaAccess || !CompanionWindowVisible || _openingCompanion || _wealthSnapshot) return;
+        if (BetaAccess || !CompanionWindowVisible || _openingCompanion) return;
         var generation = _companionOpenGeneration;
         // Let Windows finish transferring focus before checking the new foreground window.
         BeginInvoke(() =>
@@ -783,7 +772,7 @@ sealed partial class TrackerWindow : Form
     {
         // Standalone testers can switch to another application without dismissing SSE.
         if (_desktopHost is not null) return;
-        if (!_companionAboveGame || _openingCompanion || _wealthSnapshot || IsDisposed || Disposing) return;
+        if (!_companionAboveGame || _openingCompanion || IsDisposed || Disposing) return;
         // During startup the invisible companion can leave PoE in the foreground.
         // Once shown, switching back to PoE should dismiss the companion and its preview.
         var foreground = GetForegroundWindow();
@@ -982,7 +971,6 @@ sealed partial class TrackerWindow : Form
                 m.Result = IntPtr.Zero;
                 return;
             }
-            if (id == HotWealthId) { m.Result = IntPtr.Zero; return; }
         }
         if (m.Msg == wmNcHitTest && WindowState != FormWindowState.Maximized)
         {
@@ -1127,8 +1115,6 @@ sealed partial class TrackerWindow : Form
         if (playing.Length == 0) return;
         if (id == HotPriceId) CaptureClipboardItem("price-item");
         else if (id == HotHideoutId) SendHideout();
-        else if (playing == "poe2" && id == HotLogId) CaptureClipboardItem("log-item");
-        else if (playing == "poe2" && id == HotNextId) PushHotkey("next-kill");
     }
 
     IntPtr InterceptGameShortcut(int code, IntPtr message, IntPtr data)
@@ -1150,7 +1136,7 @@ sealed partial class TrackerWindow : Form
         var gameFocused = GameHasFocus();
         var movement = key.Key is 0x57 or 0x41 or 0x53 or 0x44;
         var decision = movement || _gameKeyBindings.Any(binding => binding.key == key.Key)
-            ? _movementShortcuts.Handle(key.Key, down, gameFocused, modifiers, _gameKeyBindings, _hookGame == "poe1" ? HotLogId : 0, _hookGame == "poe1" ? HotNextId : 0)
+            ? _movementShortcuts.Handle(key.Key, down, gameFocused, modifiers, _gameKeyBindings)
             : default;
         if (gameFocused) _gameMenus.SetGame(_hookGame);
         var chatBlocked = _gameMenus.ChatBlocksLauncher;
@@ -1176,13 +1162,12 @@ sealed partial class TrackerWindow : Form
         _gameMenus.ClearHeldKeys();
         _hookForeground = IntPtr.Zero;
         _hookGame = "";
-        UnregisterHotKey(Handle, HotWealthId);
     }
 
     string _hotOpen = "Shift+Space";
     bool _poe1Hotkeys;
 
-    void ApplyHotkeys(string logSpec, string nextSpec, string priceSpec, string hideoutSpec = "F6", string openSpec = "Shift+Space", bool poe1 = false)
+    void ApplyHotkeys(string priceSpec, string hideoutSpec = "F6", string openSpec = "Shift+Space", bool poe1 = false)
     {
         ClearHotkeys();
         _hotkeysPaused = false;
@@ -1193,8 +1178,6 @@ sealed partial class TrackerWindow : Form
             if (poe1) poe2Trade.CancelChecks();
             PushRate();
         }
-        _hotLog = string.IsNullOrWhiteSpace(logSpec) ? "F8" : logSpec.Trim();
-        _hotNext = string.IsNullOrWhiteSpace(nextSpec) ? "F9" : nextSpec.Trim();
         _hotPrice = string.IsNullOrWhiteSpace(priceSpec) ? "F7" : priceSpec.Trim();
         _hotHideout = string.IsNullOrWhiteSpace(hideoutSpec) ? "F6" : hideoutSpec.Trim();
         _hotOpen = string.IsNullOrWhiteSpace(openSpec) ? "Shift+Space" : openSpec.Trim();
@@ -1204,22 +1187,17 @@ sealed partial class TrackerWindow : Form
             shown = spec;
             if (!TryParseHotkey(spec, out var mod, out var vk, allowComma: id == HotPriceId)) return false;
             if (!used.Add((mod, vk))) return false;
-            if (id == HotWealthId) return RegisterHotKey(Handle, id, mod, vk);
             _gameKeyBindings.Add((id, mod, vk));
             return true;
         }
-        var logOk = poe1 || Bind(HotLogId, _hotLog, out _);
-        var nextOk = poe1 || Bind(HotNextId, _hotNext, out _);
         var priceOk = Bind(HotPriceId, _hotPrice, out _);
         var hideoutOk = Bind(HotHideoutId, _hotHideout, out _);
         var openOk = OpenHotkey(out _, out _);
-        var wealthOk = Bind(HotWealthId, "Ctrl+Shift+F9", out _);
-        PushJson(new { type = "wealth-hotkey", available = wealthOk });
         EnsureGameKeyboardHook();
         SyncLauncherHotkey(GameHasFocus());
-        if (!logOk || !nextOk || !priceOk || !hideoutOk || !openOk)
+        if (!priceOk || !hideoutOk || !openOk)
         {
-            var bad = !logOk ? _hotLog : !nextOk ? _hotNext : !priceOk ? _hotPrice : !hideoutOk ? _hotHideout : _hotOpen;
+            var bad = !priceOk ? _hotPrice : !hideoutOk ? _hotHideout : _hotOpen;
             PushJson(new
             {
                 type = "hotkey-status",
@@ -1292,17 +1270,46 @@ sealed partial class TrackerWindow : Form
         (text.Contains("Item Class:", StringComparison.OrdinalIgnoreCase) ||
          text.Contains("Rarity:", StringComparison.OrdinalIgnoreCase));
 
-    static string ReadClipboardText()
+    // Null while another program holds the clipboard. Clipboard.GetText waits up to
+    // a second for it, and every key press on the PC waits with it, because the
+    // game keys are watched on this thread. Callers try again a moment later.
+    string? ReadClipboardText()
     {
+        const uint unicode = 13; // CF_UNICODETEXT
+        if (!IsClipboardFormatAvailable(unicode)) return "";
+        if (!OpenClipboard(Handle)) return null;
         try
         {
-            return Clipboard.ContainsText() ? Clipboard.GetText() ?? "" : "";
+            var data = GetClipboardData(unicode);
+            var text = data == IntPtr.Zero ? IntPtr.Zero : GlobalLock(data);
+            if (text == IntPtr.Zero) return "";
+            try { return Marshal.PtrToStringUni(text) ?? ""; }
+            finally { GlobalUnlock(data); }
         }
-        catch
+        finally { CloseClipboard(); }
+    }
+
+    async Task ClearClipboardAsync()
+    {
+        for (var i = 0; i < 6; i++)
         {
-            return "";
+            if (OpenClipboard(Handle))
+            {
+                EmptyClipboard();
+                CloseClipboard();
+                return;
+            }
+            await Task.Delay(30);
         }
     }
+
+    [DllImport("user32.dll")] static extern bool IsClipboardFormatAvailable(uint format);
+    [DllImport("user32.dll")] static extern bool OpenClipboard(IntPtr owner);
+    [DllImport("user32.dll")] static extern bool CloseClipboard();
+    [DllImport("user32.dll")] static extern bool EmptyClipboard();
+    [DllImport("user32.dll")] static extern IntPtr GetClipboardData(uint format);
+    [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr memory);
+    [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr memory);
 
     static void SendCtrlC()
     {
@@ -1404,6 +1411,11 @@ sealed partial class TrackerWindow : Form
             var priceCheck = action == "price-item";
             var web = EnsureWebAsync();
             var before = ReadClipboardText();
+            for (var i = 0; before is null && i < 5; i++)
+            {
+                await Task.Delay(15);
+                before = ReadClipboardText();
+            }
             if (priceCheck && _hotPrice.StartsWith("Alt+", StringComparison.OrdinalIgnoreCase))
             {
                 var game = _focusedGame;
@@ -1411,7 +1423,7 @@ sealed partial class TrackerWindow : Form
             }
             else SendCtrlC();
             if (priceCheck && _overlayInitialization is null) _ = WarmPriceOverlayAsync();
-            var text = before;
+            var text = before ?? "";
             for (var i = priceCheck ? -1 : 0; i < 12; i++)
             {
                 // Check quickly for a fresh copy, then keep the usual retry schedule.
@@ -1421,98 +1433,17 @@ sealed partial class TrackerWindow : Form
                 if (LooksLikePoeItem(now))
                 {
                     text = now;
-                    if (now != before || i >= 3) break;
+                    // Not knowing what was there before, give a new copy time to arrive.
+                    if (before is not null && now != before || i >= 3) break;
                 }
             }
             await web;
             PushJson(new { type = "hotkey", action, text });
-            if (LooksLikePoeItem(text))
-            {
-                try { Clipboard.Clear(); }
-                catch { /* next copy still works */ }
-            }
+            if (LooksLikePoeItem(text)) await ClearClipboardAsync();
         }
         finally
         {
             _capturingItem = false;
-        }
-    }
-
-    void WatchWealthTab(bool gameFocused)
-    {
-        if (_wealthTabDetector is not { } detector) return;
-        if (!gameFocused || !_appReady || Visible || _overlay?.Visible == true || _previewOverlay?.Visible == true)
-        {
-            detector.Pause();
-            return;
-        }
-        if (Environment.TickCount64 < _nextWealthTabCheck) return;
-        _nextWealthTabCheck = Environment.TickCount64 + 900;
-        try
-        {
-            var window = GetForegroundWindow();
-            if (!Poe2HasFocus() || GetForegroundWindow() != window) return;
-            var bounds = GameLauncherForm.GetVisibleClientBounds(window);
-            if (!detector.Check(bounds) || GetForegroundWindow() != window) return;
-            var image = WealthCapture.Take(bounds);
-            if (GetForegroundWindow() == window)
-                PushJson(new { type = "wealth-capture", image, automatic = true });
-        }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or
-            InvalidOperationException or ArgumentException or System.Runtime.InteropServices.ExternalException)
-        {
-            detector.Pause();
-        }
-    }
-
-    async void CaptureWealthSnapshot()
-    {
-        if (!_appReady || _wealthSnapshot) return;
-        if (_launcher?.GameRunning != true)
-        {
-            PushJson(new { type = "wealth-capture", error = "Open Path of Exile 2 with the Currency tab visible, then capture again." });
-            return;
-        }
-        var game = _launcher.GameClientBounds;
-        if (game.Width < 200 || game.Height < 200)
-        {
-            PushJson(new { type = "wealth-capture", error = "The PoE 2 window is minimized or too small to capture." });
-            return;
-        }
-        var saved = Bounds;
-        var restore = Visible;
-        _wealthSnapshot = true;
-        try
-        {
-            if (restore)
-            {
-                Opacity = 0;
-                Hide();
-                await Task.Delay(120);
-            }
-            var image = WealthCapture.Take(game);
-            PushJson(new { type = "wealth-capture", image });
-        }
-        catch (Exception ex)
-        {
-            PushJson(new { type = "wealth-capture", error = ex.Message });
-        }
-        finally
-        {
-            if (restore && IsHandleCreated)
-            {
-                _companionAboveGame = true;
-                TopMost = true;
-                Bounds = saved;
-                Opacity = 1;
-                Show();
-                Bounds = saved;
-                FocusCompanionWindow();
-                var now = Bounds;
-                if (now.X != saved.X || now.Y != saved.Y || now.Width != saved.Width || now.Height != saved.Height)
-                    Bounds = saved;
-            }
-            _wealthSnapshot = false;
         }
     }
 
@@ -3171,52 +3102,6 @@ sealed partial class TrackerWindow : Form
         return null;
     }
 
-    static List<(string Id, string Name, string Price, string Category)> WealthJobs(JsonElement root)
-    {
-        var jobs = new List<(string Id, string Name, string Price, string Category)>();
-        if (root.TryGetProperty("stashes", out var stashes) && stashes.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var row in stashes.EnumerateArray())
-            {
-                var id = row.TryGetProperty("id", out var idEl) ? JsonString(idEl) : "";
-                var name = row.TryGetProperty("name", out var nameEl) ? JsonString(nameEl) : "";
-                var price = row.TryGetProperty("price", out var priceEl) ? JsonString(priceEl) : "";
-                var category = row.TryGetProperty("category", out var categoryEl) ? JsonString(categoryEl) : "";
-                if (id.Length is < 1 or > 24 || name.Length is < 1 or > 40) continue;
-                if (!Regex.IsMatch(price, "^waystone-(?:[1-9]|1[0-6])$")) continue;
-                if (category is not ("" or "currency")) continue;
-                jobs.Add((id, name, price, category));
-                if (jobs.Count >= 12) break;
-            }
-        }
-        if (jobs.Count == 0) jobs.Add(("currency", "Currency", "waystone-3", "currency"));
-        return jobs;
-    }
-
-    async Task<string> LookupWealthTabs(string league, string account, IReadOnlyList<(string Id, string Name, string Price, string Category)> stashes)
-    {
-        var results = new JsonArray();
-        var limited = false;
-        foreach (var stash in stashes)
-        {
-            string one;
-            try
-            {
-                one = await LookupWealthStash(league, account, stash.Price, stash.Category);
-            }
-            catch (InvalidOperationException ex) when (ex.Message.Contains("rate limited", StringComparison.OrdinalIgnoreCase))
-            {
-                limited = true;
-                break;
-            }
-            var node = JsonNode.Parse(one) as JsonObject ?? new JsonObject();
-            node["id"] = stash.Id;
-            node["name"] = stash.Name;
-            results.Add(node);
-        }
-        return new JsonObject { ["stashes"] = results, ["limited"] = limited }.ToJsonString();
-    }
-
     async Task<bool> ShowPoe1Login()
     {
         var session = await Poe1BrowserLogin.Capture();
@@ -3612,133 +3497,6 @@ sealed partial class TrackerWindow : Form
             ["sacrificeAmount"] = sacrificeAmount.Length > 0 ? sacrificeAmount : "1", ["reward"] = reward };
     }
 
-    async Task<string> LookupWealthStash(string league, string account, string priceId = "waystone-3", string category = "currency")
-    {
-        account = account.Trim();
-        league = league.Trim();
-        if (account.Length is < 2 or > 60 || account.Any(char.IsControl))
-            throw new InvalidOperationException("Enter the account name from the Path of Exile website.");
-        if (string.IsNullOrWhiteSpace(league))
-            throw new InvalidOperationException("Choose a league first.");
-        var filters = new JsonObject
-        {
-            ["trade_filters"] = new JsonObject
-            {
-                ["filters"] = new JsonObject
-                {
-                    ["account"] = new JsonObject { ["input"] = account },
-                    ["price"] = new JsonObject { ["option"] = priceId, ["min"] = 99, ["max"] = 99 },
-                },
-            },
-        };
-        if (category == "currency")
-        {
-            filters["type_filters"] = new JsonObject
-            {
-                ["filters"] = new JsonObject
-                {
-                    ["category"] = new JsonObject { ["option"] = "currency" },
-                },
-            };
-        }
-        var body = new JsonObject
-        {
-            ["query"] = new JsonObject
-            {
-                ["status"] = new JsonObject { ["option"] = "any" },
-                ["stats"] = new JsonArray
-                {
-                    new JsonObject { ["type"] = "and", ["filters"] = new JsonArray() },
-                },
-                ["filters"] = filters,
-            },
-            ["sort"] = new JsonObject { ["price"] = "asc" },
-        }.ToJsonString();
-        var (json, status) = await PostTradeSearch(
-            "https://www.pathofexile.com/api/trade2/search/poe2/" + Uri.EscapeDataString(league), body);
-        if (status == 429)
-            throw new InvalidOperationException("The trade site is rate limited. Wait a moment, then read the tab again.");
-        if (status is 401 or 403)
-            throw new InvalidOperationException("The trade site refused the search.");
-        if (json is null)
-            throw new InvalidOperationException("The trade site did not return the Currency tab.");
-        using var search = JsonDocument.Parse(json);
-        var root = search.RootElement;
-        if (root.TryGetProperty("error", out var errorEl))
-        {
-            var message = errorEl.ValueKind == JsonValueKind.Object && errorEl.TryGetProperty("message", out var messageEl)
-                ? JsonString(messageEl) : "";
-            throw new InvalidOperationException(string.IsNullOrWhiteSpace(message) ? "The trade site rejected the search." : message);
-        }
-        var queryId = root.TryGetProperty("id", out var idEl) ? JsonString(idEl) : "";
-        var total = root.TryGetProperty("total", out var totalEl) && JsonInt(totalEl, out var listed) ? listed : 0;
-        if (!root.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Array || result.GetArrayLength() == 0)
-            return JsonSerializer.Serialize(new { stacks = Array.Empty<object>(), listed = total, partial = false }, JsonOut);
-        var hashes = result.EnumerateArray().Select(item => JsonString(item)).Where(hash => !string.IsNullOrWhiteSpace(hash)).Take(TradeFetchCap).ToArray();
-        var totals = new Dictionary<string, (string Name, long Count)>(StringComparer.OrdinalIgnoreCase);
-        var accounts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        for (var index = 0; index < hashes.Length; index += TradeFetchBatch)
-        {
-            var batch = hashes.Skip(index).Take(TradeFetchBatch).ToArray();
-            var fetchUrl = "https://www.pathofexile.com/api/trade2/fetch/" + string.Join(",", batch) + "?query=" + Uri.EscapeDataString(queryId);
-            using var fetchRes = await SendTradeAsync(FetchLimit, fetchUrl, token => TradeHttp.GetAsync(fetchUrl, token));
-            if (fetchRes is null)
-                throw new InvalidOperationException("The trade site is rate limited. Wait a moment, then read the tab again.");
-            var fetchStatus = (int)fetchRes.StatusCode;
-            if (fetchStatus == 429)
-                throw new InvalidOperationException("The trade site is rate limited. Wait a moment, then read the tab again.");
-            if (fetchStatus is 401 or 403)
-                throw new InvalidOperationException("The trade site refused the search.");
-            if (!fetchRes.IsSuccessStatusCode) break;
-            ReadWealthFetch(await fetchRes.Content.ReadAsStringAsync(), account, priceId, totals, accounts);
-        }
-        if (accounts.Count > 1)
-            throw new InvalidOperationException("More than one account matched. Enter the full name, including the #number.");
-        var stacks = totals.Values.Where(row => row.Count > 0).OrderByDescending(row => row.Count)
-            .Select(row => new { name = row.Name, count = row.Count }).ToArray();
-        return JsonSerializer.Serialize(new { stacks, listed = total, partial = total > hashes.Length }, JsonOut);
-    }
-
-    static void ReadWealthFetch(string json, string account, string priceId, Dictionary<string, (string Name, long Count)> totals, HashSet<string> accounts)
-    {
-        using var fetched = JsonDocument.Parse(json);
-        if (!fetched.RootElement.TryGetProperty("result", out var rows) || rows.ValueKind != JsonValueKind.Array) return;
-        foreach (var row in rows.EnumerateArray())
-        {
-            if (!row.TryGetProperty("listing", out var listing)) continue;
-            if (listing.TryGetProperty("account", out var accountEl) && accountEl.ValueKind == JsonValueKind.Object &&
-                accountEl.TryGetProperty("name", out var nameEl))
-            {
-                var listed = JsonString(nameEl);
-                if (!WealthAccountMatches(listed, account)) continue;
-                if (!string.IsNullOrWhiteSpace(listed)) accounts.Add(listed);
-            }
-            if (!listing.TryGetProperty("price", out var price) || price.ValueKind != JsonValueKind.Object) continue;
-            var amount = price.TryGetProperty("amount", out var amountEl) && JsonDouble(amountEl, out var priced) ? priced : 0;
-            var currency = price.TryGetProperty("currency", out var currencyEl) ? JsonString(currencyEl) : "";
-            if (Math.Abs(amount - 99) > 0.001 || !currency.Equals(priceId, StringComparison.OrdinalIgnoreCase)) continue;
-            if (!row.TryGetProperty("item", out var item) || item.ValueKind != JsonValueKind.Object) continue;
-            var name = item.TryGetProperty("typeLine", out var typeEl) ? JsonString(typeEl) : "";
-            if (string.IsNullOrWhiteSpace(name) && item.TryGetProperty("baseType", out var baseEl)) name = JsonString(baseEl);
-            name = name.Trim();
-            if (string.IsNullOrWhiteSpace(name)) continue;
-            var count = 1L;
-            if (item.TryGetProperty("stackSize", out var stackEl) && JsonInt(stackEl, out var stack) && stack > 0) count = stack;
-            if (totals.TryGetValue(name, out var existing)) totals[name] = (existing.Name, Math.Min(9_999_999, existing.Count + count));
-            else totals[name] = (name, Math.Min(9_999_999, count));
-        }
-    }
-
-    static bool WealthAccountMatches(string listed, string wanted)
-    {
-        listed = listed.Trim();
-        wanted = wanted.Trim();
-        if (listed.Length == 0 || wanted.Length == 0) return false;
-        if (listed.Equals(wanted, StringComparison.OrdinalIgnoreCase)) return true;
-        var tag = listed.IndexOf('#');
-        return !wanted.Contains('#') && tag > 0 && listed[..tag].Equals(wanted, StringComparison.OrdinalIgnoreCase);
-    }
-
     async Task<HttpResponseMessage?> SendTradeAsync(TradeLimiter limiter, string url,
         Func<CancellationToken, Task<HttpResponseMessage>> send, Poe2TradeGate.Check? check = null,
         CancellationToken cancel = default, bool allowWait = true)
@@ -4060,13 +3818,13 @@ sealed partial class TrackerWindow : Form
         var appData = AppDataDir();
         _launcher = new GameLauncherForm(GameHasFocus, () => _gameMenus.Hidden, UpdateLauncherShortcut,
             Path.Combine(appData, "launcher-position.json"),
-            () => OpenCompanionView("dash"), RedeemTesterCode);
+            () => OpenCompanionView("econ"), RedeemTesterCode);
         ApplyTesterAppearance();
         _gameMenuConfigPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
             "My Games", "Path of Exile 2", "poe2_production_Config.ini");
         RefreshGameMenuBindings();
         EnsureGameKeyboardHook();
-        ApplyHotkeys(_hotLog, _hotNext, _hotPrice);
+        ApplyHotkeys(_hotPrice);
         BeginInvoke(() => { if (!IsDisposed) _ = EnsureWebAsync(); });
     }
 
@@ -4153,12 +3911,6 @@ sealed partial class TrackerWindow : Form
         if (_testerAccess?.Unlocked != true) return;
         _launcher?.EnableGoldTesterIcon();
         PushJson(new { type = "founding-tester-unlocked", standalone = BetaAccess });
-    }
-
-    async void RefreshWealthFromButton()
-    {
-        await EnsureWebAsync();
-        PushHotkey("refresh-wealth");
     }
 
     Task EnsureWebAsync()
@@ -4427,13 +4179,11 @@ sealed partial class TrackerWindow : Form
             }
             if (type == "hotkeys")
             {
-                var log = root.TryGetProperty("log", out var logEl) ? logEl.GetString() ?? "F8" : "F8";
-                var next = root.TryGetProperty("next", out var nextEl) ? nextEl.GetString() ?? "F9" : "F9";
                 var price = root.TryGetProperty("price", out var priceEl) ? priceEl.GetString() ?? "F7" : "F7";
                 var hideout = root.TryGetProperty("hideout", out var hideoutEl) ? hideoutEl.GetString() ?? "F6" : "F6";
                 var open = root.TryGetProperty("open", out var openEl) ? openEl.GetString() ?? "Shift+Space" : "Shift+Space";
                 var poe1 = root.TryGetProperty("game", out var gameEl) && gameEl.GetString() == "poe1";
-                BeginInvoke(() => ApplyHotkeys(log, next, price, hideout, open, poe1));
+                BeginInvoke(() => ApplyHotkeys(price, hideout, open, poe1));
                 return;
             }
             if (type == "rate-status")
@@ -4817,44 +4567,14 @@ sealed partial class TrackerWindow : Form
             if (type == "wealth-stash" && id is not null)
             {
                 var league = root.TryGetProperty("league", out var leagueEl) ? leagueEl.GetString() ?? "" : "";
-                var account = root.TryGetProperty("account", out var accountEl) ? accountEl.GetString() ?? "" : "";
-                var game = root.TryGetProperty("game", out var gameEl) ? gameEl.GetString() ?? "" : "";
                 try
                 {
-                    var body = game == "poe1"
-                        ? await LookupPoe1Wealth(league, Poe1TabPicks(root),
+                    var body = await LookupPoe1Wealth(league, Poe1TabPicks(root),
                             root.TryGetProperty("knownTabs", out var knownTabs) ? knownTabs : default,
                             root.TryGetProperty("resume", out var resume) && resume.ValueKind == JsonValueKind.True,
                             root.TryGetProperty("fullReadRequests", out var fullReadEl) && JsonInt(fullReadEl, out var fullRead) ? fullRead : 0,
-                            (until, rateScope, serverLimited) => PushJson(new { type = "poe1-stash-wait", id, until = until.ToUnixTimeMilliseconds(), rateScope, serverLimited }))
-                        : await LookupWealthTabs(league, account, WealthJobs(root));
+                            (until, rateScope, serverLimited) => PushJson(new { type = "poe1-stash-wait", id, until = until.ToUnixTimeMilliseconds(), rateScope, serverLimited }));
                     Reply(id, true, 200, body);
-                }
-                catch (Exception ex)
-                {
-                    Reply(id, false, 400, JsonSerializer.Serialize(new { error = ex.Message }));
-                }
-                return;
-            }
-            if (type == "wealth-snapshot")
-            {
-                BeginInvoke(CaptureWealthSnapshot);
-                return;
-            }
-            if (type == "wealth-auto-config")
-            {
-                _wealthTabDetector = root.TryGetProperty("config", out var config)
-                    ? WealthTabDetector.FromConfig(config) : null;
-                _nextWealthTabCheck = 0;
-                PushJson(new { type = "wealth-auto-status", active = _wealthTabDetector is not null });
-                return;
-            }
-            if (type == "wealth-ocr" && id is not null)
-            {
-                try
-                {
-                    var result = await WealthCapture.ReadCountsAsync(root.GetProperty("crops"));
-                    Reply(id, true, 200, result);
                 }
                 catch (Exception ex)
                 {
@@ -5583,7 +5303,7 @@ sealed partial class TrackerWindow : Form
         foreach (var file in requiredArt)
             WriteResource(asm, "www.art." + file, Path.Combine(artDir, file), skipUnchanged: true);
         var artStampPath = Path.Combine(dir, ".art-stamp");
-        const string artStamp = "art-2026-11-13";
+        const string artStamp = "art-2026-12-22";
         var artReady = false;
         try
         {
@@ -5623,8 +5343,26 @@ sealed partial class TrackerWindow : Form
                 }
             }
         }
+        ClearRetiredArt(artDir, coinDir);
         File.WriteAllText(stampPath, want);
         return index;
+    }
+
+    // Pictures and coin models of the removed PoE 2 dashboard. An older version leaves them behind.
+    static void ClearRetiredArt(string artDir, string coinDir)
+    {
+        try
+        {
+            foreach (var name in new[] { "arbiter-of-divinity.webp", "atziri.png", "geonor-citadel.png", "jamanra-citadel.png",
+                "olroth.png", "simulacrum.png", "styrn.png", "tangmazu.png", "the-aberration.png", "the-bodach.png",
+                "trialmaster.png", "uhtred.png", "vessel-of-kulemak.png", "xesht.png", "xipocado.png", "zarokh.png" })
+                File.Delete(Path.Combine(artDir, name));
+            foreach (var file in Directory.GetFiles(coinDir, "*-relief.js")) File.Delete(file);
+            File.Delete(Path.Combine(coinDir, "renderer.js"));
+            var ranks = Path.Combine(artDir, "rank-elemental");
+            if (Directory.Exists(ranks)) Directory.Delete(ranks, true);
+        }
+        catch { /* leftovers only take up space */ }
     }
 
     static bool ArtFolderReady(string dir)

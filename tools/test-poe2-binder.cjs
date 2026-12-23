@@ -12,7 +12,7 @@ const ctx = vm.createContext({
   cardCacheReady:()=>true,
   Math:clockMath, performance:{now:()=>now},
   crypto:{ getRandomValues(array){ array[0]=0xcabb0000+randomCalls;return array; },randomUUID:()=>"test-trade" },
-  window:{}, document:{hidden:true,querySelector:()=>null}, ui:{view:"dash"},
+  window:{}, document:{hidden:true,querySelector:()=>null}, ui:{view:"econ"},
   state:{logs:[],activeGame:"poe2"}, showToast(){},
   save(){if(failed)throw Error("full"); storage=JSON.stringify(ctx.state);}
 });

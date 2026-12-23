@@ -38,7 +38,7 @@ function desktop({ stored = {}, standalone = false } = {}) {
   const a = d.a = page([]), b = page([]);
   let running = false;
   const ctx = d.sse = vm.createContext({ ...base(a),
-    state: { activeGame: "poe2", poe2CardsEnabled: true, logs: [] }, ui: { view: "dash" }, standaloneBeta: standalone, companionVisible: true, windowMinimized: false,
+    state: { activeGame: "poe2", poe2CardsEnabled: true, logs: [] }, ui: { view: "econ" }, standaloneBeta: standalone, companionVisible: true, windowMinimized: false,
     prices: { league, fetchedAt: Date.now(), exaltedPerDivine: 150, chaosPerDivine: 25, status: "ready", tables: {
       Currency: [{ name: "Divine Orb", divine: 1 }], UniqueWeapons: [{ name: "Axe", divine: 2, icon: "axe.png" }], Runes: [{ name: "Not for Cards", divine: 9 }] } },
     leagueId: () => ctx.state.league || league, cardFeedTypes: ["UniqueWeapons"], uniqueQuotes: new Map(), cardTradeChecks: new Map(),

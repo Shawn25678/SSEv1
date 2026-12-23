@@ -20,7 +20,7 @@ vm.runInContext(vaultRules,ctx);
 const escapeStart=app.indexOf("function esc(value)");
 vm.runInContext(app.slice(escapeStart,app.indexOf("\n}",escapeStart)+2),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
- "loadCatalog();window.shop={payout,collectPacks,autoPicks,haulPrints,wheelTicks,tableSound,chanceText,ratePercent,bestCurrencyOdds,pct,wheelPrizes,wheelSlices,spinIndex,claimSpin,dailyPrize,dailyBounties,bountyDay,quoteBounty,occupiedRanges,packRateRow,rateSummary,itemTableFor,rangeChance,refundOffers,acceptRefund,redeemReward,finishPercent,tablePrint,observeRows,holdPack,serial,jesterPack,doubleResin,dropInfo,canPull,nextPack,highDrop,burstStrength,burstColours,cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,packCaption,packDescription,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,stashTiles,stashEntries,stashStacks,pileWrappers,grantReward,get market(){return market}};"),ctx);
+ "loadCatalog();window.shop={mostPacks,payout,collectPacks,autoPicks,haulPrints,wheelTicks,tableSound,chanceText,ratePercent,bestCurrencyOdds,pct,wheelPrizes,wheelSlices,spinIndex,claimSpin,dailyPrize,dailyBounties,bountyDay,quoteBounty,occupiedRanges,packRateRow,rateSummary,itemTableFor,rangeChance,refundOffers,acceptRefund,redeemReward,finishPercent,tablePrint,observeRows,holdPack,serial,jesterPack,doubleResin,dropInfo,canPull,nextPack,highDrop,burstStrength,burstColours,cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,packCaption,packDescription,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,stashTiles,stashEntries,stashStacks,pileWrappers,grantReward,get market(){return market}};"),ctx);
 const t=ctx.window.shop;
 // Drawing the shelf must work with just Image, without creating a canvas or WebGL context.
 {
@@ -558,6 +558,14 @@ assert.equal(quotePack("standard").cost,185*SCALE);
 }
 ctx.state=JSON.parse(beforeCover);
 const single=(u,n=SCALE)=>({funds:{exalted:0,chaos:0,divine:0,mirror:0,[u]:n}});
+// Max is the biggest order the wallet can pay for, and never below one or above 99.
+for(const product of t.offers.filter(p=>p.id!=="booster"))
+  for(const have of [0,1,99.9,100,184,185,284.9,285,470,1000,18229.9,18230,500000]){
+    const wallet=single(product.unit,Math.round(have*SCALE));
+    let best=1;
+    for(let n=1;n<=99;n++)if(paymentFor(product,wallet,n).needed===0)best=n;
+    assert.equal(t.mostPacks(product,wallet),best,product.id+" with "+have);
+  }
 // A different currency cannot pay directly. Verify every product
 // and unit, including the two Mirror-series currencies and the weekly box.
 for(const product of t.offers){

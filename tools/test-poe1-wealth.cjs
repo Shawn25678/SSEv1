@@ -574,8 +574,6 @@ c.localStorage.setItem = writeBeforeFailure;
 c.repaintWealth = paintBeforeFailure;
 c.showToast = toastBeforeFailure;
 c.publishWealthLive = publishBeforeFailure;
-run('state.activeGame="poe2";');
-assert.deepEqual(Array.from(c.wealthSamples({league:"Standard",slots:[]}),row=>row.total),[12]);
 run('state=priorState; ui.wealth=priorWealth;');
 
 const magicClaw = c.parsePoeItem('Item Class: Claws\nRarity: Magic\nUnleashed Imperial Claw\n--------\nPhysical Damage: 25-65\nElemental Damage: 10-20 (fire)\nAttacks per Second: 1.60\n--------\nItem Level: 85\n--------\nAdds 10 to 20 Fire Damage (fractured)\n--------\nFractured Item');
@@ -594,7 +592,7 @@ assert.doesNotMatch(c.priceOverlayHtml({id:''},magicDrop), /data-pick-text="Adds
 run('state.activeGame="poe1";');
 
 const readHotkeys = run('hotkeys');
-run('state.hotkeyLog="F10"; state.hotkeyOpen="Shift+Space"; state.poe1HotkeyPrice="Ctrl+Bogus";');
+run('state.hotkeyOpen="Shift+Space"; state.poe1HotkeyPrice="Ctrl+Bogus";');
 assert.equal(readHotkeys().price,'Ctrl+D');
 const renderBeforeHotkey = c.render;
 const pauseBeforeHotkey = c.pauseHotkeys;
@@ -605,24 +603,22 @@ assert.equal(run('ui.hotkeyCapture'),'open');
 run('ui.hotkeyCapture="";');
 c.render = renderBeforeHotkey;
 c.pauseHotkeys = pauseBeforeHotkey;
-assert.ok(c.assignHotkey('open','F10'),'a hidden PoE 2 hotkey should not reserve a PoE 1 key');
+assert.ok(c.assignHotkey('open','F10'),'F10 is free on PoE 1');
 assert.equal(readHotkeys().open,'F10');
 assert.equal(c.assignHotkey('price','Ctrl+,'),true);
 assert.equal(readHotkeys().price,'Ctrl+,');
 run('state.activeGame="poe2";');
 assert.equal(readHotkeys().open,'Shift+Space');
-assert.equal(readHotkeys().log,'F10');
 c.render = () => {};
 c.pauseHotkeys = () => {};
 c.onClick({target:{closest: selector=>selector === '[data-hotkey-bind]' ? {dataset:{hotkeyBind:'open'}} : null}});
 assert.equal(run('ui.hotkeyCapture'),'open');
-assert.equal(c.assignHotkey('open','F10'),false);
 assert.equal(c.assignHotkey('open','Ctrl+;'),true);
 assert.equal(readHotkeys().open,'Ctrl+;');
 run('ui.hotkeyCapture=""; state.hotkeyOpen="Shift+Space";');
 c.render = renderBeforeHotkey;
 c.pauseHotkeys = pauseBeforeHotkey;
-run('state.activeGame="poe1"; state.hotkeyLog="F8"; delete state.poe1HotkeyOpen; delete state.poe1HotkeyPrice;');
+run('state.activeGame="poe1"; delete state.poe1HotkeyOpen; delete state.poe1HotkeyPrice;');
 
 (async () => {
   {
@@ -699,7 +695,6 @@ run('state.activeGame="poe1"; state.hotkeyLog="F8"; delete state.poe1HotkeyOpen;
     await c.importFilteredWealthCards({size:20,text:async()=> '{"logs":[]}'});
     assert.equal(savedImport,savedBeforeInvalid, 'a backup file cannot be imported as a card list');
     run('state.activeGame="poe2";');
-    assert.doesNotMatch(c.renderWealth(), /data-wealth-(?:browse|import)-cards/);
     run('ui.poe1SyncSettingsOpen=false;');
     assert.ok(!c.ignoredWealth(card.name,card), 'card lists apply only to PoE 1');
     c.localStorage.getItem = beforeRead;
@@ -1346,25 +1341,6 @@ Corrupted`);
     assert.deepEqual(samples.map(sample=>sample.total),expected);
     assert.equal(/data-wealth-replay disabled/.test(periodChart()),expected.length < 2);
   }
-  const poe2SavedSeries = run('state.wealthSeries');
-  c.poe2SavedSeries = poe2SavedSeries;
-  run(`state.activeGame="poe2"; ui.wealth=null;
-    state.wealthSeries=[
-      ...periodFixture.map(point=>({...point,league:wealthLeague()})),
-      {...periodFixture[0],league:"other league",total:400},
-      {...periodFixture[1],league:wealthLeague(),poe1Scope:"poe1-history",total:700}
-    ];`);
-  assert.match(periodChart(),/<option value="league" selected>League<\/option>/);
-  for (const [period, expected] of [['1',[27]],['3',[17,27]],['7',[7,17,27]],['league',[4,7,17,27]]]) {
-    c.onChange({target:{dataset:{wealthOption:'days'},value:period,matches:()=>false}});
-    const chart = periodChart();
-    const samples = JSON.parse(decodeURIComponent(chart.match(/data-wealth-pts="([^"]+)"/)[1]));
-    assert.deepEqual(samples.map(sample=>sample.total),expected,'PoE 2 uses only the current PoE 2 league');
-    assert.equal(/data-wealth-replay disabled/.test(chart),expected.length < 2);
-    assert.match(chart,/>Read tabs<\/button>/,'PoE 2 keeps its stash workflow');
-    assert.doesNotMatch(chart,/data-poe1-login|data-wealth-spike-toggle/);
-  }
-  run('state.activeGame="poe1"; state.wealthSeries=poe2SavedSeries;');
   c.beforeHistoryReview = beforeHistoryReview;
   c.beforeReviewDraft = beforeReviewDraft;
   c.beforeReviewView = beforeReviewView;

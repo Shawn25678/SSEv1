@@ -8,7 +8,6 @@ const data = fs.readFileSync("unique-vault-data.js", "utf8");
 const ctx = vm.createContext({ window: {}, state: {logs:[], activeGame:"poe2"}, cardCacheReady:()=>true });
 vm.runInContext(data, ctx);
 vm.runInContext(vaultRules,ctx);
-vm.runInContext(take(app,"recordBossKill"),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
   "loadCatalog(); dialog = {isConnected:true}; "+
   "window.test = { setIndex(data){cardArt=data}, catalogue, instantTurns, inventory, reward, pool, finishes, tradeCopies, vaalCopy, vaalOrbs, finishBonus, priceTable, bestItemTable, mirrorTable, card, bloodmoonInk, faceName, holoPalette, lootColour, artFor, artCentre, packCards, collectPack };"), ctx);
@@ -381,17 +380,8 @@ assert.match(css,/\.uv-checklist \.uv-slot [^{]*\.uv-crown>span[^{]*\{[^}]*-webk
 assert.doesNotMatch(css,/content:"\?\?\?"|\.uv-slot:not\([^)]*\) \.uv-crown\s*>?\s*span\s*\{[^}]*(?:display:none|visibility:hidden)/);
 
 const {logs} = ctx.state;
-// Recording a kill must never roll for a pack, even on PoE 2.
-const random=vm.runInContext("Math.random",ctx);
-vm.runInContext("Math.random = () => { throw Error('Unexpected kill roll') }",ctx);
-for (const game of ["poe1","poe2"]) {
-  ctx.state.activeGame = game;
-  const row = {drops:[]};
-  ctx.recordBossKill(row);
-  assert.equal(logs[0],row);
-  assert.equal(row.uniqueBox,undefined);
-}
-vm.runInContext("Math",ctx).random=random;
+// Kills logged by older versions stay in the save and never hold a pack.
+logs.unshift({drops:[]},{drops:[]});
 assert.equal(inventory(logs).sealed,0);
 assert.doesNotMatch(vault,/per boss|per kill/i);
 // Old, unopened boss packs still open in order.
@@ -726,8 +716,7 @@ ctx.state.logs.splice(7,1);
 assert.equal(size(check()),14);
 assert.equal(check().counts.get(id).versions,7);
 assert.equal(saves,2);
-assert.equal((app.match(/\brecordBossKill\(log\);/g)||[]).length,2);
-assert.equal((app.match(/state\.logs\.unshift\(log\)/g)||[]).length,1);
+assert.doesNotMatch(app,/state\.logs\.unshift\(/);
 // Trade across two packs, then undo one kill. Only surviving inputs return.
 const packed=seed=>({drops:[],uniqueBox:{seed,item:id,foil:false,finish:"standard",
   extraCards:Array.from({length:9},(_,i)=>({seed:i,item:id,foil:false,finish:"standard"}))}});

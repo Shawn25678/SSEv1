@@ -7,6 +7,8 @@ let ahead=0,saved,fail=false,saves=0,ask=async()=>{throw Error("offline");};
 const plain=value=>JSON.parse(JSON.stringify(value));
 const ctx=vm.createContext({
   cardCacheReady:()=>true,
+  // Without 3D effects there is no boss to load, except where a test says so.
+  calm:true,matchMedia:()=>({matches:ctx.calm}),loadPoe2Script:async()=>{},
   TextEncoder,Uint8Array,Uint32Array,performance:{now:()=>performance.now()+ahead},setTimeout,console:{...console,warn(){}},paintPackCount(){},
   webviewJson:message=>ask(plain(message)),
   window:{sseStartup:{raidServer:true}},state:{activeGame:"poe2",logs:[]},
@@ -167,11 +169,17 @@ for(const p of t.packs){
   {
     const live={code:"BCDFG",fight:3},mine=server.mine=raidOf(t.collectPacks(sealed().slice(0,2),true)),was=server.left,base=mine.pay;mine.length=6;server.counts=plain(t.packCounts(mine.counting));
     const id=ctx.state.poe2Cards.dailyRaid.id,top=server.health;
+    // Nobody says they are in before their own boss has loaded, or a slow PC
+    // would still be loading while the others fight.
+    let loaded=false;ctx.calm=false;
+    ctx.window.SSERaid={warm:()=>new Promise(ok=>setTimeout(()=>{loaded=true;ok();},60))};
     server.party_=body=>{
+      assert(loaded,"In before the boss was loaded");
       assert.deepEqual(body,{do:"fight",code:"BCDFG",fight:3,raid:id,length:6,counts:server.counts});
       return {fight:3,health:top,before:was+400,after:server.left-300,loot:{divine:2},killed:false,blow:"",startsIn:2000,length:11,won:[],allies:server.party};
     };
     await t.joinBoss(mine,live);
+    ctx.calm=true;delete ctx.window.SSERaid;
     assert.deepEqual([mine.live,mine.length,mine.allies.length,mine.allies[0].name],[true,11,1,"Bex"]);
     assert.deepEqual([mine.from,mine.to,mine.left],[top-was-400,top-server.left+300,server.left-300]);
     assert(mine.startAt>ctx.performance.now());

@@ -1,5 +1,5 @@
 # Still Sane, Exile?
-boss tracking, loot logging, economy prices, and trade overlay
+economy prices and trade overlay
 
 Card Game(WIP)
 

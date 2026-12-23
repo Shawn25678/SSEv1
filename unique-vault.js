@@ -3960,6 +3960,8 @@
   const raidScripts=()=>Promise.all([loadPoe2Script("rank-coins/three.js"),loadPoe2Script("rank-coins/raid-art.js"),loadPoe2Script("rank-coins/raid-arbiter.js"),loadPoe2Script("rank-coins/arbiter.js"),
       loadPoe2Script("rank-coins/arbiter-model.js"),loadPoe2Script("rank-coins/raid-arbiter-model.js").catch(()=>{})])
     .then(()=>loadPoe2Script("rank-coins/raid.js"));
+  // Everything a fight needs. Without 3D effects there is nothing to build.
+  const raidStage=()=>effectsOff()?Promise.resolve():raidScripts().then(()=>window.SSERaid.warm()).catch(()=>{});
   let raidRest;
   // Give the graphics memory back once raids have been idle for a while.
   function restRaid(){
@@ -4143,6 +4145,8 @@
     // Raids need a few seconds between them. With a party waiting, a bad line
     // is worth more tries. Alone, anything else can wait.
     const until=performance.now()+(live?35000:0);
+    // The fight starts for everyone at once, so it is built before you are in.
+    const built=live && Promise.race([raidStage(),pause(16000)]);
     let reply=null;
     for(let tries=0;!reply;tries++)try{reply=await sendRaid();}
     catch(error){
@@ -4158,7 +4162,7 @@
       from:Math.max(0,health-before),to:health-left});
     if(raid.killed)raid.paid=await claimBosses(wonBosses(reply,[reply])).catch(()=>0);
     if(reply){gainXp(raid,had,reply.xp);raid.found=reply.found;}
-    if(live && reply)await joinParty(raid,live,id,had);
+    if(live && reply){await built;await joinParty(raid,live,id,had);}
     // The others don't have to wait for packs that never arrive.
     else if(live)tellParty({ready:false});
     if(reply)await payBonus(raid,id).catch(error=>console.warn("Raid bonus:",error.message));
@@ -4641,9 +4645,11 @@
     let missed=0;
     while(party===mine){
       try{
-        const {code,rev}=mine.view;
+        const {code,rev}=mine.view,asked=performance.now();
         takeParty(mine,readParty(await askParty({do:"sync",code,rev},32000)));
         missed=0;
+        // The server waits until there is news. If it ever doesn't, never ask nonstop.
+        if(mine.view.rev===rev && performance.now()-asked<500)await pause(1000);
       }catch(error){
         if(party!==mine)return;
         if(error.message==="party_gone"){
@@ -4786,8 +4792,9 @@
     find("lobbyclose").focus({preventScroll:true});
     partyWord="";
     if(party){party.told="";syncPartyPacks();}
-    warmPrints();warmPour();
-    void lobbyStage(lobby);
+    // The boss goes first. Behind the foils, his stage would hold up the page.
+    const mine=lobby;
+    void lobbyStage(mine).finally(()=>{if(lobby===mine){warmPrints();warmPour();}});
     if(!raidOnline())return;
     lobby.poll=setInterval(()=>{if(!cardHidden())void visitBoss();},30000);
     lobby.look=setInterval(()=>{if(!cardHidden())void findRooms();},ROOMS_EVERY);
@@ -5175,12 +5182,11 @@
     if(fighting){
       const skip=find("skipcards");
       skip.hidden=true;
-      find("packbody").innerHTML='<p class="uv-raid-wait" role="status">'+(live?"Waiting for your party…":"Joining the raid…")+'</p>';
-      // Get the stage ready while the others open their packs.
-      if(live && !effectsOff())void raidScripts().catch(()=>{});
+      // One loading screen, from here until the boss appears.
+      find("packbody").innerHTML='<div class="uv-raid-wait" data-v-raidsoon><strong>'+esc(dailyBoss.boss.name)+'</strong><i></i><p role="status">'+(live?"Waiting for your party…":"Joining the raid…")+'</p></div>';
       await joinBoss(run.raid,live);
       if(packRun!==run || run.phase==="summary")return true;
-      skip.hidden=false;find("packbody").replaceChildren();
+      skip.hidden=false;
       // Nothing to fight when somebody else beat him a moment earlier.
       if(run.raid.to<=run.raid.from){packSummary(run);return true;}
     }
@@ -5221,7 +5227,7 @@
     };
     if(!fighting){pour();return true;}
     // Without 3D graphics, or if they take too long, the loot fountain plays.
-    const late=new Promise((_,fail)=>setTimeout(()=>fail(Error("The raid took too long to load")),6000));
+    const late=new Promise((_,fail)=>setTimeout(()=>fail(Error("The raid took too long to load")),15000));
     Promise.race([raidScripts().then(()=>raidFight(run,pulls,packs,finish)),late]).catch(error=>{
       if(packRun!==run || run.phase==="summary")return;
       console.warn(error);
@@ -5608,8 +5614,7 @@
   }
   async function raidFight(run,pulls,packs,done){
     const {raid,alerts}=run,plan=raidPlan(pulls,raid),{boss,throws}=plan;
-    const body=find("packbody");
-    body.innerHTML=`<div class="uv-pour uv-raid" data-v-pour>
+    find("packbody").insertAdjacentHTML("afterbegin",`<div class="uv-pour uv-raid" data-v-pour>
         <div class="uv-raid-shade" data-v-raidshade></div>
         <div class="uv-raid-numbers" data-v-raidnumbers>${"<b></b>".repeat(20)}</div>
         <div class="uv-raid-top" data-v-raidtop><strong data-v-raidtitle></strong>
@@ -5624,19 +5629,19 @@
         <ul class="uv-raid-passives" data-v-raidpassives></ul>
         <div class="uv-pour-cards" data-v-pourstars></div>
         <div class="uv-raid-banner" data-v-raidbanner><strong></strong><span></span><div></div></div>
-      </div>`;
+      </div>`);
     const host=find("pour"),stage=find("pourstars"),shade=find("raidshade"),banner=find("raidbanner");
-    // A party waits for its shared start. Until then only a line of text shows.
-    if(raid.live){
-      host.style.visibility="hidden";
-      host.insertAdjacentHTML("beforebegin",'<p class="uv-raid-wait" role="status" data-v-raidsoon>Everyone is in. Here he comes…</p>');
-    }
+    // A party waits for its shared start. Until then the loading screen stays.
+    // Too faint to see, not hidden: a hidden stage is only drawn once it shows.
+    host.style.opacity=.004;
+    const soon=find("raidsoon");
+    if(soon)soon.querySelector("p").textContent=(raid.live?"Everyone is in. ":"")+"Here he comes…";
     const scene=await window.SSERaid.open(host);
     if(packRun!==run || run.phase==="summary" || !host.isConnected){scene.close();return;}
     scene.resize();
     const H=()=>host.clientHeight,W=()=>host.clientWidth;
     const events=new AbortController();
-    let frameId=0,last=null,clock=0,freeze=0,wait=0,stopped=false,hush=0,nextFlick=0,nextThud=0;
+    let frameId=0,last=null,clock=0,began=0,chasing=false,freeze=0,wait=0,stopped=false,hush=0,nextFlick=0,nextThud=0;
 
     // --- the big pulls are the app's own prints, over the 3D stage
     const stars=throws.filter(t=>t.star);
@@ -5838,7 +5843,10 @@
 
     // --- the script. Each yield waits that many seconds.
     function* story(){
-      find("raidsoon")?.remove();host.style.visibility="";
+      host.style.opacity="";
+      // Only the loading screen fades. Fading the stage draws all of it again, and
+      // so does taking something off the page.
+      soon?.animate([{opacity:0}],{duration:300}).finished.finally(()=>{soon.style.visibility="hidden";}).catch(()=>{});
       scene.face(boss.id);
       find("raidtitle").textContent=boss.name;
       find("raidprize").innerHTML="Loot "+lootPictures(boss.loot);
@@ -5936,7 +5944,12 @@
       if(!host.isConnected)return stop();
       if(scene.lost){stop();return done();}
       if(cardHidden()){last=null;return;}
-      const dt=last===null?0:Math.min(.04,(at-last)/1000);
+      let dt=last===null?0:Math.min(.04,(at-last)/1000);
+      // Whoever came in late, or looked away, runs faster until they are level
+      // with the rest of the party.
+      const behind=raid.live?(performance.now()-began)/1000-clock:0;
+      chasing=behind>(chasing?.05:.4);
+      if(chasing && last!==null)dt=Math.min(.25,(at-last)/1000*3,behind);
       last=at;clock+=dt;
       scene.resize();
       // Hold the picture for a moment on the heaviest hits.
@@ -5976,8 +5989,11 @@
       cancelAnimationFrame(frameId);last=null;frameId=requestAnimationFrame(frame);
     },{signal:events.signal});
     run.pour={stop,plan,get clock(){return clock;}};
+    // The first full picture takes longest. Draw it behind the loading screen.
+    scene.face(boss.id);scene.frame(.0001);
     // A party starts at the moment the server chose.
-    wait=Math.max(0,((raid.startAt || 0)-performance.now())/1000);
+    wait=Math.max(.12,((raid.startAt || 0)-performance.now())/1000);
+    began=Math.min(performance.now(),raid.startAt || Infinity);
     for(const ally of allies)ally.next+=wait;
     frameId=requestAnimationFrame(frame);
   }
@@ -7830,7 +7846,7 @@ void main(){
     const finish=finishes[index],ink=vaalFoil?corruptInk(base):base;
     const print=(item.bonus?' data-currency="true"':large&&edition[item.id].lore.length>80?" data-long-verse":"")+(index===VAMPIRE?' data-pattern="bloodmoon"':index?' data-pattern="cosmos"':"")+
       (mirrorFoil(item)?' data-look="mirror"':index===2?' data-look="ember"':vaalFoil?' data-look="corrupted"':"");
-    return '<span class="uv-card" data-print="'+finish.id+'" data-faction="'+base.id+'"'+(vaalFoil?' data-ink="'+ink.id+'"':"")+print+
+    return '<span class="uv-card" data-print="'+finish.id+'" data-faction="'+base.id+'"'+(vaalFoil?' data-ink="'+ink.id+'"':"")+(item===doubleResin?' data-series="67"':"")+print+
       ' style="--ink:'+ink.base+';--ink-low:'+ink.low+';--ink-high:'+ink.high+';--ink-header:'+ink.header+'" aria-hidden="true">'+
       '<span class="uv-paper"></span><span class="uv-engrave">'+(index?'<canvas></canvas>':'')+'</span>'+
       '<span class="uv-subject">'+artwork(item,large)+'</span><span class="uv-prism"></span>'+
@@ -10405,6 +10421,19 @@ void main(){
     input.value=model.search;
     empty.checked=model.showEmpty;
     let pending;
+    // A row keeps its element and picture. Only what a pick changes is written.
+    const lines=new Map(),write=(node,name,value)=>{if(node[name]!==value)node[name]=value;};
+    function lineFor(u){
+      if(lines.has(u))return lines.get(u);
+      const row=document.createElement("button");
+      row.className="wx-row";row.type="button";row.dataset.unit=u;
+      row.innerHTML=`<span class="wx-check" aria-hidden="true"></span>${coin(u)}
+          <span class="wx-name">${name(u)}${rare(u)?lock:""}</span><b title="${full(funds[u])}">${amount(funds[u])}</b>
+          <span class="wx-value"></span>`;
+      const line={row,check:row.querySelector(".wx-check"),value:row.querySelector(".wx-value")};
+      lines.set(u,line);
+      return line;
+    }
     function draw(focus){
       const to=model.to,query=marketKey(model.search);
       const visible=order.filter(u=>(model.showEmpty || funds[u] || query) && marketKey(currency(u).name+" "+currency(u).short).includes(query));
@@ -10438,16 +10467,24 @@ void main(){
       input.disabled=empty.disabled=review;
       $("[data-clear]").disabled=review || !rows.length;
       $(".wx-in").textContent="Value in "+currency(to).short;
-      const scroll=list.scrollTop;
-      list.innerHTML=visible.map(u=>{
+      const shown=visible.map(u=>{
         const chosen=picked.has(u),line=u===from?rows[0]:quotes.get(u),receiving=u===to;
         const label=receiving?"Receiving currency":(rare(u)?"Select individually · ":"")+exchangeRateText(u,rates);
-        return `<button class="wx-row" data-unit="${u}" type="button" aria-pressed="${chosen}" ${review||!line?"disabled":""} title="${esc(label)}">
-          ${receiving?'<span class="wx-check" aria-hidden="true">←</span>':check(chosen)}${coin(u)}
-          <span class="wx-name">${name(u)}${rare(u)?lock:""}</span><b title="${full(funds[u])}">${amount(funds[u])}</b>
-          <span class="wx-value">${receiving?"Receiving":line?amount(line.credit):funds[u]?"No rate":"—"}</span></button>`;
-      }).join("")+(!visible.length?`<p class="wx-none">${query?"No matching currencies.":"Sell cards to add currency to your wallet."}</p>`:"");
-      list.scrollTop=scroll;
+        const {row,check:mark,value}=lineFor(u);
+        if(row.getAttribute("aria-pressed")!==String(chosen))row.setAttribute("aria-pressed",String(chosen));
+        write(row,"disabled",review || !line);
+        write(row,"title",label);
+        write(mark,"className","wx-check"+(chosen && !receiving?" on":""));
+        write(mark,"textContent",receiving?"←":chosen?"✓":"");
+        write(value,"textContent",receiving?"Receiving":line?amount(line.credit):funds[u]?"No rate":"—");
+        return row;
+      });
+      if(!shown.length)list.innerHTML=`<p class="wx-none">${query?"No matching currencies.":"Sell cards to add currency to your wallet."}</p>`;
+      else if(list.children.length!==shown.length || shown.some((row,i)=>list.children[i]!==row)){
+        const scroll=list.scrollTop;
+        list.replaceChildren(...shown);
+        list.scrollTop=scroll;
+      }
       $(".wx-count").textContent=rows.length+" selected";
       $(".wx-right h4").textContent=review?"Review exchange":"Exchange";
       const items=rows.map(line=>`<div class="wx-line">${coin(line.from)}<span>${name(line.from)}</span>
@@ -10506,7 +10543,8 @@ void main(){
         refresh(true);
         shopNote(ok?"Received "+full(total)+" "+currency(to).short+".":"Balance or rates changed. Review the new total.");
       };
-      if(focus)$(focus)?.focus({preventScroll:true});
+      const next=focus && $(focus);
+      if(next && next!==document.activeElement)next.focus({preventScroll:true});
     }
     input.oninput=()=>{model.search=input.value;list.scrollTop=0;draw();};
     empty.onchange=()=>{model.showEmpty=empty.checked;draw();};
@@ -10608,7 +10646,8 @@ void main(){
       ${withMax?'<button type="button" data-max>Max</button>':""}
     </div>`;
   }
-  function bindQuantity(host,limit,render){
+  // Max can be lower than the limit, as for packs the wallet can't pay for.
+  function bindQuantity(host,limit,render,most=()=>limit){
     const input=host.querySelector("[data-quantity]");
     if(!input){render(1);return ()=>render(1);}
     const less=host.querySelector("[data-less]"),add=host.querySelector("[data-add]"),max=host.querySelector("[data-max]");
@@ -10616,14 +10655,14 @@ void main(){
       const n=bundleCount(input.value),valid=n>0 && n<=limit;
       less.disabled=n<=1;
       add.disabled=n>=limit;
-      if(max)max.disabled=n===limit;
+      if(max)max.disabled=n===most();
       input.setAttribute("aria-invalid",String(!valid));
       render(valid?n:0);
     }
     const step=offset=>{input.value=String(Math.max(1,Math.min(limit,bundleCount(input.value)+offset)));update();};
     less.onclick=()=>step(-1);
     add.onclick=()=>step(1);
-    if(max)max.onclick=()=>{input.value=String(limit);update();};
+    if(max)max.onclick=()=>{input.value=String(most());update();};
     input.oninput=update;
     input.onkeydown=e=>{
       if(e.key!=="ArrowUp" && e.key!=="ArrowDown")return;
@@ -10632,11 +10671,17 @@ void main(){
     update();
     return update;
   }
+  function mostPacks(product,stock){
+    const has=stock.funds[product.unit]??0;
+    let n=Math.max(1,Math.min(MAX_ORDER,Math.floor(has/(product.price*SCALE))+1));
+    while(n>1 && !(paymentFor(product,stock,n)?.needed===0))n--;
+    return n;
+  }
   function quantityControl(product,quantity){
     if(product===booster)return '<div class="uv-unit-price"><span>'+packPrice(product)+'</span><b class="uv-weekly" title="Resets Monday at midnight, local time">1 per week</b></div>';
     return `<div class="uv-unit-price">
       <span data-unit-cost>${packPrice(product)} each</span>
-      ${quantityPicker(product.name,quantity)}
+      ${quantityPicker(product.name,quantity,true)}
     </div>`;
   }
   function packCaption(p){
@@ -10676,7 +10721,7 @@ void main(){
         packUnavailable(product,snapshot) || (!bill?"Balance unavailable.":!bill.needed?"":
         amountText(bill.unit,bill.needed/SCALE,"needed")+" more needed.");
       render(bill,note);
-    });
+    },()=>mostPacks(product,snapshot));
   }
   function shopWallet(receive){
     const restore={mode:shop.mode,quantities:shop.quantities,direct:shop.direct,review:shop.confirm?.id,

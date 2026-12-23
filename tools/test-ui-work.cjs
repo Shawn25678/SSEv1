@@ -6,17 +6,6 @@ function fn(name) {
   const declaration = source.slice(start - 6, start) === 'async ' ? start - 6 : start;
   return source.slice(declaration, source.indexOf('\n}', start) + 2);
 }
-let markup='rank1',destroyed=0,mounted=0,writes=0;const idle=[];
-const stats={querySelector:()=>writes?{}:null,set innerHTML(v){writes++;}};
-const rank=vm.createContext({document:{getElementById:()=>stats},rankBadgeHtml:()=>markup,destroyRankFx:()=>destroyed++,mountRankFx:()=>mounted++,requestIdleCallback:f=>idle.push(f)});
-vm.runInContext(fn('renderStats'),rank);rank.renderStats();
-for(let i=0;i<100;i++)rank.renderStats();
-assert.equal(writes,1);assert.equal(destroyed,1);assert.equal(idle.length,1);
-markup='rank2';rank.renderStats();idle.shift()();assert.equal(mounted,0,'Old deferred mount must be ignored');idle.shift()();assert.equal(mounted,1);
-markup='rank3';rank.renderStats();markup='rank4';rank.renderStats();while(idle.length)idle.shift()();assert.equal(mounted,2,'Only latest rank mounts');
-let currentStage,loaded=0,loadCallback;const img={complete:false,dataset:{},addEventListener:(type,f)=>loadCallback=f};const stage={isConnected:true,dataset:{element:'ice'},querySelector:s=>s==='canvas.rank-live'?{}:img};currentStage=stage;
-const image=vm.createContext({document:{querySelector:()=>currentStage},RANK_ELEMENTAL:{},destroyRankFx(){},mountRankLiveIce:()=>loaded++});
-vm.runInContext(fn('mountRankFx'),image);image.mountRankFx();img.naturalWidth=200;stage.isConnected=false;loadCallback();assert.equal(loaded,0,'Detached image cannot restart animation');stage.isConnected=true;currentStage={};loadCallback();assert.equal(loaded,0,'Replaced stage cannot restart animation');currentStage=stage;loadCallback();loadCallback();assert.equal(loaded,1);
 let theme='gold',clickAway=false,fail=false;const messages=[];const webview={postMessage:m=>{if(fail)throw Error('bridge');messages.push(m)}};
 const overlay=vm.createContext({window:{chrome:{webview}},chrome:{webview},overlayThemeVars:()=>theme,overlayClickAway:()=>clickAway,overlayScaleValue:()=>1});vm.runInContext(fn('pushNativeOverlay'),overlay);
 overlay.pushNativeOverlay('item');for(let i=0;i<100;i++)overlay.pushNativeOverlay('item');assert.equal(messages.length,1,'Identical updates cross bridge only once');
@@ -24,8 +13,8 @@ overlay.pushNativeOverlay('item','',true);assert.equal(messages.length,2,'Fresh 
 overlay.pushNativeOverlay('');overlay.pushNativeOverlay('item');assert.equal(messages.at(-1).type,'overlay-show','Reopening hidden overlay works');overlay.pushNativeOverlay('','notice');overlay.pushNativeOverlay('item');assert.equal(messages.at(-1).type,'overlay-show');
 fail=true;assert.throws(()=>overlay.pushNativeOverlay('changed'));fail=false;overlay.pushNativeOverlay('changed');assert.equal(messages.at(-1).html,'changed','Failed sends remain retryable');
 assert.match(source,/overlay-fallback"\) \{\s*delete pushNativeOverlay.last/);
-console.log('Passed: unchanged rank reuse, stale deferred/image callbacks, duplicate overlay updates, fresh/reopen/theme changes, and bridge retry.');
-console.log('Synthetic repeat check: 100 unchanged renders avoid 100 rank rebuilds; 100 identical overlay updates avoid 100 native sends. Not a startup or FPS measurement.');
+console.log('Passed: duplicate overlay updates, fresh/reopen/theme changes, and bridge retry.');
+console.log('Synthetic repeat check: 100 identical overlay updates avoid 100 native sends. Not a startup or FPS measurement.');
 
 let saved=0,repainted=0,synced=0;const size=vm.createContext({state:{},ui:{tradePreviewOpen:true},save:()=>saved++,paintPriceOverlay:()=>repainted++,syncSizeSettings(){},syncTradePreview:()=>synced++});
 vm.runInContext(fn('overlayScaleValue')+fn('setOverlayScale'),size);

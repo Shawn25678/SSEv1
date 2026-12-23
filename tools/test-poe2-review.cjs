@@ -41,9 +41,22 @@ assert.equal(run('poe2UiScale(2)'),1.25);
 assert.equal(run('poe2UiScale(0)'),.9);
 assert.match(run('renderSettings()'),/Window and text/);
 assert.match(run('renderSettings()'),/data-cards-only[^>]*>Switch to Cards only/);
-assert.match(run('renderWealth()'),/Account lookup is a work in progress/);
-run('wealthDraft().setupAt=2');
-assert.match(run('renderWealthSetup()'),/public[\s\S]*~price 99 waystone-3[\s\S]*Read tabs/);
+// PoE 2 has no Dashboard or Wealth page. A saved one opens Economy, and PoE 1 keeps its own.
+for (const view of ['dash','wealth']) {
+  run('state.lastCompanionViews={poe1:"wealth",poe2:"'+view+'"}');
+  assert.equal(run('lastCompanionView()'),'econ');
+  run('state.activeGame="poe1"');
+  assert.equal(run('lastCompanionView()'),'wealth');
+  run('state.activeGame="poe2"');
+}
+run('delete state.lastCompanionViews');
+const page=fs.readFileSync('index.html','utf8');
+assert.doesNotMatch(page,/data-view="dash"|wealth-setup|boss-dialog|log-dialog/);
+assert.match(page,/data-view="wealth" type="button" hidden/);
+assert.doesNotMatch(appSource,/wealth-ocr|wealth-snapshot|wealth-auto-config|recordBossKill|rankBadgeHtml/);
+c.message=null;
+run('handleAppHotkey({action:"refresh-wealth"});readWealthTab({auto:true})');
+assert.equal(c.message,null,'PoE 2 never asks for a stash');
 run(`
   const fixture={kind:'item',type:'UniqueWeapons',name:'Test',ninjaId:7,
     amount:15,unit:'exalted',marketAt:1720000000000,
@@ -90,8 +103,8 @@ const legacy=run('econRowHtml(fixture)');
 assert.match(legacy,/7-day trend/);
 assert.match(legacy,/League history in exalted/);
 assert.doesNotMatch(legacy,/poe2-|chart compares|3 samples|7-day overview/);
-assert.doesNotMatch(run('renderWealth()+renderWealthSetup()'),/work in progress|Read tabs<\/b>|wealth-lookup-note/);
+assert.doesNotMatch(run('renderWealth()'),/work in progress|Read tabs<\/b>|wealth-lookup-note/);
 assert.match(run('renderSettings()'),/Main window/);
 assert.doesNotMatch(run('renderSettings()'),/Window and text/);
 assert.doesNotMatch(run('renderSettings()'),/data-cards-only/);
-console.log('PASS PoE 2 trend windows, evidence, Wealth and scale, plus PoE 1 isolation');
+console.log('PASS PoE 2 trend windows, evidence, pages and scale, plus PoE 1 isolation');

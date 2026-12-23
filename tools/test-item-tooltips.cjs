@@ -62,4 +62,13 @@ if (process.argv[2]) {
     }
   }
 }
+// The trade site's own short names lead to the full name, which has the picture.
+vm.runInContext(fn('tradeCurrency'), context);
+for (const [unit, name, short] of [['aug', 'Orb of Augmentation', 'aug'], ['alt', 'Orb of Alteration', 'alt'],
+  ['fusing', 'Orb of Fusing', 'fusing'], ['chrome', 'Chromatic Orb', 'chrome'], ['scour', 'Orb of Scouring', 'scour'],
+  ['regret', 'Orb of Regret', 'regret'], ['annul', 'Orb of Annulment', 'annul'], ['transmute', 'Orb of Transmutation', 'transmute'],
+  ['alch', 'Orb of Alchemy', 'alch'], ['exalted', 'Exalted Orb', 'ex']]) {
+  const row = context.tradeCurrency(unit);
+  assert.deepEqual([row.name, row.short], [name, short], unit);
+}
 console.log('Item tooltip completeness, cache replacement, fixed socket effects and instruction filtering passed.');
