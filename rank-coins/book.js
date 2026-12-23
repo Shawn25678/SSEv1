@@ -166,6 +166,32 @@ window.SSEBook=(()=>{
       }`,{...layered,depthTest:false}));
   }
 
+  // What a card in the hand is printed from: its two sides, the item by itself
+  // and any sleeves.
+  function sheetsOf(stage,{art,gone}){
+    const front=stage.querySelector(".uv-turn>.uv-card"),back=stage.querySelector(".uv-turn>.uv-verso"),root=stage.closest("#unique-vault");
+    const density=max(1.5,min(2.5,(devicePixelRatio||1)*1.5)),opts={root,art,density,calm:true,gone};
+    const model=front.dataset.print==="standard" && front.querySelector(".uv-subject .uv-model img[src]")?.closest(".uv-model");
+    const films=el=>[...el.querySelectorAll(":scope>.uv-jacket")];
+    const jobs=[P.print(front,{...opts,hide:".uv-jacket"+(model?",.uv-model":"")}),P.print(back,{...opts,hide:".uv-jacket"}),
+      model?P.print(model,{...opts,style:"filter:none"}):null,
+      ...[front,back].flatMap(el=>films(el).map(j=>P.print(j,{...opts,pad:2})))];
+    return {jobs,model,films};
+  }
+  const pictures=stage=>Promise.all([...stage.querySelectorAll(".uv-turn img[src]")].map(img=>img.complete?0:img.decode().catch(()=>0)));
+  // Print a card before it is needed. The prints wait in the usual store.
+  async function ahead(stage,{art,gone}){
+    await pictures(stage);
+    // The item is centred, and a foil printed, once its picture has been read.
+    const front=stage.querySelector(".uv-turn>.uv-card"),item=front.querySelector(".uv-model img[src]:not([data-currency-art])")?.closest(".uv-model");
+    const ready=()=>(!front.querySelector(".uv-engrave canvas") || front.classList.contains("uv-printed")) && (!item || item.style.getPropertyValue("--art-x"));
+    for(let i=0;!ready();i++){
+      if(i>40 || gone())return;
+      await new Promise(done=>setTimeout(done,40));
+    }
+    if(!gone())await Promise.all(sheetsOf(stage,{art,gone}).jobs);
+  }
+
   // --- one card in the hand. "stage" is the button the flat card lives in.
   function card(stage,{art,relight,still=()=>false,enter=true,lost:onLost}){
     let s=null,scene,camera,body,parts=[],shade,item=null,live=null,closed=false,shown=false,frame=0,last=0,ticket=0,w=0,h=0,mx=0,my=0;
@@ -189,14 +215,9 @@ window.SSEBook=(()=>{
       // card shows until then, and touch() brings this back.
       if(front.querySelector(".uv-engrave canvas") && !front.classList.contains("uv-printed"))return null;
       // Artwork is centred by its own outline, which needs the loaded picture.
-      await Promise.all([...stage.querySelectorAll(".uv-turn img[src]")].map(img=>img.complete?0:img.decode().catch(()=>0)));
+      await pictures(stage);
       await new Promise(requestAnimationFrame);
-      const density=max(1.5,min(2.5,(devicePixelRatio||1)*1.5)),opts={root,art,density,calm:true};
-      const model=front.dataset.print==="standard" && front.querySelector(".uv-subject .uv-model img[src]")?.closest(".uv-model");
-      const films=el=>[...el.querySelectorAll(":scope>.uv-jacket")];
-      const jobs=[P.print(front,{...opts,hide:".uv-jacket"+(model?",.uv-model":"")}),P.print(back,{...opts,hide:".uv-jacket"}),
-        model?P.print(model,{...opts,style:"filter:none"}):null,
-        ...[front,back].flatMap(el=>films(el).map(j=>P.print(j,{...opts,pad:2})))];
+      const {jobs,model,films}=sheetsOf(stage,{art,gone:()=>closed});
       const at=ticket,sheets=[...films(front).map(j=>[j,1,P.place(j,front)]),...films(back).map(j=>[j,-1,P.place(j,back)])];
       const size=P.size(front),spot=model && P.place(model,front);
       const [a,b,c,...plastic]=await Promise.all(jobs);
@@ -278,8 +299,22 @@ window.SSEBook=(()=>{
         if(now!==key || !body){
           const made=await make();
           if(closed || !made)return;
+          const first=!body;
           assemble(made);key=now;
           relight?.();
+          // Hand the prints to the graphics card one per frame, and size the
+          // picture in a frame of its own. The flat card shows until then.
+          if(first && !shown && !still() && (!s.busy || s.busy===self)){
+            const sheets=new Set(parts.flatMap(m=>Object.values(m.material.uniforms).map(u=>u.value).filter(v=>v?.isTexture && v.owned)));
+            for(const t of sheets){
+              await P.step();
+              if(closed)return;
+              if(!lost(s))s.renderer.initTexture(t);
+            }
+            await P.step();
+            if(closed)return;
+            if(!s.busy){fit();await P.step();if(closed)return;}
+          }
         }
         if(!shown){
           s.busy?.close?.();s.busy=self;shown=true;
@@ -289,7 +324,7 @@ window.SSEBook=(()=>{
         fit();dirty=true;draw(performance.now());
         stage.toggleAttribute("data-solid",true);
         wake();
-      }catch(error){console.warn("Using the flat card",error);hide();}
+      }catch(error){if(!closed){console.warn("Using the flat card",error);hide();}}
       finally{busy=false;if(again && !closed){again=false;refresh();}}
     }
     function pose(dt){
@@ -592,5 +627,5 @@ window.SSEBook=(()=>{
     old?.then(s=>{s.canvas.remove();s.blank.dispose();s.quad.dispose();s.renderer.dispose();s.renderer.forceContextLoss();}).catch(()=>{});
     return true;
   }
-  return {prepare,warm,card,page,cover,release,get ready(){return !!built && !lost(built);},get faults(){return faults;}};
+  return {prepare,warm,ahead,card,page,cover,release,get ready(){return !!built && !lost(built);},get faults(){return faults;}};
 })();

@@ -567,6 +567,12 @@ const cardRestoreNotice = restoreResetCards(window.sseCardRestore);
 delete window.sseCardRestore;
 let state = loadState();
 if (standaloneBeta) state.poe2CardsEnabled = state.poe2CardsBetaEnabled !== false;
+// The app keeps this choice in a small file too. The browser writes its storage
+// to disk late, so a forced close could lose it. The page's own note is newer
+// than the app's after a reload.
+const CARDS_CHOICE_KEY = "sse-cards-choice";
+const cardsChoice = globalThis.sessionStorage?.getItem(CARDS_CHOICE_KEY) ?? window.sseStartup?.cardsEnabled;
+if (cardsChoice !== undefined && cardsChoice !== null) state.poe2CardsEnabled = String(cardsChoice) === "true";
 applyTheme();
 
 function save() {
@@ -925,10 +931,15 @@ function setCardsEnabled(enabled) {
   state.poe2CardsEnabled = enabled;
   try { save(); }
   catch {
-    state.poe2CardsEnabled = previous;
-    showToast("Couldn't save the Cards setting.");
-    return;
+    // With full storage, the app's own file still holds the choice.
+    if (!window.chrome?.webview) {
+      state.poe2CardsEnabled = previous;
+      showToast("Couldn't save the Cards setting.");
+      return;
+    }
   }
+  try { globalThis.sessionStorage?.setItem(CARDS_CHOICE_KEY, String(enabled)); } catch { /* Only needed after a reload. */ }
+  window.chrome?.webview?.postMessage({ type: "cards-enabled", enabled });
   manageCardGame();
   syncCardTab();
   if (standaloneBeta) {
@@ -951,9 +962,10 @@ function confirmEnableCards() {
       <button class="btn gold" value="enable">Enable Cards</button>
     </div>
   </form>`;
-  dialog.addEventListener("close", () => {
-    dialog.remove();
-    if (dialog.returnValue !== "enable") return;
+  dialog.addEventListener("close", () => dialog.remove());
+  // Save on the click itself. The close event waits until the window is drawn.
+  dialog.addEventListener("submit", (event) => {
+    if (event.submitter?.value !== "enable") return;
     setCardsEnabled(true);
     const toggle = document.querySelector("[data-cards-enabled]");
     if (toggle) toggle.checked = cardsEnabled();

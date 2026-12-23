@@ -75,7 +75,7 @@ static class AppDataProfile
         // tester code and installation ID, and any saved export files.
         string[] files =
         [
-            "launcher-position.json", "poe1-session.json", "prices.json",
+            "launcher-position.json", "cards-enabled.json", "cards-enabled.json.tmp", "poe1-session.json", "prices.json",
             "trade-static.json", "trade-static-poe1.json", "trade-stats.json",
             "trade-stats-poe1.json", "trade-items-poe1.json", "json-folder.txt",
             "last-backup-folder.txt", "build-folder.txt", "build-bookmarks.json",

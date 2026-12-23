@@ -115,6 +115,33 @@
   const emptyWallet=Object.fromEntries(units.map(u=>[u,0]));
   const wallet=()=>({...emptyWallet});
   const safeAmount=n=>Number.isSafeInteger(n) && n>0;
+  // Money and pack counts for the screen. What is bought, sold or opened is
+  // always worked out from the receipts again, so changing these does nothing.
+  // They are held as scrambled halves, new ones each time, which a memory
+  // scanner can't look up.
+  function scrambled(values){
+    const out={},entries=Object.entries(values),keys=new Int32Array(entries.length*2);
+    globalThis.crypto?.getRandomValues(keys);
+    for(const [i,[name,value]] of entries.entries()){
+      if(!Number.isSafeInteger(value)){out[name]=value;continue;}
+      const a=keys[2*i]>>2,b=keys[2*i+1]>>>2,top=Math.floor(value/2**26);
+      const high=top^a,low=(value-top*2**26)^b;
+      Object.defineProperty(out,name,{enumerable:true,get:()=>(high^a)*2**26+(low^b)});
+    }
+    return out;
+  }
+  // The running totals start from a random amount below zero, so adding up the
+  // receipts never leaves the real balance lying around in memory either.
+  function hiddenWallet(){
+    const funds=wallet(),shown={},keys=new Uint32Array(units.length);
+    globalThis.crypto?.getRandomValues(keys);
+    for(const [i,u] of units.entries()){
+      const start=funds[u]-keys[i]*256;
+      funds[u]=start;
+      Object.defineProperty(shown,u,{enumerable:true,get:()=>funds[u]-start});
+    }
+    return {funds,shown};
+  }
   const sameFunds=(a,b)=>units.every(u=>(a[u]??0)===(b[u]??0));
   const shortfall=balances=>units.find(u=>balances[u]<0);
   // Compact labels never feed back into an exchange. Don't overstate the
@@ -1283,7 +1310,7 @@
     // Held receipts still count towards the sealed collection. Only the
     // unlocked queue can feed a shop shortcut, a tear or "Open next pack".
     const queue=new Map(),held=new Map(),cartons=[],loosePacks=[];
-    const funds=wallet();
+    const {funds,shown}=hiddenWallet();
     const grants=state.poe2Cards?.rewardClaims;
     if(Array.isArray(grants) && grants.length){
       const seen=new Set();
@@ -1465,8 +1492,10 @@
       }
       counts.set(cardId(box.item), count);
     }
-    return { acquired, counts, sealed, next, foils, spares, queue, held, cartons, loosePacks, boxReset, jesterClaimed, legacyPromo, standardBought,
-      bountyDay:day, claimedBounties, funds, balance:funds.exalted/SCALE, devVaalUsed };
+    const total=scrambled({sealed});
+    for(const stack of [...queue.values(),...held.values()])Object.defineProperties(stack,Object.getOwnPropertyDescriptors(scrambled({count:stack.count})));
+    return { acquired, counts, get sealed(){return total.sealed;}, next, foils, spares, queue, held, cartons, loosePacks, boxReset, jesterClaimed, legacyPromo, standardBought,
+      bountyDay:day, claimedBounties, funds:shown, get balance(){return shown.exalted/SCALE;}, devVaalUsed };
   }
 
   function reward(seed, foilChance=FOIL_CHANCE, product=packs[0], table) {
@@ -7436,8 +7465,24 @@ void main(){
       if(!here() || !await readyBook(button) || !here())return;
       const print=window.SSEBook.card(button,{art:printArt,relight,still:instantTurns,enter:false,lost:()=>{solidFaults++;if(pullSolid===print)pullSolid=null;}});
       print.host=button;pullSolid=print;
-      print.rest(button.hasAttribute("data-back"));print.refresh();
+      print.rest(button.hasAttribute("data-back"));
+      await print.refresh();
+      if(here())pullTimer=setTimeout(()=>{if(here())printNextPull(run,index,button);},750);
     },delay);
+  }
+  // Print the next card of the pack while this one lies still, behind it and
+  // too faint to see. Its own reveal then has nothing left to print.
+  function printNextPull(run,index,button){
+    const c=run.cards[index+1];
+    if(!c || instantTurns())return;
+    const item=collectible(c.item),rank=faceRank(item,savedFinish(c)),layer=document.createElement("span");
+    layer.className="uv-pull-warm";layer.setAttribute("aria-hidden","true");
+    layer.innerHTML='<span class="uv-pull" data-print="'+finishes[rank].id+'"'+(highDrop(pullCue(item,rank))?" data-valuable":"")+'>'+twoSides(item,rank,"")+'</span>';
+    button.before(layer);
+    applyPrints(layer);
+    const gone=()=>!layer.isConnected || run!==packRun || run.index!==index;
+    window.SSEBook.ahead(layer.firstElementChild,{art:printArt,gone}).catch(error=>{if(!gone())console.warn(error);})
+      .finally(()=>{press?.clear(layer);layer.remove();});
   }
   function dropSolid(){
     solid?.close();solid=null;

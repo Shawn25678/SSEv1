@@ -4854,7 +4854,8 @@ button, input, select, textarea { font-family: var(--font-ui); }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 
 /* Keep the working surface readable without accidental text selection. */
-body { user-select: none; }
+/* The browser turns selection back on inside pop-up windows. */
+body, dialog { user-select: none; }
 input, textarea, [contenteditable="true"] { user-select: text; }
 .top-actions .league-field > span,
 .top-actions .rate-pop::before, .top-actions .price-clock > span {

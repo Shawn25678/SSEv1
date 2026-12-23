@@ -228,7 +228,10 @@ window.SSETable=(()=>{
     if(!gl)throw Error("No graphics card for the pack table");
     const [backImage,jesterImage]=await Promise.all([window.SSETableArt.back,window.SSETableArt.jester].map(picture));
     const renderer=new T.WebGLRenderer({canvas,context:gl,alpha:true,antialias:true});
-    renderer.setClearColor(0,0);
+    // Glow and sparks are light without opacity. Over a game, Windows can drop
+    // pixels with none at all, which cut the burst off in a box. The faintest
+    // trace everywhere keeps them, and can't be seen itself.
+    renderer.setClearColor(0,1/255);
     renderer.debug.checkShaderErrors=!!window.SSETableDebug;
     const time={value:0},pixels={value:1},quad=new T.PlaneGeometry(1,1);
     const texture=(source,repeat)=>{

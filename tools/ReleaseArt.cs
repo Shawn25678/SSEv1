@@ -756,7 +756,9 @@ static class ReleaseArt
                     try {
                       // A 6% roll hits the new 8% threshold but missed at 5%.
                       const rolls=[Math.floor(.06*2**32),8947];
-                      crypto.getRandomValues=a=>{a[0]=rolls.shift();return a};
+                      // Only the pack's own rolls. The hidden balance draws longer keys.
+                      const real=randomCow.bind(crypto);
+                      crypto.getRandomValues=a=>{if(a.length!==1)return real(a);a[0]=rolls.shift();return a};
                       pick('[data-v-commitshop]').click();
                     }finally{crypto.getRandomValues=randomCow}
                     """);

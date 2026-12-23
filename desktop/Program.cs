@@ -3960,8 +3960,32 @@ sealed partial class TrackerWindow : Form
     }
 
 #endif
+    // Whether Cards is on, for the normal app and for Cards only. Empty until the player chooses.
+    sealed record CardsChoice(bool? Normal = null, bool? CardsOnly = null);
+    CardsChoice _cardsChoice = new();
+    static string CardsChoicePath => Path.Combine(AppDataDir(), "cards-enabled.json");
+
+    void LoadCardsChoice()
+    {
+        try { _cardsChoice = JsonSerializer.Deserialize<CardsChoice>(File.ReadAllText(CardsChoicePath)) ?? new(); }
+        catch { _cardsChoice = new(); } // Not chosen yet: the page's own setting counts.
+    }
+
+    void SaveCardsChoice(bool enabled)
+    {
+        _cardsChoice = BetaAccess ? _cardsChoice with { CardsOnly = enabled } : _cardsChoice with { Normal = enabled };
+        try
+        {
+            var temp = CardsChoicePath + ".tmp";
+            File.WriteAllText(temp, JsonSerializer.Serialize(_cardsChoice));
+            File.Move(temp, CardsChoicePath, overwrite: true);
+        }
+        catch { /* The page keeps its own copy. */ }
+    }
+
     string CompanionStartupScript()
     {
+        LoadCardsChoice();
         var startup = JsonSerializer.Serialize(new
         {
             version = AppUpdate.CurrentLabel(),
@@ -3970,6 +3994,7 @@ sealed partial class TrackerWindow : Form
             standalone = BetaAccess,
             hasPoe2Items = File.Exists(Poe2ItemsIndex()),
             closeWithGame = _launcher?.CloseWithGame == true,
+            cardsEnabled = BetaAccess ? _cardsChoice.CardsOnly : _cardsChoice.Normal,
             raidServer = RaidServer.Ready,
 #if DEBUG || SSE_LOCAL_TEST
             devVaalOrbs = DevVaalOrbs(),
@@ -4087,7 +4112,7 @@ sealed partial class TrackerWindow : Form
         return type switch
         {
             "window-drag" or "window-minimize" or "window-hide" or "ui-painted" or "beta-return" or "cards-window-size" => true,
-            "cards-link" or "cards-start" or "cards-stop" or "cards-view" or "cards-backup" or "cards-kept" => true,
+            "cards-enabled" or "cards-link" or "cards-start" or "cards-stop" or "cards-view" or "cards-backup" or "cards-kept" => true,
             "update-check" or "update-install" or "update-download" or "reset-local-data" => true,
             "poe2-card-index" or "poe2-card-alert" or "poe2-card-rewards" or "poe2-pack-art" or "poe2-unique-art" or "poe2-items" or "rate-status" => true,
             "icon" => Value("game") == "poe2",
@@ -4131,6 +4156,12 @@ sealed partial class TrackerWindow : Form
                 }
             }
             if (HandleCardsMessage(type, id, root, fromCards, e.WebMessageAsJson)) return;
+            if (type == "cards-enabled")
+            {
+                if (IsCompanionPage(e.Source) && root.TryGetProperty("enabled", out var cards) &&
+                    cards.ValueKind is JsonValueKind.True or JsonValueKind.False) SaveCardsChoice(cards.GetBoolean());
+                return;
+            }
             if (type == "cards-only")
             {
                 if (CanSwitchToCardsOnly && IsCompanionPage(e.Source)) BeginInvoke(SwitchToCardsOnly);
