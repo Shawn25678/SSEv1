@@ -6,7 +6,7 @@
   const {finishes,foils,FOIL_CHANCE,rollFinish,savedFinish,bands,tierWeights,UNKNOWN_WEIGHT,PRICE_LIFETIME,
     exaltSteps,divineSteps,priceRanges,occupiedRanges,bestRollWeights,ratePercent,bountyDay,mixSeed,nextMonday,
     collectionSets:setsFor,summarizePulls,VAAL_ODDS,vaalOutcome,
-    RAID_BOSSES,RAID_PAY,raidPay,raidPayOf,raidHit,PARTY_PAY,PARTY_LUCK,partyBonus}=window.SSECardLogic;
+    RAID_BOSSES,RAID_PAY,raidPay,raidPayOf,raidHit,raidLevel,raidRule,packHits,packEffects,takenIn,BONUS_PACKS,partyBonus,raidBonus,morePacks,RAID_TREES,TREE_LINKS,HUNTER,TREE_SOCKETS,socketOpen,JEWEL_WORDS,JEWEL_POWERS,readJewel,MAX_LEVEL,levelXp,levelOf,levelPoints,readTree}=window.SSECardLogic;
 
   let dialog, pool, filter = "all", page = 0, snapshot;
   const find = name => dialog.querySelector("[data-v-" + name + "]");
@@ -1256,7 +1256,7 @@
     const id=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");
     return feed.offers.find(r=>!r.code && r.id===id);
   }
-  function grantReward(offer,now){
+  function grantReward(offer,now,also={}){
     if(activeGame()!=="poe2" || !rewardActive(offer,now) || rewardClaimed(offer.id))return false;
     const stock=inventory(collectionReceipts()),{funds}=stock,items=giftFor(offer.items,stock);
     const {divines=0,exalts=0}=items,claim={id:offer.id,divines,exalts};
@@ -1269,7 +1269,7 @@
     }
     // One write for the claim, wallet and every sealed receipt. saveBinder
     // rolls all three back on a failed write.
-    return saveBinder({rewardClaims:[...(state.poe2Cards?.rewardClaims || []),claim],
+    return saveBinder({...also,rewardClaims:[...(state.poe2Cards?.rewardClaims || []),claim],
       packs:[...rows,...timedCardPacks()]});
   }
 
@@ -1711,19 +1711,23 @@
     const opened={...sealed,openedAt:Date.now(),...cards.at(-1),extraCards:cards.slice(0,-1),bonus};
     return opened;
   }
+  const cardLevel=c=>({bonus:currencies.has(c.item),prized:prizedCard(c)});
   function cardHit(c,product){
-    return raidHit(savedFinish(c),product.id,{bonus:currencies.has(c.item),prized:prizedCard(c)});
+    return raidHit(savedFinish(c),product.id,cardLevel(c));
   }
+  // The same with your passives, card by card. The server works it out too.
+  const hitCards=(product,cards)=>cards.map(c=>({name:cardId(c.item),finish:savedFinish(c),level:raidLevel(savedFinish(c),product.id,cardLevel(c))}));
+  const passiveHits=(raid,product,cards,rule)=>packHits(raid,product.id,hitCards(product,cards),rule);
   function prizedCard(c){
     const item=collectible(cardId(c.item));
     return !!item && highDrop(pullCue(item,savedFinish(c)));
   }
   // Save opened packs, all of them or none. A raid is saved as waiting until
   // the server has counted it.
-  function saveOpened(swaps,fighting){
+  function saveOpened(swaps,raid,tree=[],sockets={}){
     const previous=state.poe2Cards;
     for(const {log,opened} of swaps)log.uniqueBox=opened;
-    if(fighting)state.poe2Cards={...previous,dailyRaid:{id:crypto.randomUUID(),at:Math.min(...swaps.map(s=>s.opened.openedAt))}};
+    if(raid)state.poe2Cards={...previous,dailyRaid:{id:raid,at:Math.min(...swaps.map(s=>s.opened.openedAt)),...(tree.length?{tree}:{}),...(Object.keys(sockets).length?{jewels:sockets}:{})}};
     try { save(); }
     catch(error) {
       for(const {log,sealed} of swaps)log.uniqueBox=sealed;
@@ -1772,12 +1776,19 @@
       if(!opened)return;
       packs.push({log,sealed,opened,chances,product:packFor(sealed),cards:openedCards(opened)});
     }
-    if(fighting)for(const {opened,cards,product} of packs){
+    // Passives add damage, but the pay stays that of the cards alone.
+    const tree=fighting?myTree():[],sockets=fighting?mySockets():[],jewels=sockets.filter(Boolean),counts=packCounts(packs),id=fighting?crypto.randomUUID():"";
+    if(fighting)for(const pack of packs){
+      const {opened,cards,product}=pack;
+      pack.rule=tree.length?raidRule(product.id,tree,counts,jewels):null;
+      pack.hits=passiveHits(id,product,cards,pack.rule);
+      if(pack.rule)pack.effects=packEffects(id,product.id,hitCards(product,cards),pack.rule);
       opened.daily=1;
-      opened.raid=cards.reduce((n,c)=>n+cardHit(c,product),0);
-      opened.raidPay=raidPay(opened.raid);
+      // No saved pack may hold more than this.
+      opened.raid=Math.min(100000,pack.hits.reduce((n,h)=>n+h.damage,0));
+      opened.raidPay=raidPay(cards.reduce((n,c)=>n+cardHit(c,product),0));
     }
-    saveOpened(packs,fighting);
+    saveOpened(packs,id,tree,Object.fromEntries(sockets.flatMap((jewel,i)=>jewel?[[i,jewel.id]]:[])));
     return packs;
   }
   let view = null, focusReturn, tooltipTarget, surface, hoverTimer, printPreview;
@@ -3834,6 +3845,9 @@
     const {top}=haul,hits=pulls.slice(top,top+haul.hits),rest=pulls.slice(top+haul.hits);
     const {title,detail}=raid?raidOutcome(raid):{title:"Packs opened",detail:"The boss wasn’t there, so these did no damage."};
     const few=Math.max(hits.length,rest.length);
+    const won=[...(raid?.killed && raid.paid?[[raid.boss.loot,"Boss loot"]]:[]),...(raid?.prizes?[[raid.prizes,raid.allies.length?"Party bonus":"Passive bonus"]]:[])];
+    const found=raid?.found || [];
+    if(won.length)loadOrbs(["divine","exalted"]);
     const group=(title,note,tiles)=>tiles.length?`<section><h4>${title}${note?"<small>"+note+"</small>":""}</h4>
       <div class="uv-haul-grid" style="--few:${few}">${tiles.join("")}</div></section>`:"";
     return `<div class="uv-haul-top">
@@ -3844,8 +3858,10 @@
       </div>
       <div class="uv-haul" tabindex="0" role="region" aria-label="What you opened">
         <div class="uv-raid-end">
+          ${won.length || found.length?'<section class="uv-won" data-v-wonshelf aria-label="You won"><h4>'+(won.length?"You won":"You found")+'</h4>'+wonList(won,found)+"</section>":""}
+          ${raid?.xp?'<p class="uv-raid-bonus" data-v-raidxp>'+xpLine(raid.xp)+"</p>":""}
+          ${raid?.bonus?'<p class="uv-raid-bonus"><b>'+(raid.allies.length?"Party bonus":"Passive bonus")+'</b> '+esc(raid.bonus)+"</p>":""}
           <section class="uv-raid-best"><h4>Best pulls</h4><div class="uv-best-grid">${pulls.slice(0,top).join("")}</div></section>
-          ${raid?.bonus?'<p class="uv-raid-bonus"><b>Party bonus</b> '+esc(raid.bonus)+"</p>":""}
           ${raid?raidBoard(raidSides(raid,haul).map((side,i)=>({...side,meter:raid.meter?.party[i]})),duplicates):
             '<section class="uv-raid-who"><h4>What you opened</h4><div class="uv-who-more"><dl>'+[["Packs",numbers(haul.packs)],["Cards",numbers(haul.cards.length)],["Duplicates",numbers(duplicates)],["Worth per pack","<span data-v-hauleach></span>"]]
               .map(([name,value])=>"<div><dt>"+name+"</dt><dd>"+value+"</dd></div>").join("")+"</dl></div></section>"}
@@ -3857,7 +3873,7 @@
   }
 
   // Everyone in a raid, you first.
-  const raidSides=(raid,haul)=>[{name:"You",you:true,damage:raid.damage,pay:raid.pay,packs:haul.packs,cards:haul.cards.length,...haul.score},...raid.allies];
+  const raidSides=(raid,haul)=>[{name:"You",level:raid.xp?.to,you:true,damage:raid.damage,pay:raid.pay,packs:haul.packs,cards:haul.cards.length,...haul.score},...raid.allies];
   const percent=(part,whole)=>Math.round(100*part/Math.max(1,whole))+"%";
   // Who did what: one row for each player. Opening a row shows that player's
   // own numbers, so nobody's packs mix with anyone else's.
@@ -3865,10 +3881,10 @@
     const total=party.reduce((n,p)=>n+p.damage,0),most=Math.max(1,...party.map(p=>p.damage));
     const fact=(name,value)=>"<div><dt>"+name+"</dt><dd>"+value+"</dd></div>";
     return '<section class="uv-raid-who"><h4>Who did what</h4><div class="uv-who-head" aria-hidden="true"><span>Player</span><span>Damage</span><span>DPS</span><span>Share</span></div>'+
-      [...party].sort((a,b)=>b.damage-a.damage).map(({name,damage,pay,packs,cards,meter,kinds,best,you})=>
-        '<details'+(party.length===1?" open":"")+' style="--share:'+(100*damage/most).toFixed(1)+'%"><summary><strong>'+esc(name)+'</strong><b>'+numbers(damage)+
+      [...party].sort((a,b)=>b.damage-a.damage).map(({name,level,damage,pay,packs,cards,meter,kinds,best,crits,you})=>
+        '<details'+(party.length===1?" open":"")+' style="--share:'+(100*damage/most).toFixed(1)+'%"><summary><strong>'+levelTag(level)+(raidOnline()?nameLink(name,name,you):esc(name))+'</strong><b>'+numbers(damage)+
           '</b><span>'+(meter?numbers(meter.average):"–")+'</span><span>'+percent(damage,total)+'</span></summary><div class="uv-who-more"><dl>'+
-          fact("Earned",numbers(pay)+" Ex")+(meter?fact("Peak DPS",numbers(meter.peak)):"")+fact("Packs",numbers(packs))+fact("Cards",numbers(cards))+
+          fact("Earned",numbers(pay)+" Ex")+(meter?fact("Peak DPS",numbers(meter.peak)):"")+fact("Packs",numbers(packs))+fact("Cards",numbers(cards))+(crits?fact("Crits",numbers(crits)):"")+
           (you?fact("Duplicates",numbers(duplicates))+fact("Worth per pack","<span data-v-hauleach></span>"):"")+
           (best && party.length>1?fact("Best pull",esc(best.item.name)+(best.worth>0?" · "+worthMoney(best.worth):"")):"")+'</dl><ul>'+
           kinds.map(k=>'<li style="--share:'+(100*k.damage/Math.max(1,kinds[0].damage)).toFixed(1)+'%"><span>'+esc(k.product.name)+" <small>×"+numbers(k.packs)+"</small></span><b>"+
@@ -3903,6 +3919,18 @@
       return few?picture.repeat(n):'<span class="uv-loot-item">'+picture+(n>1?"<b>×"+numbers(n)+"</b>":"")+'</span>';
     }).join("");
   }
+  // Everything a raid won you, each with its picture and where it went.
+  function wonList(rows,found=[]){
+    return '<ul>'+rows.flatMap(([loot,why])=>Object.entries(loot).map(([kind,n])=>'<li>'+(giftProducts.has(kind)?lootPictures({[kind]:1}):'<i class="uv-money" data-orb="'+(kind==="divines"?"divine":"exalted")+'" aria-hidden="true"></i>')+
+      '<span><b>'+esc(lootNames({[kind]:n}))+'</b><small>'+(why?why+" · ":"")+"in your "+(kind==="booster"?"box stash":giftProducts.has(kind)?"pack stash":"wallet")+'</small></span></li>')).join("")+
+      found.map(jewel=>'<li title="'+esc(gemStats(jewel).join("\n"))+'">'+gemPicture(jewel.kind)+'<span><b>'+esc(gemName(jewel))+'</b><small>Jewel Hunter · in your jewels</small></span></li>').join("")+'</ul>';
+  }
+  function showWon(loot,found=[]){
+    loadOrbs(["divine","exalted"]);
+    find("won").querySelector("p").textContent=loot?"The boss fell, and you helped.":"Your last raid found this.";
+    find("wonlist").innerHTML=wonList(loot?[[loot]]:[],found);
+    if(!find("won").open)find("won").showModal();
+  }
   // The Arbiter has one whole picture. The others are a figure over its room.
   function raidPicture(face,boss){
     face.dataset.boss=boss.id;
@@ -3915,7 +3943,11 @@
     }).catch(()=>{});
   }
   // How the raid left the boss, for the top of its results.
-  function raidOutcome({boss,left,sent,killed,paid,live,blow,alone}){
+  function raidOutcome(raid){
+    const {title,detail}=raidEnd(raid),{missed}=raid;
+    return {title,detail:detail+(missed?.length?" "+missed.join(" and ")+" didn’t make it into this fight.":"")};
+  }
+  function raidEnd({boss,left,sent,killed,paid,live,blow,alone}){
     if(live && killed)return {title:"Your party brought him down!",detail:(blow==="you"?"You landed the killing blow. ":blow?blow+" landed the killing blow. ":"")+
       lootNames(boss.loot)+(paid?" added to your stash.":" are waiting in the raid area.")};
     if(alone && left)return {title:"You fought alone this time",detail:"The rest of your party didn’t make it into this fight. Your damage still counts. "+numbers(left)+" of "+numbers(boss.health)+" health left."};
@@ -3937,7 +3969,10 @@
   // --- the boss of the day: one boss shared by every player, kept by a small
   // server. Nobody needs a group: any damage earns the loot. SSE sends the cards a raid opened and the name chosen in the raid
   // area. The server works out the damage and never sees the collection.
-  let dailyBoss=null,dailyDown=false,dailyNews="",dailyLook=null,dailySend=null;
+  let dailyBoss=null,dailyDown=false,dailyNews="",dailyWon=null,dailyLook=null,dailySend=null;
+  const BOSS_HOLDS=120000,pause=ms=>new Promise(ok=>setTimeout(ok,ms));
+  // The server didn't hear it, or was too busy. Asking again may help.
+  const passing=error=>error.message==="offline" || error.message==="slow_down";
   const raidOnline=()=>window.sseStartup?.raidServer===true;
   const wholeAmount=n=>Number.isSafeInteger(n) && n>=0;
   const askServer=(action,body)=>webviewJson({type:"poe2-raid",action,body},10000+(body?JSON.stringify(body).length/100:0),"offline");
@@ -3993,9 +4028,10 @@
       if(!opened.length){settled();return null;}
       const cards=box=>openedCards(box).map(c=>[cardId(c.item),savedFinish(c),prizedCard(c)?1:0]);
       try{
-        const reply=await askServer("raid",{id:waiting.id,name:raidName(),packs:opened.map(box=>({product:packFor(box).id,cards:cards(box)})),...raidFeats(opened)});
+        const reply=await askServer("raid",{id:waiting.id,name:raidName(),packs:opened.map(box=>({product:packFor(box).id,cards:cards(box)})),...raidFeats(opened),...(waiting.tree?{tree:waiting.tree}:{}),...(waiting.jewels?{jewels:waiting.jewels}:{})});
         if(![reply.health,reply.before,reply.after,reply.counted].every(wholeAmount) || !reply.health || reply.before>reply.health || reply.after>reply.before)throw Error("offline");
         settled();
+        foundJewels(reply);
         return reply;
       }catch(error){
         // A raid the server can never accept must not block the next one.
@@ -4050,9 +4086,9 @@
     const row=(place,name,one,mine)=>"<tr"+(mine?" data-you":"")+"><td>"+place+'</td><th scope="row">'+name+"</th>"+
       boards.map(({id})=>"<td"+(id===rank?" data-ranked":"")+">"+(id==="worth"?drop(one):one[id]?numbers(one[id]):"–")+"</td>").join("")+"</tr>";
     // Empty rows keep your own row in one place.
-    find("boardlist").innerHTML=top.map((one,i)=>row(i+1,esc(String(one.name).slice(0,20))+(one.you?" (you)":""),one,one.you)).join("")+
+    find("boardlist").innerHTML=top.map((one,i)=>row(i+1,(treeOffered()?levelTag(levelOf(one.damage)):"")+nameLink(String(one.name).slice(0,20),String(one.name).slice(0,20)+(one.you?" (you)":""),one.you),one,one.you)).join("")+
       '<tr aria-hidden="true"><td colspan="6"></td></tr>'.repeat(BOARD_ROWS-top.length);
-    find("boardyou").innerHTML=you?row(you.place[rank]?numbers(you.place[rank]):"–","You",you,true):'<tr aria-hidden="true"><td colspan="6"></td></tr>';
+    find("boardyou").innerHTML=you?row(you.place[rank]?numbers(you.place[rank]):"–",(treeOffered()?levelTag(levelOf(you.damage)):"")+"You",you,true):'<tr aria-hidden="true"><td colspan="6"></td></tr>';
     find("boardword").textContent=boardDown?"The leaderboard can’t be reached right now.":!boardData?"Loading…":top.length?"":"Nobody is listed yet.";
     find("boardnote").textContent=(nameless()?"Choose your name in the Raid Boss screen to be listed. ":"")+"Ranked by "+(rank==="dps"?ranked:ranked.toLowerCase())+". "+note;
   }
@@ -4071,6 +4107,7 @@
       for(const kind of kinds)got[kind]=(got[kind] || 0)+items[kind];
     }
     if(paid){
+      dailyWon=got;
       dailyNews="The boss of the day fell! "+lootNames(got)+" added to your stash.";
       paintPackCount();
     }
@@ -4080,12 +4117,20 @@
     return dailyLook??=(async()=>{
       try{
         // A raid that has to wait a little longer doesn't hide the boss.
-        await sendRaid().catch(error=>{if(error.message==="offline")throw error;});
+        const late=await sendRaid().catch(error=>{if(error.message==="offline")throw error;});
         dailyBoss=readBoss(await askServer("boss"));
         dailyDown=false;
         keepName(dailyBoss.profile);
-        if(await claimBosses(dailyBoss.won) && lobby)fillLobby();
-      }catch(error){dailyDown=true;console.warn("Boss of the day:",error.message);}
+        const paid=await claimBosses(dailyBoss.won);
+        if(lobby && (paid || late?.found.length)){fillLobby();showWon(paid?dailyWon:null,late?.found);}
+        if(lobby && treeOffered() && (!bag || (dailyBoss.you.trades || 0)!==bag.waiting))void loadBag();
+      }catch(error){
+        // One missed answer changes nothing. What he said a moment ago still holds.
+        dailyDown=!dailyBoss || performance.now()-dailyBoss.received>BOSS_HOLDS;
+        console.warn("Boss of the day:",error.message);
+        const mine=lobby;
+        if(mine){clearTimeout(mine.again);mine.again=setTimeout(()=>{if(lobby===mine && !cardHidden())void visitBoss();},5000);}
+      }
     })().finally(()=>{
       dailyLook=null;
       if(lobby){paintBoss();paintLobby();}
@@ -4094,14 +4139,17 @@
   // Sends this raid, and works out what the fight has to show: the health lost
   // to you, and in a live party to your friends. Nobody else is shown.
   async function joinBoss(raid,live){
-    const seen=dailyBoss,id=state.poe2Cards?.dailyRaid?.id;
+    const seen=dailyBoss,had=seen?.you?.xp,id=state.poe2Cards?.dailyRaid?.id;
+    // Raids need a few seconds between them. With a party waiting, a bad line
+    // is worth more tries. Alone, anything else can wait.
+    const until=performance.now()+(live?35000:0);
     let reply=null;
-    for(let tries=0;tries<2 && !reply;tries++)try{reply=await sendRaid();}
+    for(let tries=0;!reply;tries++)try{reply=await sendRaid();}
     catch(error){
       console.warn("Boss of the day:",error.message);
-      // Raids need a few seconds between them. Anything else can wait.
-      if(error.message!=="too_fast")break;
-      await new Promise(ok=>setTimeout(ok,3000));
+      const slow=error.message==="too_fast";
+      if(!(slow && !tries) && !(live && (slow || passing(error)) && performance.now()<until))break;
+      await pause(slow?3000:1500);
     }
     const health=reply?reply.health:seen.health,before=reply?reply.before:seen.left;
     // Without an answer, never show a win that may not be one.
@@ -4109,47 +4157,419 @@
     Object.assign(raid,{boss,left,sent:!!reply,killed:reply?.killed===true,
       from:Math.max(0,health-before),to:health-left});
     if(raid.killed)raid.paid=await claimBosses(wonBosses(reply,[reply])).catch(()=>0);
-    if(live && reply)await joinParty(raid,live,id);
+    if(reply){gainXp(raid,had,reply.xp);raid.found=reply.found;}
+    if(live && reply)await joinParty(raid,live,id,had);
+    // The others don't have to wait for packs that never arrive.
+    else if(live)tellParty({ready:false});
+    if(reply)await payBonus(raid,id).catch(error=>console.warn("Raid bonus:",error.message));
     dailyNews="";
   }
   // Your raid is counted. Now wait for the rest of the party, and show all of
   // it as one fight that starts for everyone at the same moment.
-  async function joinParty(raid,{code,fight},id){
+  async function joinParty(raid,{code,fight},id,had){
     let line=null;
-    for(let tries=0;tries<2 && !line;tries++)try{line=await askParty({do:"fight",code,fight,raid:id,length:raid.length},32000);}
+    const until=performance.now()+50000;
+    while(!line)try{line=await askParty({do:"fight",code,fight,raid:id,length:raid.length,counts:packCounts(raid.counting)},32000);}
     catch(error){
       console.warn("Live party:",error.message);
-      if(error.message!=="offline")break;
+      if(!passing(error) || performance.now()>until)break;
+      await pause(1500);
     }
     if(!line || ![line.health,line.before,line.after,line.startsIn].every(wholeAmount) || !line.health || line.before>line.health || line.after>line.before ||
        !Array.isArray(line.allies) || !Array.isArray(line.won)){raid.alone=true;return;}
     const boss={...raid.boss,health:line.health,loot:readLoot(line.loot)};
     Object.assign(raid,{live:true,boss,left:line.after,killed:line.killed===true,blow:typeof line.blow==="string"?line.blow.slice(0,20):"",
       from:line.health-line.before,to:line.health-line.after,allies:raidParty(readAllies(line.allies)).filter(ally=>ally.damage),
+      missed:(Array.isArray(line.missed)?line.missed:[]).slice(0,PARTY_SEATS-1).map(name=>String(name).slice(0,20)),
       length:Math.min(60,Math.max(raid.length,Number(line.length) || 0)),startAt:performance.now()+Math.min(5000,line.startsIn)});
-    await payParty(raid,id).catch(error=>console.warn("Party bonus:",error.message));
+    gainXp(raid,had,line.xp);
     // The killing blow may have paid already. Every boss still pays only once.
     if(raid.killed)raid.paid=await claimBosses(line.won).catch(()=>0)+(raid.paid || 0);
   }
+  // --- levels, the passive tree and the bonuses it adds to. Older servers don't
+  // say how much XP you have. Without that there are no levels and no tree.
+  const packCounts=list=>list.reduce((all,p)=>{const id=p.id ?? p.product.id;return {...all,[id]:(all[id] || 0)+1};},{});
+  const treeOffered=()=>wholeAmount(dailyBoss?.you?.xp);
+  const myXp=()=>treeOffered()?dailyBoss.you.xp:0,myLevel=()=>levelOf(myXp()),myPoints=()=>levelPoints(myLevel());
+  const myTree=()=>readTree(state.poe2Cards?.raidTree?.nodes,myPoints());
+  const freePoints=()=>myPoints()-myTree().length;
+  // The level that gives the next point, if there is one.
+  const nextPoint=level=>{for(let n=level+1;n<=MAX_LEVEL;n++)if(levelPoints(n)>levelPoints(level))return n;};
+  // A player's level, in front of the name so a long name can't hide it.
+  const levelTag=level=>wholeAmount(level) && level>0 && level<=MAX_LEVEL?'<small class="uv-level" title="Level '+level+'" aria-label="Level '+level+'">'+level+'</small> ':"";
+  const ownTag=()=>treeOffered()?levelTag(myLevel()):"";
+  // A name that opens that player's profile. Someone without a chosen name has none.
+  const nameLink=(name,text=name,you=false)=>you || name!=="Exile"?'<button type="button" class="uv-name" data-profile="'+(you?"":esc(name))+'" title="Show profile">'+esc(text)+'</button>':esc(text);
+  // Rebuilding an unchanged list would lose a click or the focus.
+  function fillChanged(name,html){
+    const box=find(name);
+    if(box.dataset.shown!==html){box.innerHTML=html;box.dataset.shown=html;}
+  }
+  // What a raid did for your level. A party's last blow is shared out first, so
+  // its own answer decides.
+  function gainXp(raid,had,xp){
+    if(!wholeAmount(had) || !wholeAmount(xp))return;
+    raid.xp={gained:Math.max(0,xp-had),from:levelOf(had),to:levelOf(xp),xp};
+    if(dailyBoss?.you)dailyBoss.you.xp=xp;
+  }
+  function xpLine({gained,from,to,xp}){
+    const points=levelPoints(to)-levelPoints(from);
+    return "<b>"+(to>from?"Level up! You are now level "+to+".":"Level "+to+":")+"</b> +"+numbers(gained)+" XP"+
+      (points>0?" and "+plural(points,"new passive point"):"")+(to<MAX_LEVEL?". "+numbers(levelXp(to+1)-xp)+" XP to level "+(to+1)+".":".");
+  }
+  // Raid bonuses count for your first packs on each boss, and for a few more of
+  // the packs whose tree says so.
+  function bonusUsed(day){
+    const {day:last,used,extra}=state.poe2Cards?.raidTree || {};
+    return last===day?{used:wholeAmount(used)?used:0,extra:{...extra}}:{used:0,extra:{}};
+  }
+  const bonusLeft=()=>Math.max(0,BONUS_PACKS-bonusUsed(dailyBoss?.day).used);
+  const extraLeft=id=>Math.max(0,morePacks(id,myTree())-(bonusUsed(dailyBoss?.day).extra[id] || 0));
+  // Which packs of a raid they count for: the dearest ones first.
+  function countingPacks(packs){
+    const price=({product:p})=>p.unit==="divine"?p.price*(market.exaltedPerDivine || 300):p.price || 0;
+    const extra={};let left=bonusLeft();
+    return [...packs].sort((a,b)=>price(b)-price(a)).flatMap(p=>{
+      const {id}=p.product,row={id,pay:p.opened.raidPay,crits:p.hits?.filter(h=>h.crit).length || 0};
+      extra[id]??=extraLeft(id);
+      if(extra[id]){extra[id]--;return [{...row,extra:true}];}
+      return left?(left--,[row]):[];
+    });
+  }
   // Saved like a reward, under the raid's own id, so one fight pays it once.
-  async function payParty(raid,id){
-    const others=raid.allies.length;
-    if(!others || !id)return;
-    const {exalts,packs:lucky}=partyBonus(others,raid.pay,raid.opened || {}),items={};
+  async function payBonus(raid,id){
+    const others=raid.allies.length,{tree,jewels=[],counting,day}=raid;
+    // The same for the others, without what only their own luck decides.
+    for(const ally of raid.allies)for(const {product,packs:n,pay} of ally.kinds){
+      const rule=raidBonus(others,product.id,ally.tree,ally.jewels),count=Math.min(n,ally.counts?.[product.id] ?? n);
+      ally.pay+=Math.floor(pay*count/Math.max(1,n)*rule.pay/100);
+    }
+    if(!id || !counting.length || !others && !tree.length)return;
+    const items={},{exalts,divines,packs:lucky,jackpots,by}=partyBonus(others,counting,undefined,tree,jewels);
+    if(divines)items.divines=Math.min(divines,giftLimit("divines"));
     if(exalts)items.exalts=Math.min(exalts,giftLimit("exalts"));
     // One 67 Pack per collection, so it is never a bonus.
     for(const [kind,product] of giftProducts)if(product!==jesterPack && lucky[product.id])items[kind]=Math.min(lucky[product.id],giftLimit(kind));
-    for(const ally of raid.allies)ally.pay+=partyBonus(others,ally.pay,{}).exalts;
-    if(!Object.keys(items).length)return;
+    const {used,extra}=bonusUsed(day);
+    for(const [kind,n] of Object.entries(packCounts(counting.filter(p=>p.extra))))extra[kind]=(extra[kind] || 0)+n;
+    const raidTree={...state.poe2Cards?.raidTree,nodes:state.poe2Cards?.raidTree?.nodes || [],day,used:used+counting.filter(p=>!p.extra).length,extra};
+    if(!Object.keys(items).length)return void saveBinder({raidTree});
     const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode("sse party bonus "+id));
     const claim=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");
-    if(!grantReward({id:claim,start:0,end:0,items},Date.now()))return;
-    raid.pay+=items.exalts || 0;raid.bonus=lootNames(items);
+    if(!grantReward({id:claim,start:0,end:0,items},Date.now(),{raidTree}))return;
+    raid.rewards=by;raid.pay+=items.exalts || 0;{const {exalts:orbs,...prizes}=items;if(Object.keys(prizes).length)raid.prizes=prizes;}
+    raid.bonus=lootNames(items)+(jackpots?". "+plural(jackpots,"jackpot")+"!":"");
     paintPackCount();
+  }
+  let treePick="standard1";
+  function openTree(){
+    if(!lobby || !treeOffered() || find("tree").open)return;
+    if(!find("treemap").childElementCount)find("treemap").innerHTML=treeMap();
+    paintTree();
+    find("tree").showModal();
+    find("treemap").querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
+  }
+  const treeNodes=[...Object.entries(RAID_TREES).flatMap(([id,{nodes}])=>nodes.map(node=>({pack:packs.find(p=>p.id===id),node}))),{pack:{name:"Every pack"},node:HUNTER}];
+  const loadOrbs=orbs=>{for(const orb of new Set(orbs))if(!orbIcons.has(orb))currencyArt(currency(orb));};
+  const treeNode=id=>treeNodes.find(row=>row.node.id===id);
+  // Taking or giving back is free, but everything must stay joined to the start.
+  function treeMove(id){
+    const nodes=myTree();
+    if(socketAt(id)>=0)return {};
+    if(nodes.includes(id)){
+      const rest=nodes.filter(n=>n!==id);
+      return readTree(rest).length<rest.length?{why:"Give back the ones behind it first."}:{label:"Give back",nodes:rest};
+    }
+    if(!readTree([...nodes,id]).includes(id))return {why:"Take one next to it first."};
+    if(freePoints()<1)return {why:nextPoint(myLevel())?"Next point: level "+nextPoint(myLevel())+".":"All your points are used."};
+    return {label:"Take",nodes:[...nodes,id]};
+  }
+  function saveTree(nodes){
+    try{saveBinder({raidTree:{...state.poe2Cards?.raidTree,nodes}});find("treeword").textContent="";}
+    catch(error){find("treeword").textContent=saveWarning(error);}
+    paintTree();
+    if(lobby)paintLobby();
+  }
+  function paintMap(map,nodes,picked,state){
+    for(const button of map.querySelectorAll("[data-node]")){
+      const {node:id}=button.dataset;
+      button.dataset.state=nodes.includes(id)?"taken":state(id);
+      button.setAttribute("aria-pressed",id===picked);
+    }
+    const on=id=>id==="start" || id.startsWith("socket") || nodes.includes(id);
+    for(const line of map.querySelectorAll("line"))line.toggleAttribute("data-on",on(line.dataset.from) && on(line.dataset.to));
+  }
+  // The six sockets: closed, open and empty, or with a jewel in them.
+  const socketAt=id=>/^socket[0-5]$/.test(id)?Number(id.at(-1)):-1;
+  function paintSockets(map,nodes,jewels,picked){
+    for(const button of map.querySelectorAll("[data-socket]")){
+      const i=Number(button.dataset.socket),open=socketOpen(i,nodes),jewel=open?jewels[i]:null,name=jewel?gemName(jewel):open?"Empty socket":"Locked socket";
+      button.dataset.state=jewel?"taken":open?"open":"far";button.title=name;button.setAttribute("aria-label",name);
+      button.setAttribute("aria-pressed",picked==="socket"+i);
+      const html=jewel?gemPicture(jewel.kind):"";
+      if(button.dataset.shown!==html){button.innerHTML=html;button.dataset.shown=html;}
+      button.toggleAttribute("data-rare",!!jewel?.rare);
+    }
+  }
+  // How far a level is: its words and how full the bar is.
+  function xpFacts(xp){
+    const level=levelOf(xp),top=level===MAX_LEVEL,from=levelXp(level),next=levelXp(level+1);
+    return {level,top,text:top?numbers(xp)+" XP":numbers(xp)+" / "+numbers(next)+" XP",bar:"scaleX("+(top?1:(xp-from)/(next-from)).toFixed(4)+")"};
+  }
+  // --- a player's profile: yours, or that of a name you clicked. The server
+  // knows the numbers. Your own level and passives are known here.
+  let profile=null;
+  function readProfile(p){
+    if(!["damage","packs","dps","raids","bosses","crits","best"].every(key=>wholeAmount(p[key])) || !Number.isFinite(p.worth) || !p.place || typeof p.place!=="object")throw Error("offline");
+    return {...p,name:typeof p.name==="string"?p.name.slice(0,20):null,tree:readTree(p.tree),jewels:Object.fromEntries((Array.isArray(p.jewels)?p.jewels:[]).slice(0,6).flatMap(row=>{const jewel=readJewel(row?.[1]);return jewel?[[row[0],jewel]]:[];}))};
+  }
+  function openProfile(name){
+    const mine=profile={own:!name,name:name || raidName(),data:null,word:"Loading…",pick:""};
+    if(!find("profilemap").childElementCount)find("profilemap").innerHTML=treeMap();
+    paintProfile();
+    if(!find("profile").open)find("profile").showModal();
+    askServer("profile",name?{name}:{}).then(reply=>{mine.data=readProfile(reply);mine.own||=reply.you===true;mine.word="";})
+      .catch(error=>{mine.word=error.message==="no_player"?"This player has no profile yet.":error.message==="not_found"?"Profiles aren’t online yet.":"The profile can’t be reached right now.";console.warn("Profile:",error.message);})
+      .finally(()=>{if(profile===mine)paintProfile();});
+  }
+  function paintProfile(){
+    const {own,name,data,word,pick}=profile,known=own?treeOffered():!!data,xp=own?myXp():data?.damage || 0,nodes=own?myTree():data?.tree || [];
+    const {level,text,bar}=xpFacts(xp),node=pick && treeNode(pick),jewels=own?mySockets():data?.jewels || {},slot=socketAt(pick),gem=slot>=0 && socketOpen(slot,nodes) && jewels[slot];
+    find("profilename").textContent=data?.name || (name==="Exile"?"Your profile":name)+"";
+    find("profilelevel").textContent=known?"Level "+level:"Level –";
+    find("profilexp").textContent=known?text:"";
+    find("profilebar").style.transform=known?bar:"scaleX(0)";
+    const place=kind=>data?.place[kind]?' <small>#'+numbers(data.place[kind])+'</small>':"",value=(n,after="")=>data && n?numbers(n)+after:"–";
+    const item=data?.item && collectible(data.item),face=item?faceRank(item,wholeAmount(data.finish) && data.finish<finishes.length?data.finish:0):0;
+    find("profilefacts").innerHTML=[["Damage",value(data?.damage,place("damage"))],["Best DPS",value(data?.dps,place("dps"))],["Best raid",value(data?.best)],["Crits",value(data?.crits)],
+      ["Raids",value(data?.raids)],["Bosses beaten",value(data?.bosses)],["Packs thrown",value(data?.packs,place("packs"))],
+      ["Best drop",data?.worth?worthMoney(data.worth)+place("worth"):"–"]].map(([label,text])=>"<div><dt>"+label+"</dt><dd>"+text+"</dd></div>").join("");
+    find("profiledrop").textContent=item?item.name+(face?" · "+faceName(item,face):""):"";
+    find("profileword").textContent=word;
+    paintMap(find("profilemap"),nodes,pick,()=>"far");
+    paintSockets(find("profilemap"),nodes,jewels,pick);
+    find("profiletrade").hidden=own || !data;
+    find("profilemap").querySelector(".uv-tree-start").textContent=nodes.length;
+    find("profilenode").innerHTML=gem?gemWords(gem):slot>=0?"An empty socket.":node?"<b>"+esc(node.node.name)+"</b> "+kindTag(node.node)+" "+esc(node.node.text):word?"":!nodes.length?"No passives taken yet.":own?"Click a passive to read it.":"Passives from their last raid. Click one to read it.";
+  }
+  function paintTree(){
+    const nodes=myTree(),points=myPoints(),map=find("treemap");
+    find("treepoints").innerHTML="<b>"+(points-nodes.length)+"</b> "+(points-nodes.length===1?"point":"points")+" to spend";
+    map.querySelector(".uv-tree-start").textContent=points-nodes.length;
+    paintMap(map,nodes,treePick,id=>treeMove(id).label?"open":"far");
+    paintSockets(map,nodes,mySockets(),treePick);
+    paintLevel();
+    find("treereset").disabled=!nodes.length;
+    const slot=socketAt(treePick),out=find("treeout");
+    find("treeicon").hidden=slot>=0;find("treegem").hidden=slot<0;out.hidden=slot<0;
+    if(slot>=0){
+      const open=socketOpen(slot,nodes),jewel=mySockets()[slot],act=find("treeact");
+      find("treegem").innerHTML=jewel?gemPicture(jewel.kind):"";
+      find("treename").textContent=jewel?gemName(jewel):open?"Empty socket":"Locked socket";
+      find("treepath").innerHTML='<span class="uv-kind" data-kind="jewel">Jewel socket</span>';
+      find("treetext").innerHTML=jewel?gemStats(jewel).map(esc).join("<br>"):open?"Put a jewel in here. It works for every pack.":"Take a passive next to it to open it.";
+      act.textContent=jewel?"Change":"Choose jewel";act.disabled=!open;out.disabled=!jewel;find("treewhy").textContent="";
+      return;
+    }
+    const {node,pack}=treeNode(treePick),move=treeMove(treePick),act=find("treeact");
+    find("treename").textContent=node.name;find("treepath").innerHTML=kindTag(node)+" "+(node.mixed || node.hunter?"Every pack":esc(pack.name));find("treetext").textContent=node.text;
+    find("treeicon").dataset.orb=node.orb;
+    act.textContent=move.label || (nodes.includes(treePick)?"Give back":"Take");act.disabled=!move.label;
+    find("treewhy").textContent=move.why || "";
+  }
+  function paintLevel(){
+    const {level,top,text,bar}=xpFacts(myXp()),more=nextPoint(level);
+    find("treelevel").textContent="Level "+level;
+    find("treexp").textContent=text;
+    find("treebar").style.transform=bar;
+    find("treenext").textContent=top?"You reached the highest level.":more?"Next point: level "+more+".":"You have every point. The highest level is "+MAX_LEVEL+".";
+  }
+  // What a passive is good for, in one word.
+  const nodeKinds={damage:"Damage",reward:"Rewards",party:"Party"};
+  const nodeKind=node=>node.each?"party":["twice","ramp","swarm","echo","crit","mixed","multi","sure","lucky","shock","moon"].some(key=>node[key])?"damage":"reward";
+  const kindTag=node=>'<span class="uv-kind" data-kind="'+nodeKind(node)+'">'+nodeKinds[nodeKind(node)]+'</span>';
+  // Six branches around one start, drawn on an 800 by 600 sheet. Each pack's
+  // picture is inside its own ring.
+  function treeMap(){
+    const spot=(branch,far,turn=0)=>{const a=(branch*60-120+turn)*Math.PI/180;return [400+Math.cos(a)*far*1.27,300+Math.sin(a)*far].map(Math.round);};
+    const rings=[[96],[162,-16],[226,-17],[162,16],[226,17],[284]],spots=new Map([["start",[400,300]]]);
+    treeNodes.forEach(({node},i)=>spots.set(node.id,node.hunter?[400,180]:spot(Math.floor(i/6),...rings[i%6])));
+    // A socket sits in each gap, beside the last side passives of two branches.
+    TREE_SOCKETS.forEach((beside,i)=>{
+      const [[ax,ay],[bx,by]]=beside.map(id=>spots.get(id)),x=(ax+bx)/2-400,y=(ay+by)/2-300,push=1+(i%3?60:42)/Math.hypot(x,y);
+      spots.set("socket"+i,[Math.round(400+x*push),Math.round(300+y*push)]);
+    });
+    const at=([x,y])=>'style="left:'+x/8+"%;top:"+y/6+'%"';
+    loadOrbs(treeNodes.map(({node})=>node.orb));
+    return '<svg viewBox="0 0 800 600" aria-hidden="true">'+[...TREE_LINKS,...TREE_SOCKETS.flatMap((beside,i)=>beside.map(id=>[id,"socket"+i]))].map(([from,to])=>{
+      const [x1,y1]=spots.get(from),[x2,y2]=spots.get(to);
+      return '<line x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" data-from="'+from+'" data-to="'+to+'"/>';
+    }).join("")+'</svg><span class="uv-tree-start" '+at(spots.get("start"))+' aria-hidden="true"></span>'+
+    Object.keys(RAID_TREES).map((id,i)=>'<img '+at(spot(i,204))+' src="rank-coins/shop-'+id+'.png" alt="" draggable="false">').join("")+
+    treeNodes.map(({node,node:{id,name,orb},pack})=>'<button type="button" data-node="'+id+'" data-kind="'+nodeKind(node)+'" '+at(spots.get(id))+' aria-label="'+name+", "+pack.name+'" title="'+name+'"><span class="uv-money" data-orb="'+orb+'" aria-hidden="true"></span></button>').join("")+
+    TREE_SOCKETS.map((beside,i)=>'<button type="button" class="uv-socket" data-socket="'+i+'" '+at(spots.get("socket"+i))+'></button>').join("")+
+    '<ul class="uv-tree-key">'+Object.entries(nodeKinds).map(([kind,text])=>'<li class="uv-kind" data-kind="'+kind+'">'+text+'</li>').join("")+'<li class="uv-kind" data-kind="jewel">Jewel socket</li></ul>'+
+    '<ul class="uv-tree-key" data-states><li data-state="taken">Taken</li><li data-state="open">Can take</li><li data-state="far">Locked</li></ul>';
+  }
+  // --- jewels: the server keeps them and all trades. This save only remembers
+  // which ones are in your sockets, with their stats, so a fight never waits.
+  let bag=null,bagLook=null,gemTab="mine",gemPick="",gemSlot=-1,gemSure="",gemWord="",gemBusy=false,trade=null;
+  const gemArt={ruby:"Grand_Spectrum_Ruby",emerald:"Grand_Spectrum_Emerald",sapphire:"Grand_Spectrum_Sapphire",diamond:"Prism_of_Belief"};
+  const gemPicture=kind=>'<img class="uv-gem" data-gem="'+kind+'" src="'+esc(artFor(pool.get(gemArt[kind])).src)+'" alt="" draggable="false">';
+  const gemPower=jewel=>Object.keys(jewel.stats).find(key=>JEWEL_POWERS[key]);
+  const gemName=jewel=>{const power=gemPower(jewel),kind=jewel.kind[0].toUpperCase()+jewel.kind.slice(1);return power?JEWEL_POWERS[power][0]+" "+kind:kind;};
+  const gemStats=jewel=>Object.entries(jewel.stats).map(([key,n])=>JEWEL_POWERS[key]?.[1] || JEWEL_WORDS[key](n));
+  const gemWords=jewel=>"<b>"+esc(gemName(jewel))+"</b> "+gemStats(jewel).map(esc).join(" · ");
+  const gemNews={no_player:"No player has that name.",own_name:"That’s you.",no_name:"Choose your name in the raid menu first.",jewel_gone:"One of those jewels has changed hands.",
+    trade_gone:"That offer is gone.",bag_full:"You have too many jewels. Discard some first.",their_bag_full:"They have too many jewels.",many_trades:"You have 10 open offers. Take one back first.",
+    not_found:"Jewels aren’t online yet.",slow_down:"Too many tries. Wait a minute."};
+  // What is in your sockets now. A jewel in a closed socket waits there.
+  const savedSockets=()=>Array.from({length:TREE_SOCKETS.length},(_,i)=>{const jewel=readJewel(state.poe2Cards?.raidTree?.sockets?.[i]);return jewel?.id?jewel:null;});
+  function mySockets(){
+    const tree=myTree(),seen=new Set();
+    return savedSockets().map((jewel,i)=>jewel && socketOpen(i,tree) && !seen.has(jewel.id) && seen.add(jewel.id)?jewel:null);
+  }
+  function saveSockets(sockets){
+    try{saveBinder({raidTree:{nodes:[],...state.poe2Cards?.raidTree,sockets}});gemWord="";}
+    catch(error){gemWord=saveWarning(error);}
+    if(!lobby)return;
+    find("treeword").textContent=gemWord;
+    if(find("tree").open)paintTree();
+    if(find("gems").open)paintGems();
+  }
+  function putJewel(slot,jewel){
+    if(slot<0)return;
+    saveSockets(savedSockets().map((had,i)=>i===slot?jewel:jewel && had?.id===jewel.id?null:had));
+  }
+  // A raid's answer names the jewels it found.
+  function foundJewels(reply){
+    reply.found=(Array.isArray(reply.jewels)?reply.jewels:[]).map(readJewel).filter(jewel=>jewel?.id);
+    if(reply.found.length)bag=null;
+  }
+  function takeBag(reply){
+    if(!Array.isArray(reply.jewels) || !Array.isArray(reply.trades))throw Error("offline");
+    const list=rows=>(Array.isArray(rows)?rows:[]).map(readJewel).filter(jewel=>jewel?.id);
+    const trades=reply.trades.filter(t=>typeof t?.id==="string").map(t=>({id:t.id,mine:t.mine===true,done:t.done===true,name:String(t.name).slice(0,20),level:t.level,give:list(t.give),get:list(t.get)}));
+    bag={jewels:list(reply.jewels),most:wholeAmount(reply.most)?reply.most:60,trades,waiting:trades.filter(t=>t.mine===t.done).length};
+    if(dailyBoss?.you)dailyBoss.you.trades=bag.waiting;
+    // A jewel that was traded away or discarded leaves its socket.
+    const saved=savedSockets(),kept=saved.map(jewel=>jewel && bag.jewels.find(j=>j.id===jewel.id) || null);
+    if(kept.some((jewel,i)=>!jewel!==!saved[i]))saveSockets(kept);
+    if(lobby)paintBoss();
+  }
+  async function askJewels(body={}){
+    if(gemBusy)return false;
+    gemBusy=true;gemWord="";
+    try{takeBag(await askServer("jewels",body));return true;}
+    catch(error){
+      gemWord=gemNews[error.message] || "The jewels can’t be reached right now.";
+      console.warn("Jewels:",error.message);
+      if(/_gone$/.test(error.message))await askServer("jewels",{}).then(takeBag).catch(()=>{});
+      return false;
+    }finally{gemBusy=false;if(find("gems").open)paintGems();}
+  }
+  function loadBag(){return bagLook??=askJewels().finally(()=>{bagLook=null;});}
+  function openGems(tab="mine",name="",slot=-1){
+    if(!lobby || !treeOffered())return;
+    gemTab=tab;gemSlot=slot;gemSure="";gemWord="";
+    paintGems();
+    if(!find("gems").open)find("gems").showModal();
+    void loadBag().then(()=>{if(name)return tradeWith(name);});
+  }
+  const gemCard=(jewel,{on=false,note="",act="pick",off=false}={})=>'<button type="button" class="uv-gem-card" data-gem="'+jewel.kind+'"'+(jewel.rare?" data-rare":"")+' data-gemact="'+act+'" data-jewel="'+jewel.id+'" aria-pressed="'+on+'"'+(off?" disabled":"")+'>'+
+    gemPicture(jewel.kind)+'<span><b>'+esc(gemName(jewel))+'</b>'+gemStats(jewel).map(text=>"<small>"+esc(text)+"</small>").join("")+(note?"<em>"+esc(note)+"</em>":"")+'</span></button>';
+  function paintGems(){
+    const page=find("gempage"),jewels=bag?.jewels || [],inside=savedSockets(),socketed=id=>inside.some(j=>j?.id===id);
+    for(const tab of find("gemtabs").children){
+      tab.setAttribute("aria-pressed",tab.dataset.gemtab===gemTab);
+      if(tab.dataset.gemtab==="offers")tab.innerHTML="Offers"+(bag?.waiting?" <b>"+bag.waiting+"</b>":"");
+    }
+    find("gemword").textContent=gemWord || (!bag?"Loading…":gemSlot>=0?"Pick a jewel for this socket.":"");
+    page.dataset.tab=gemTab;
+    const scrolled=[...page.querySelectorAll(".uv-gem-list")].map(list=>list.scrollTop),typed=page.querySelector("input")?.value || "";
+    page.innerHTML=(gemTab==="mine"?minePage:gemTab==="trade"?tradePage:offerPage)(jewels,socketed,typed);
+    page.querySelectorAll(".uv-gem-list").forEach((list,i)=>{list.scrollTop=scrolled[i] || 0;});
+  }
+  function minePage(jewels,socketed){
+    const jewel=jewels.find(j=>j.id===gemPick),slot=jewel?savedSockets().findIndex(j=>j?.id===jewel.id):-1,free=mySockets().findIndex((j,i)=>!j && socketOpen(i,myTree()));
+    return '<div class="uv-gem-list">'+(jewels.map(j=>gemCard(j,{on:j.id===gemPick,note:socketed(j.id)?"In a socket":""})).join("") ||
+        '<p>'+(bag?"No jewels yet. Take the <b>Jewel Hunter</b> passive, then fight the boss.":"")+'</p>')+'</div>'+
+      '<aside><h4>'+numbers(jewels.length)+" / "+(bag?.most || 60)+'</h4>'+
+      (jewel?'<div class="uv-gem-pick" data-gem="'+jewel.kind+'">'+gemPicture(jewel.kind)+"<b>"+esc(gemName(jewel))+"</b></div>"+
+        (slot>=0?'<button type="button" class="uv-button" data-gemact="out">Take out</button>':
+          '<button type="button" class="uv-button" data-gemact="in"'+(free<0?" disabled":"")+'>Put in a socket</button>'+(free<0?"<small>No open socket is empty.</small>":""))+
+        '<button type="button" class="uv-tool" data-gemact="totrade"'+(slot>=0?" disabled":"")+'>Trade</button>'+
+        '<button type="button" class="uv-tool" data-gemact="discard"'+(slot>=0?" disabled":"")+'>'+(gemSure===jewel.id?"Really discard?":"Discard")+'</button>':
+        "<p>Pick a jewel to use it, trade it or discard it.</p>")+
+      '<p class="uv-gem-tip">Jewels go in the 6 sockets of your passive tree.</p></aside>';
+  }
+  function tradePage(jewels,socketed,typed){
+    const friends=(party?.view.members || []).filter(m=>!m.you && m.name!=="Exile").map(m=>m.name),{name="",level,theirs=[],give=new Set(),get=new Set(),sent}=trade || {};
+    const side=(title,list,chosen,act,empty)=>'<section><h4>'+title+" <small>"+chosen.size+" / 6</small></h4><div class=\"uv-gem-list\">"+(list.map(j=>gemCard(j,{on:chosen.has(j.id),act,off:act==="give" && socketed(j.id),note:act==="give" && socketed(j.id)?"In a socket":""})).join("") || "<p>"+empty+"</p>")+"</div></section>";
+    return '<form class="uv-gem-who"><span>Trade with</span>'+friends.map(f=>'<button type="button" class="uv-tool" data-gemact="with" data-name="'+esc(f)+'">'+esc(f)+"</button>").join("")+
+      '<input name="player" maxlength="20" autocomplete="off" spellcheck="false" placeholder="Player name" aria-label="Player name" value="'+esc(typed || name)+'"><button class="uv-tool">Show jewels</button></form>'+
+      side("You give",jewels,give,"give","You have no jewels yet.")+side(name?levelTag(level)+esc(name)+" gives":"You get",theirs,get,"get",name?"No jewels here. You can still give one as a gift.":"Choose a player to see their jewels.")+
+      '<footer><span role="status">'+(sent?"Offer sent. "+esc(name)+" has 3 days to answer.":!name?"":!give.size?"Pick what you give.":!get.size?"This is a gift.":"")+'</span><button type="button" class="uv-button" data-gemact="send"'+(name && give.size && !sent?"":" disabled")+'>'+(give.size && !get.size?"Send gift":"Send offer")+"</button></footer>";
+  }
+  function offerPage(){
+    const trades=bag?.trades || [],small=list=>list.length?list.map(j=>gemCard(j,{act:"",off:true})).join(""):"<p>Nothing</p>";
+    return '<div class="uv-gem-list uv-gem-offers">'+(trades.map(t=>'<article data-trade="'+esc(t.id)+'"><header><b>'+(t.done?esc(t.name)+" took your offer":t.mine?"Your offer to "+esc(t.name):levelTag(t.level)+esc(t.name)+(t.give.length?" wants to trade":" has a gift for you"))+"</b>"+
+      (t.done?'<button type="button" class="uv-tool" data-gemact="close">OK</button>':t.mine?'<span>Waiting</span><button type="button" class="uv-tool" data-gemact="close">Take back</button>':
+        '<button type="button" class="uv-button" data-gemact="accept">'+(t.give.length?"Accept":"Take gift")+'</button><button type="button" class="uv-tool" data-gemact="close">No thanks</button>')+"</header>"+
+      "<div><section><h4>"+(t.done?"You gave":"You give")+"</h4>"+small(t.give)+"</section><section><h4>"+(t.done?"You got":"You get")+"</h4>"+small(t.get)+"</section></div></article>").join("") || (bag?"<p>No offers right now.</p>":""))+"</div>";
+  }
+  // Another player's jewels, to choose from.
+  async function tradeWith(name){
+    name=String(name).trim();
+    if(!name)return;
+    const mine=trade={name,level:0,theirs:[],give:trade?.sent?new Set():trade?.give || new Set(),get:new Set()};
+    gemTab="trade";gemWord="Loading…";paintGems();
+    try{
+      const reply=await askServer("jewels",{do:"look",name});
+      if(!Array.isArray(reply.jewels))throw Error("offline");
+      Object.assign(mine,{name:String(reply.name).slice(0,20),level:reply.level,theirs:reply.jewels.map(readJewel).filter(jewel=>jewel?.id)});
+      gemWord="";
+    }catch(error){gemWord=gemNews[error.message] || "The jewels can’t be reached right now.";if(trade===mine)trade={...mine,name:""};}
+    if(find("gems").open)paintGems();
+  }
+  function gemClick(button){
+    const {gemact:act,jewel:id,name}=button?.dataset || {},chosen=bag?.jewels.find(j=>j.id===gemPick);
+    if(!act || gemBusy)return;
+    if(act!=="discard")gemSure="";
+    if(act==="pick"){
+      const jewel=bag?.jewels.find(j=>j.id===id);
+      if(gemSlot>=0 && jewel){putJewel(gemSlot,jewel);return find("gems").close();}
+      gemPick=id;
+    }else if(act==="in")return putJewel(mySockets().findIndex((j,i)=>!j && socketOpen(i,myTree())),chosen);
+    else if(act==="out")return saveSockets(savedSockets().map(j=>j?.id===gemPick?null:j));
+    else if(act==="totrade"){trade={...(trade?.sent?{}:trade),name:trade?.name || "",theirs:trade?.theirs || [],give:new Set([gemPick]),get:new Set()};gemTab="trade";}
+    else if(act==="discard"){
+      if(gemSure!==gemPick)gemSure=gemPick;
+      else{gemSure="";return void askJewels({do:"discard",jewel:gemPick});}
+    }
+    else if(act==="with")return void tradeWith(name);
+    else if(act==="give" || act==="get"){
+      trade??={name:"",theirs:[],give:new Set(),get:new Set()};
+      if(trade.sent){trade.sent=false;delete trade.id;}
+      const set=trade[act];
+      if(set.has(id))set.delete(id);else if(set.size<6)set.add(id);
+      delete trade.id;
+    }else if(act==="send"){
+      const mine=trade;
+      // The same id until it has gone through, so a lost answer sends it once.
+      mine.id??=crypto.randomUUID();
+      return void askJewels({do:"offer",id:mine.id,name:mine.name,give:[...mine.give],want:[...mine.get]}).then(ok=>{
+        if(!ok){for(const id of mine.give)if(!bag?.jewels.some(j=>j.id===id))mine.give.delete(id);return find("gems").open && paintGems();}
+        mine.sent=true;mine.give=new Set();mine.get=new Set();delete mine.id;paintGems();
+      });
+    }else if(act==="accept" || act==="close"){
+      return void askJewels({do:act,trade:button.closest("[data-trade]").dataset.trade}).then(ok=>{if(ok && act==="accept"){gemWord="Done. The jewels are yours.";paintGems();}});
+    }
+    paintGems();
   }
   // --- the live party: up to four players with a room code. The server keeps
   // the room. SSE asks it for news, and the answer waits until something changes.
-  let party=null,partyWord="",partyBusy=false;
+  let party=null,partyWord="",partyBusy=false,rooms=null,roomsLook=null;
   const PARTY_SEATS=4;
   const partyNews={no_party:"No party has that code. Check it with your friend.",party_full:"That party is full. Four players is the most.",
     party_busy:"That party is starting a fight. Try again in a few seconds.",parties_full:"There are too many parties right now. Try again later.",
@@ -4163,15 +4583,20 @@
     return v;
   }
   // What the others see of you: a name, a number of packs and a tick.
+  const RECONNECT="Connection lost. Trying to get back to your party…";
   const partyMine=()=>party?.view.members.find(m=>m.you);
   const partyPacks=()=>lobby && !bossAway() && dailyBoss && cardCacheReady()?[...goingIn().values()].reduce((a,b)=>a+b,0):0;
   function takeParty(mine,view){
     if(party!==mine || view.rev<mine.view.rev)return;
     mine.view=view;
-    // A new round wants a new answer from you.
-    if(view.phase==="loading" && view.fighting && mine.fought!==view.fight){
+    if(partyWord===RECONNECT)partyWord="";
+    if(view.phase==="loading" && mine.fought!==view.fight){
       mine.fought=view.fight;
-      void partyFight(mine,view.fight);
+      // A new round wants a new answer from you.
+      mine.ready=false;
+      if(mine.change)delete mine.change.ready;
+      if(view.fighting)void partyFight(mine,view.fight);
+      else partyWord="They started without you. Get ready for the next fight.";
     }
     if(lobby)paintLobby();
   }
@@ -4179,18 +4604,31 @@
     if(!party)return;
     clearTimeout(party.later);
     party=null;partyWord=word;
-    if(lobby)paintLobby();
+    if(lobby){paintLobby();void findRooms();}
   }
   async function enterParty(body){
     if(party || partyBusy || !raidOnline())return;
     partyBusy=true;partyWord="";
     if(lobby)paintLobby();
     try{
-      const view=readParty(await askParty({...body,name:raidName(),packs:partyPacks()}));
-      party={view,fought:view.fight,later:0,told:""};
-      find("partycode").value="";
+      // Joining twice takes one seat, so a lost answer is simply asked for again.
+      for(let tries=1;!party;tries++)try{
+        const view=readParty(await askParty({...body,name:raidName(),packs:partyPacks()}));
+        party={view,fought:view.fight,later:0,told:"",ready:false,change:null,sending:false};
+      }catch(error){
+        if(!passing(error) || tries===3)throw error;
+        partyWord="Still trying…";
+        if(lobby)paintLobby();
+        await pause(1500*tries);
+      }
+      partyWord="";find("partycode").value="";
       void followParty(party);
-    }catch(error){partyWord=partyError(error);}
+    }catch(error){
+      partyWord=partyError(error);
+      // The server may have heard it after all. Don't stay as an empty seat.
+      if(passing(error))askParty({do:"leave"}).catch(()=>{});
+      void findRooms();
+    }
     partyBusy=false;
     if(lobby)paintLobby();
   }
@@ -4208,57 +4646,130 @@
         missed=0;
       }catch(error){
         if(party!==mine)return;
-        if(error.message==="party_gone")return dropParty(partyError(error));
-        // The server gives a silent player about half a minute.
-        if(++missed>5)return dropParty("You lost touch with the party.");
-        await new Promise(ok=>setTimeout(ok,2000*missed));
+        if(error.message==="party_gone"){
+          if(!await rejoin(mine))return;
+          missed=0;continue;
+        }
+        if(error.message!=="slow_down" && ++missed>8)return dropParty("You lost touch with the party.");
+        if(missed===2){partyWord=RECONNECT;if(lobby)paintLobby();}
+        await pause(error.message==="slow_down"?5000:Math.min(5000,1000*missed));
       }
     }
+  }
+  // The server restarted, or didn't hear from you for too long. The same code
+  // brings the party back, with the same leader.
+  async function rejoin(mine){
+    const {code,open,host}=mine.view,until=performance.now()+60000;
+    partyWord=RECONNECT;
+    if(lobby)paintLobby();
+    while(party===mine)try{
+      const view=readParty(await askParty({do:"join",code,back:true,open,lead:host,name:raidName(),packs:partyPacks(),...(mine.ready?{ready:true}:{})}));
+      if(party!==mine){askParty({do:"leave",code}).catch(()=>{});return false;}
+      mine.view=view;mine.fought=view.fight;mine.told="";partyWord="";
+      if(lobby)paintLobby();
+      return true;
+    }catch(error){
+      if(party!==mine)return false;
+      if(!passing(error) && error.message!=="party_busy" || performance.now()>until){dropParty(partyNews.party_gone);return false;}
+      await pause(3000);
+    }
+    return false;
   }
   // Tells the others about a change, once the slider has stopped moving.
   function tellParty(change={},wait=0){
     const mine=party;
     if(!mine)return;
+    if("ready" in change || change.coming)change={...change,fight:mine.view.fight};
+    mine.change={...mine.change,...change};
     clearTimeout(mine.later);
-    Object.assign(mine.change??={},change);
-    mine.later=setTimeout(async()=>{
-      const body={do:"set",code:mine.view.code,...mine.change};
-      mine.change=undefined;
-      try{takeParty(mine,readParty(await askParty(body)));}
-      catch(error){if(party===mine && error.message==="party_gone")dropParty(partyError(error));}
-    },wait);
+    mine.later=setTimeout(()=>void sendNews(mine),wait);
+  }
+  // One at a time, and again until the server has it.
+  async function sendNews(mine){
+    if(mine.sending)return;
+    mine.sending=true;
+    let missed=0;
+    while(party===mine && mine.change){
+      const change=mine.change;
+      mine.change=null;
+      try{takeParty(mine,readParty(await askParty({do:"set",code:mine.view.code,...change})));missed=0;}
+      catch(error){
+        if(party!==mine)break;
+        console.warn("Live party:",error.message);
+        if(!passing(error) && error.message!=="party_gone")continue;
+        // What you did since then counts more.
+        mine.change={...change,...mine.change};
+        await pause(Math.min(5000,1000*++missed));
+      }
+    }
+    mine.sending=false;
   }
   // Keeps the others' view of your packs right, whatever changed them.
   function syncPartyPacks(){
     if(!party || party.view.phase!=="gather")return;
     const packs=partyPacks(),name=raidName(),told=packs+"/"+name;
     if(party.told===told)return;
-    party.told=told;tellParty({packs,name},500);
+    party.told=told;
+    // Without packs nobody is ready. Once they are back, so is your Ready.
+    tellParty({packs,name,away:false,...(party.ready && packs?{ready:true}:{})},800);
   }
-  async function startParty(){
+  async function startParty(skip=false){
     const mine=party;
     if(!mine || partyBusy)return;
     partyBusy=true;partyWord="";
-    clearTimeout(mine.later);mine.change=undefined;
-    try{
-      const code=mine.view.code;
+    clearTimeout(mine.later);mine.change=null;
+    if(lobby)paintLobby();
+    const {code}=mine.view;
+    for(let tries=1;party===mine;tries++)try{
       takeParty(mine,readParty(await askParty({do:"set",code,packs:partyPacks(),name:raidName()})));
-      takeParty(mine,readParty(await askParty({do:"start",code})));
+      takeParty(mine,readParty(await askParty({do:"start",code,...(skip?{skip}:{})})));
+      break;
     }catch(error){
-      if(error.message==="party_gone")dropParty(partyError(error));else partyWord=partyError(error);
+      // The news that it has started can be faster than this answer.
+      if(party!==mine || mine.view.phase==="loading")break;
+      if(!passing(error) || tries===3){if(error.message!=="party_gone")partyWord=partyError(error);break;}
+      await pause(1500);
     }
     partyBusy=false;
     if(lobby)paintLobby();
   }
   // The host started: your packs open now. If they can't, the others go on.
   async function partyFight(mine,fight){
-    const packs=lobby && partyMine()?.ready?chosenPacks():[];
-    if(!packs.length || !await raidPacks(packs,{code:mine.view.code,fight}))tellParty({ready:false});
+    const packs=lobby && partyMine()?.ready?chosenPacks():[],why=lobby?bossAway():"";
+    // Says that the packs are on their way, so the others wait a bit longer.
+    if(packs.length)tellParty({coming:true,away:true});
+    if(packs.length && await raidPacks(packs,{code:mine.view.code,fight}))return;
+    tellParty({ready:false,away:!lobby});
+    partyWord="The party fights without you this time."+(why?" "+why:"");
+    if(lobby)paintLobby();
+  }
+  // Rooms anyone can join. The list is only read while you look at it.
+  const ROOMS_EVERY=15000;
+  function findRooms(){
+    if(!lobby || party || !raidOnline())return;
+    return roomsLook??=askParty({do:"list"}).then(({rooms:list})=>{
+      if(!Array.isArray(list))throw Error("offline");
+      rooms=list.filter(room=>/^[A-Z0-9]{5}$/.test(room?.code) && wholeAmount(room.players)).slice(0,12)
+        .map(room=>({code:room.code,players:room.players,level:room.level,name:String(room.name || "Exile").slice(0,20)}));
+    }).catch(error=>{
+      // An older server doesn't know the question. A busy one keeps the last list.
+      if(!passing(error))rooms=null;
+      console.warn("Open rooms:",error.message);
+    }).finally(()=>{roomsLook=null;if(lobby)paintRooms();});
+  }
+  function paintRooms(){
+    const box=find("rooms");
+    box.hidden=!!party || !rooms;
+    if(box.hidden)return;
+    const html=rooms.map(room=>'<li><span'+(room.name==="Exile"?"":' data-profile="'+esc(room.name)+'" title="Show profile"')+'><b>'+levelTag(room.level)+nameLink(room.name)+'</b><small>'+room.players+" of "+PARTY_SEATS+' players</small></span><button type="button" class="uv-tool" data-room="'+room.code+'"'+
+      (partyBusy?" disabled":"")+' aria-label="Join '+esc(room.name)+'">Join</button></li>').join("") || "<li data-none>No open rooms right now.</li>";
+    // Rebuilding an unchanged list would take the focus off its button.
+    if(box.dataset.shown!==html){find("roomlist").innerHTML=html;box.dataset.shown=html;}
   }
   // The latest raids of players who fought since your last one. The server
   // sends some of their cards and the damage it counted for them.
-  const readAllies=list=>list.map(({name,damage,kinds,packs:theirs})=>({name,damage,kinds,
-    packs:(Array.isArray(theirs)?theirs:[]).map(({product,cards})=>({product,cards:(Array.isArray(cards)?cards:[]).map(([item,rank])=>({item,foil:rank>0,finish:finishes[rank]?.id}))}))}));
+  const readAllies=list=>list.map(({name,level,damage,kinds,packs:theirs,tree,jewels,counts,crits})=>({name,level,damage,kinds,tree:readTree(tree),jewels:(Array.isArray(jewels)?jewels:[]).slice(0,TREE_SOCKETS.length).map(readJewel).filter(Boolean),crits:wholeAmount(crits)?crits:0,counts:counts && typeof counts==="object"?counts:undefined,
+    packs:(Array.isArray(theirs)?theirs:[]).map(({product,cards})=>({product,cards:(Array.isArray(cards)?cards:[]).map(([item,rank,dealt,crit])=>({item,foil:rank>0,finish:finishes[rank]?.id,...(wholeAmount(dealt)?{dealt,crit:crit===1}:{})}))}))}));
 
   // --- the raid lobby: the boss himself, the party and the packs to bring
   let lobby=null;
@@ -4274,20 +4785,23 @@
     find("lobby").hidden=false;
     find("lobbyclose").focus({preventScroll:true});
     partyWord="";
+    if(party){party.told="";syncPartyPacks();}
     warmPrints();warmPour();
     void lobbyStage(lobby);
     if(!raidOnline())return;
     lobby.poll=setInterval(()=>{if(!cardHidden())void visitBoss();},30000);
-    void visitBoss();
+    lobby.look=setInterval(()=>{if(!cardHidden())void findRooms();},ROOMS_EVERY);
+    void visitBoss();void findRooms();
   }
   // Going into a fight keeps the binder away. The pack scene takes over.
   function closeLobby(fight=false){
     if(!lobby)return;
-    const {scene,frame,poll,events}=lobby;
-    lobby=null;events.abort();dailyNews="";clearInterval(poll);
-    if(find("board").open)find("board").close();
+    const {scene,frame,poll,look,again,events}=lobby;
+    lobby=null;events.abort();dailyNews="";clearInterval(poll);clearInterval(look);clearTimeout(again);
+    // Nothing may stay open over a fight that starts.
+    for(const name of ["board","tree","profile","won","gems"])if(find(name).open)find(name).close();
     // You stay in the party, but it can't start with you while you're away.
-    if(!fight && party){party.told="";tellParty({ready:false});}
+    if(!fight && party){party.told="";party.ready=false;tellParty({ready:false,away:true});}
     cancelAnimationFrame(frame);scene?.close();
     find("lobbyboss").removeAttribute("data-live");
     find("lobby").hidden=true;
@@ -4349,15 +4863,23 @@
     find("lobbyhealth").style.setProperty("--left",left/boss.health);
     find("lobbyleft").textContent=down?"Can’t be reached right now":!dailyBoss?"Looking for him…":numbers(left)+" / "+numbers(boss.health)+" health";
     const loot=find("lobbyloot"),names=lootNames(boss.loot);
-    if(loot.title!==names){loot.title=names;loot.innerHTML="Loot "+lootPictures(boss.loot);}
+    if(loot.title!==names){loot.title="Beat him and everyone who hit him gets: "+names;loot.innerHTML="Loot "+lootPictures(boss.loot);}
     lobby.scene?.health(left/boss.health);
-    const record=dailyBoss?[["Players",numbers(dailyBoss.players)],["Your damage",numbers(dailyBoss.you.damage)],[dailyBoss.beaten?"New boss in":"Leaves in",bossLeaves()]]:[];
-    find("lobbyrecord").innerHTML=record.map(([name,value])=>"<div><dt>"+name+"</dt><dd>"+value+"</dd></div>").join("");
+    find("lobbytime").textContent=dailyBoss?(dailyBoss.beaten?"New boss in ":"Leaves in ")+bossLeaves():"";
     find("lobbyboss").toggleAttribute("data-beaten",!!dailyBoss?.beaten);
     const box=find("namebox"),ask=nameless();
     // A name from before names were kept is offered, not taken.
     if(ask && box.hidden){find("raidname").value=dailyBoss.profile.reset || raidName()==="Exile"?"":raidName();find("nameword").textContent="";}
     box.hidden=!ask;
+    const free=freePoints();
+    find("treeopen").hidden=!treeOffered();
+    const mine=xpFacts(myXp()),bar=find("lobbyxp");
+    bar.style.visibility=treeOffered()?"":"hidden";
+    bar.querySelector("i").style.transform=mine.bar;bar.querySelector("b").textContent="Level "+mine.level;bar.querySelector("span").textContent=mine.text;
+    find("gemsopen").hidden=!treeOffered();
+    find("gemsopen").innerHTML="Jewels"+(dailyBoss?.you.trades>0?" <b>"+numbers(dailyBoss.you.trades)+"</b>":"");
+    find("treeopen").innerHTML="Passive tree"+(free>0?" <b>"+free+"</b>":"");
+    if(find("tree").open)if(treeOffered())paintTree();else find("tree").close();
   }
   // How many of each kind really go in. The server says how many he still takes.
   function goingIn(){
@@ -4375,6 +4897,23 @@
     let others=0;
     for(const [kind,count] of going)if(kind!==id){lobby.bring.set(kind,count);others+=count;}
     lobby.bring.set(id,Math.min(n,limit-others));
+  }
+  // The bonus as two pictures with numbers: what you have, or what a friend adds.
+  function paintBonus(others){
+    loadOrbs(["exalted"]);
+    const {pay,luck}=raidBonus(others || 1),words=bonusWords(others),left=bonusLeft(),extra=[...lobby.kinds.keys()].some(id=>extraLeft(id));
+    find("lobbyalone").title=words || "Every friend in your party adds this to your raids.";
+    fillChanged("lobbyalone",'<span>'+(others?"Party bonus":"Each friend adds")+'</span><small>'+(!words?"":left?"Left for "+plural(left,"pack"):extra?"Left for your extra packs":"Used up for this boss")+
+      '</small><span class="uv-chips"><span><i class="uv-money" data-orb="exalted" aria-hidden="true"></i>+'+pay+'% Ex</span><span><img src="rank-coins/shop-standard.png" alt="">+'+luck+'% free packs</span></span>');
+  }
+  // The box for a friend's code stays away until someone has one.
+  function showCode(on){find("codeopen").hidden=on;find("codebox").hidden=!on;}
+  // What raid bonuses do for you now, and for how many more packs.
+  function bonusWords(others){
+    const {pay,luck}=raidBonus(others),tree=myTree(),left=bonusLeft(),extra=lobby && [...lobby.kinds.keys()].some(id=>extraLeft(id));
+    if(!pay && !tree.length)return "";
+    return (pay?"Raid bonus: +"+pay+"% Ex and a "+luck+"% chance of a free pack for each one you open"+(tree.length?", plus your passives":""):"Your passives add Ex and free packs")+
+      (left?(pay?", for":" for")+" your next "+plural(left,"pack")+" on this boss. ":extra?". Only the extra packs from your passives still count for this boss. ":". You have used it up for this boss. ");
   }
   function paintLobby(){
     const going=goingIn();
@@ -4395,7 +4934,8 @@
     go.dataset.away=!!away;
     go.textContent=(away?"Open ":"Fight with ")+plural(count,"pack");
     const partyNote=paintParty(count,away || looking || !ready);
-    find("lobbypay").textContent=away?"You can still open packs here. They do no damage and earn no Ex.":"You earn 1 Ex for every "+RAID_PAY+" damage. If he falls, everyone who hurt him gets the loot, group or not.";
+    find("lobbypay").textContent=away?"You can still open packs here. They do no damage and earn no Ex.":"";
+    find("lobbyhow").hidden=!!away;
     find("lobbynote").textContent=ready?[dailyNews,looking?"Looking for the boss of the day…":away || partyNote || aside].filter(Boolean).join(" "):"The first price check must finish before you can open packs.";
     find("lobbycount").textContent=plural(count,"pack")+" · "+plural(cards,"card");
     const all=find("lobbyall"),full=count===Math.min(owned,limit);
@@ -4405,32 +4945,42 @@
   // The party panel, and the big button while you are in a party. Only real
   // players are shown. Returns what the button is waiting for.
   function paintParty(count,cant){
-    const own=dailyBoss?.profile?.name?esc(raidName())+" (you)":"You";
+    const own=ownTag()+nameLink("",dailyBoss?.profile?.name?raidName()+" (you)":"You",true);
+    // The whole row opens the profile. Its name is the button for the keyboard.
+    const opens=name=>name==="Exile"?"":' data-profile="'+esc(name)+'" title="Show profile"';
     const seat=(name,note,mark="")=>'<li class="uv-lobby-seat"'+mark+'><span class="uv-lobby-sleeve" aria-hidden="true">'+cardBack()+'</span><span><b>'+name+'</b><small>'+note+'</small></span></li>';
     const go=find("lobbygo"),view=party?.view,me=partyMine();
     find("partyjoin").hidden=!!party || !raidOnline();
     find("partyroom").hidden=!party;
-    find("partytitle").textContent=party?"Your party":"Raiding with you";
-    find("partyopen").disabled=find("partyenter").disabled=partyBusy;
+    find("partytitle").textContent=party?"Your party":"Team up";
+    find("partymaybe").hidden=!!party;
+    if(party)showCode(false);
+    find("partyopen").disabled=find("partycreate").disabled=find("partyenter").disabled=partyBusy;
+    paintRooms();
+    const skip=find("partyskip");
+    skip.hidden=!view?.host;skip.style.visibility="hidden";
     find("partyword").textContent=partyWord;
     // Only your party is listed. The other players stay a number.
     const hurt=(view?.members || []).filter(m=>Number.isSafeInteger(m.damage)).sort((a,b)=>b.damage-a.damage);
     find("partytop").hidden=!hurt.length;
-    find("lobbytop").innerHTML=hurt.map((m,i)=>'<li'+(m.you?" data-you":"")+'><span>'+(i+1)+'</span><b>'+(m.you?own:esc(String(m.name).slice(0,20)))+'</b><span>'+numbers(m.damage)+'</span></li>').join("");
+    fillChanged("lobbytop",hurt.map((m,i)=>'<li'+(m.you?" data-you":"")+opens(m.you?"":String(m.name).slice(0,20))+'><span>'+(i+1)+'</span><b>'+(m.you?own:levelTag(m.level)+nameLink(String(m.name).slice(0,20)))+'</b><span>'+numbers(m.damage)+'</span></li>').join(""));
     go.dataset.ready=false;
     if(!party){
-      find("lobbyseats").innerHTML=seat(own,count?plural(count,"pack"):"No packs yet");
-      find("lobbyalone").textContent="Open a party and share the code to fight at the same time. Each friend adds +"+PARTY_PAY+"% Ex and a chance of free packs. Your party sees your name and some of your cards.";
+      fillChanged("lobbyseats",seat(own,count?plural(count,"pack"):"No packs yet",opens("")));
+      paintBonus(0);
       return "";
     }
-    find("partyshown").textContent=view.code;
+    find("partyroom").toggleAttribute("data-open",!!view.open);
+    find("partykind").textContent=view.open?"Open room":"Party code";
+    find("partyshown").textContent=view.open?"Anyone can join":view.code;
+    find("partycopy").hidden=!!view.open;
     const loading=view.phase==="loading",packsOf=m=>m.you?count:m.packs;
-    find("lobbyseats").innerHTML=view.members.map(m=>seat(m.you?own:esc(String(m.name).slice(0,20)),
-        (m.host?"Leader":m.ready?"Ready":"Not ready")+" · "+plural(packsOf(m),"pack"),(m.ready || m.host?" data-ready":"")+(m.host?" data-host":""))).join("")+
-      '<li class="uv-lobby-seat" data-empty><span class="uv-lobby-sleeve" aria-hidden="true"></span><span><b>Open seat</b></span></li>'.repeat(PARTY_SEATS-view.members.length);
+    fillChanged("lobbyseats",view.members.map(m=>seat(m.you?own:levelTag(m.level)+nameLink(String(m.name).slice(0,20)),
+        m.host?"Leader · "+(m.away?"away":plural(packsOf(m),"pack")):m.away?"Away":m.ready?"✓ "+plural(packsOf(m),"pack"):'<span title="Brings '+plural(packsOf(m),"pack")+'">Not ready</span>',
+        opens(m.you?"":String(m.name).slice(0,20))+(m.ready || m.host?" data-ready":"")+(m.host?" data-host":""))).join("")+
+      '<li class="uv-lobby-seat" data-empty><span class="uv-lobby-sleeve" aria-hidden="true"></span><span><b>Open seat</b></span></li>'.repeat(PARTY_SEATS-view.members.length));
     const others=view.members.length-1;
-    find("lobbyalone").textContent=(others?"Party bonus: +"+PARTY_PAY*others+"% Ex, and a "+PARTY_LUCK*others+"% chance of a free pack for each one you open. ":"")+
-      (others<PARTY_SEATS-1?"Friends join with the code above. ":"The party is full. ")+(others?"":"Each one adds +"+PARTY_PAY+"% Ex and a "+PARTY_LUCK+"% chance of a free pack for each one you open.");
+    paintBonus(others);
     // While he can't be fought, the packs can still be opened alone.
     if(go.dataset.away==="true")return "";
     const friends=view.members.filter(m=>!m.you),slow=friends.filter(m=>!m.ready);
@@ -4438,8 +4988,10 @@
     if(view.host){
       go.textContent=loading?"Starting…":"Start with "+plural(count,"pack");
       go.disabled=cant || !count || loading || partyBusy || !!slow.length;
+      // Someone who never gets ready can't hold up the rest.
+      if(slow.length && !loading && !cant && count){skip.style.visibility="";skip.disabled=partyBusy;skip.textContent=slow.length>1?"Start without them":"Start without "+String(slow[0].name).slice(0,20);}
       return slow.length?"Waiting for "+slow.map(m=>String(m.name).slice(0,20)).join(", ")+" to be ready.":
-        friends.length?"Everyone is ready. All packs open at the same moment.":"Share the code, or start alone.";
+        friends.length?"Everyone is ready. All packs open at the same moment.":view.open?"Waiting for others to join. You can also start alone.":"Share the code, or start alone.";
     }
     go.textContent=loading?"Starting…":me.ready?"Ready ✓":"Ready with "+plural(count,"pack");
     go.disabled=cant || !count || loading;
@@ -4519,17 +5071,18 @@
   // The other players in a raid. The server says what their whole raid did, because only some of their cards are sent.
   function raidParty(list){
     const rates=currencyRates();
-    return list.slice(0,3).map(({name,packs:theirs,damage,kinds})=>{
+    return list.slice(0,3).map(({name,level,packs:theirs,damage,kinds,tree,counts,crits})=>{
       const opened=[],pulls=[];
       for(const {product:id,cards} of theirs || []){
         const product=packs.find(p=>p.id===id);
         if(!product || !Array.isArray(cards))continue;
-        const pack={product,cards:[],opened:{raid:0}};
+        const pack={product,cards:[],hits:[],opened:{raid:0}};
         for(const card of cards.slice(0,product.items+1)){
           const item=collectible(card.item);
           if(!item)continue;
           const rank=faceRank(item,savedFinish(card));
-          pack.cards.push(card);pack.opened.raid+=cardHit(card,product);
+          const hit={damage:card.dealt ?? cardHit(card,product),crit:card.crit};
+          pack.cards.push(card);pack.hits.push(hit);pack.opened.raid+=hit.damage;
           pulls.push({card,item,rank,worth:printValue(item,savedFinish(card),rates) ?? 0,cue:pullCue(item,rank),origin:{pack,index:pack.cards.length-1}});
         }
         pack.opened.raidPay=raidPay(pack.opened.raid);
@@ -4537,11 +5090,11 @@
       }
       pulls.sort((a,b)=>b.worth-a.worth || b.rank-a.rank);
       const score=raidScore(opened,pulls),sum=key=>score.kinds.reduce((n,k)=>n+k[key],0);
-      if(wholeAmount(damage) && Array.isArray(kinds))score.kinds=kinds.flatMap(([id,packCount,cardCount,dealt])=>{
+      if(wholeAmount(damage) && Array.isArray(kinds))score.kinds=kinds.flatMap(([id,packCount,cardCount,dealt,bare=dealt])=>{
         const product=packs.find(p=>p.id===id);
-        return product && [packCount,cardCount,dealt].every(wholeAmount)?[{product,packs:packCount,cards:cardCount,damage:dealt,pay:raidPay(dealt)}]:[];
+        return product && [packCount,cardCount,dealt].every(wholeAmount)?[{product,packs:packCount,cards:cardCount,damage:dealt,pay:raidPay(wholeAmount(bare)?bare:dealt)}]:[];
       }).sort((a,b)=>b.damage-a.damage);
-      return {name:String(name || "Exile").slice(0,20),pulls,cards:sum("cards"),packs:sum("packs"),damage:wholeAmount(damage)?damage:sum("damage"),pay:sum("pay"),...score};
+      return {name:String(name || "Exile").slice(0,20),level,pulls,tree,counts,cards:sum("cards"),packs:sum("packs"),damage:wholeAmount(damage)?damage:sum("damage"),pay:sum("pay"),...score,crits};
     });
   }
   // One player's part in a raid: what each kind of pack did, and the
@@ -4553,7 +5106,7 @@
       kinds.set(product.id,kind);
       kind.packs++;kind.cards+=cards.length;kind.damage+=opened.raid;kind.pay+=opened.raidPay;
     }
-    return {kinds:[...kinds.values()].sort((a,b)=>b.damage-a.damage),best:pulls[0]};
+    return {kinds:[...kinds.values()].sort((a,b)=>b.damage-a.damage),best:pulls[0],crits:packs.reduce((n,p)=>n+(p.hits?.filter(h=>h.crit).length || 0),0)};
   }
   // With `live` the packs go into the party's fight. Says whether they opened.
   async function raidPacks(sealed,live=null){
@@ -4598,7 +5151,8 @@
       const sum=key=>packs.reduce((n,p)=>n+p.opened[key],0);
       run.raiding=true;
       run.haul.score=raidScore(packs,pulls);
-      run.raid={damage:sum("raid"),pay:sum("raidPay"),opened:packs.reduce((all,p)=>({...all,[p.product.id]:(all[p.product.id] || 0)+1}),{}),allies:[],length:fightLength(pulls)};
+      run.raid={damage:sum("raid"),pay:sum("raidPay"),opened:packs.reduce((all,p)=>({...all,[p.product.id]:(all[p.product.id] || 0)+1}),{}),allies:[],length:fightLength(pulls),
+        tree:myTree(),jewels:mySockets().filter(Boolean),day:dailyBoss.day,counting:countingPacks(packs)};
     }
     const scene=find("pack");
     find("main").hidden=true;
@@ -4949,17 +5503,59 @@
   // --- the raid. The cards fly at the boss instead of pouring out. The
   // packs, damage and loot are already saved; this only shows them.
   const RAID_CARDS=120,RAID_HITS=4;
-  // Seconds the throwing takes. A party fights as long as its longest player.
-  const throwLength=(count,stars)=>1.4+count*.021+stars*1.35;
+  // Seconds the throwing takes, slow enough to read each hit. Cards that set off
+  // a passive get a moment more. A party fights as long as its longest player.
+  const CARD_GAP=.11,STAR_TIME=1.9,EFFECT_TIME=.14;
+  const throwLength=(count,stars,effects=0)=>2.6+(count-stars)*CARD_GAP+stars*STAR_TIME+effects*EFFECT_TIME;
   function fightLength(pulls){
     const {hits,shown}=pourPlan(pulls,RAID_CARDS,RAID_HITS);
-    return throwLength(hits.length+shown.length,hits.length);
+    return throwLength(hits.length+shown.length,hits.length,shown.filter(pull=>loud(pull)).length);
   }
-  // Seconds from the first hit to the last, close to what the damage meter
-  // measures. The server keeps the leaderboard's DPS to the same rule.
+  // A card whose own roll came in: a critical hit or a double one.
+  const ownHit=pull=>pull.origin.pack.hits?.[pull.origin.index];
+  const loud=pull=>!!(ownHit(pull)?.crit || ownHit(pull)?.twice);
+  // Seconds from the first hit to the last at the speed DPS is counted in. The
+  // server keeps the leaderboard to this rule, so it must stay as it is even
+  // though the fight is shown slower.
   function hitLength(pulls){
     const {hits,shown}=pourPlan(pulls,RAID_CARDS,RAID_HITS);
     return .95+(hits.length+shown.length)*.021+hits.length*1.15;
+  }
+  // What one shown card did, and whether it was a critical hit.
+  const hitOf=t=>{
+    const {pack,index}=t.pull.origin,hit=pack.hits?.[index];
+    t.crit=!!hit?.crit;
+    return hit?.damage ?? cardHit(t.pull.card,pack.product);
+  };
+  // The passives a card sets off when it lands, by the name of their rule.
+  function effectsOf(pull){
+    const {pack,index}=pull.origin,hit=pack.hits?.[index],{rule,effects}=pack,on=[];
+    if(!rule || !hit)return on;
+    const level=raidLevel(savedFinish(pull.card),pack.product.id,cardLevel(pull.card));
+    if(hit.crit){on.push("crit","mixed");if(rule.times>2)on.push("multi");if(rule.lucky)on.push("lucky");}
+    if(rule.sure && level===3)on.push("sure");
+    if(hit.twice){on.push("twice");if(rule.triple)on.push("triple");}
+    if(hit.crit)on.push("golden");
+    if(rule.opener && !index)on.push("opener");
+    if(rule.finisher && index===pack.hits.length-1)on.push("finisher");
+    if(rule.chain && index && pack.hits[index-1].crit)on.push("chain");
+    on.push("pure","rainbow","small");
+    if(rule.ramp && index>=rule.ramp)on.push("ramp");
+    if(rule.swarm)on.push("swarm");
+    if(effects.moon)on.push("moon");
+    if(effects.echo)on.push("echo");
+    if(effects.shock && (level!==3 || pack.cards.filter(c=>raidLevel(savedFinish(c),pack.product.id,cardLevel(c))===3).length>1))on.push("shock");
+    return on;
+  }
+  // The passives that can do something in this raid, for the row under the
+  // fight. Combined Arms belongs to every pack.
+  function raidPassives({tree=[],jewels=[],opened={},allies}){
+    const kinds=Object.keys(opened),mixed=kinds.length>=3,packs=Object.values(opened).reduce((a,b)=>a+b,0);
+    const works=key=>key==="pure"?kinds.length===1:key==="rainbow"?kinds.length>3:key!=="small" || packs<=5;
+    // The special stats of your jewels come first. The same one works once.
+    const special=[...new Set(jewels.flatMap(j=>Object.keys(j.stats)).filter(key=>JEWEL_POWERS[key] && works(key)))]
+      .map(key=>({node:{id:"jewel-"+key,name:JEWEL_POWERS[key][0],text:JEWEL_POWERS[key][1],gem:jewels.find(j=>j.stats[key]).kind,[key]:1}}));
+    return [...special,...Object.keys(RAID_TREES).flatMap(kind=>takenIn(kind,tree).filter(node=>node.mixed?mixed:opened[kind] && !node.more && !(node.swarm && opened[kind]<10) && !(node.each && !allies.length)).map(node=>({kind,node})))];
   }
   function raidPlan(pulls,raid){
     const {hits,shown}=pourPlan(pulls,RAID_CARDS,RAID_HITS),throws=[];
@@ -4973,7 +5569,7 @@
     while(used<shown.length)throws.push({pull:shown[used++]});
     // Each throw shows its part of what this raid did. When every card is on
     // screen, that is exactly the card's own damage.
-    const heavy=throws.map(t=>cardHit(t.pull.card,t.pull.origin.pack.product)),mass=heavy.reduce((a,b)=>a+b,0);
+    const heavy=throws.map(hitOf),mass=heavy.reduce((a,b)=>a+b,0);
     let run=0,given=0;
     throws.forEach((t,n)=>{
       run+=heavy[n];
@@ -5015,16 +5611,17 @@
     const body=find("packbody");
     body.innerHTML=`<div class="uv-pour uv-raid" data-v-pour>
         <div class="uv-raid-shade" data-v-raidshade></div>
-        <div class="uv-raid-numbers" data-v-raidnumbers>${"<b></b>".repeat(14)}</div>
+        <div class="uv-raid-numbers" data-v-raidnumbers>${"<b></b>".repeat(20)}</div>
         <div class="uv-raid-top" data-v-raidtop><strong data-v-raidtitle></strong>
           <span class="uv-raid-bar"><u data-v-raidghost></u><i data-v-raidfill></i></span>
           <span class="uv-raid-facts"><span data-v-raidnow></span><span class="uv-raid-loot" data-v-raidprize></span></span></div>
         <div class="uv-raid-side"><div class="uv-pour-count"><b data-v-pourcount></b><span data-v-pourworth></span><em data-v-raidpay></em></div>
         <div class="uv-dps">
-          <div class="uv-dps-head"><span>${raid.allies.length?"Your DPS":"DPS"}</span><span data-v-dpstime></span></div>
+          <div class="uv-dps-head"><span>${raid.allies.length?"Your DPS":"DPS"}</span></div>
           <b data-v-dpsnow></b><canvas data-v-dpsgraph></canvas>
           <div class="uv-dps-head"><span data-v-dpsmean></span><span data-v-dpspeak></span></div>
           <ol data-v-dpsrows></ol></div></div>
+        <ul class="uv-raid-passives" data-v-raidpassives></ul>
         <div class="uv-pour-cards" data-v-pourstars></div>
         <div class="uv-raid-banner" data-v-raidbanner><strong></strong><span></span><div></div></div>
       </div>`;
@@ -5049,14 +5646,14 @@
       const {hits,shown}=pourPlan(ally.pulls,45,3),cards=[];
       shown.forEach((pull,i)=>{cards.push({pull});if((i+1)%Math.ceil(shown.length/hits.length)===0 && hits.length)cards.push({pull:hits.shift(),big:true});});
       for(const pull of hits)cards.push({pull,big:true});
-      const heavy=cards.map(t=>cardHit(t.pull.card,t.pull.origin.pack.product)),mass=heavy.reduce((a,b)=>a+b,0);
+      const heavy=cards.map(hitOf),mass=heavy.reduce((a,b)=>a+b,0);
       let run=0,given=0;
       cards.forEach((t,i)=>{run+=heavy[i];const upto=Math.round(ally.damage*run/mass);t.damage=upto-given;given=upto;});
       return {name:ally.name,seat:n+1,cards,at:0,next:1.1+n*.17,landed:0,held:0,shown:0};
     });
     // Everyone shares the health this raid takes, so the bar ends in the right place.
     const partShare=(raid.to-raid.from)/raid.allies.reduce((n,ally)=>n+ally.damage,raid.damage);
-    const own=throwLength(throws.length,stars.length),pace=raid.live?Math.max(own,raid.length):own;
+    const loudOnes=throws.filter(t=>!t.star && loud(t.pull)).length,own=throwLength(throws.length,stars.length,loudOnes),pace=raid.live?Math.max(own,raid.length):own;
     const spare=(pace-own)/throws.length;
     const bigH=H()*.5,wrapCard=html=>'<span class="uv-pour-star" data-drawn>'+html+'</span>';
     stage.style.setProperty("--star",bigH*2/3+"px");
@@ -5128,10 +5725,41 @@
       effects.say(name,{group:"cry",pan,rate:.97+.06*Math.random(),...options});
     }
 
+    // --- your passives: each one lights up when it does something, with how
+    // often it did. Of a huge haul only some cards are shown, so the count of
+    // those stands for all of them.
+    const passives=raidPassives(raid).map(({kind,node})=>{
+      const sets=pull=>(node.gem || node.mixed || pull.origin.pack.product.id===kind) && effectsOf(pull).some(key=>node[key]);
+      return {kind,node,sets,all:pulls.filter(sets).length,shown:throws.filter(t=>sets(t.pull)).length,done:0,count:0};
+    });
+    const passiveRow=find("raidpassives");
+    loadOrbs(passives.filter(p=>p.node.orb).map(p=>p.node.orb));
+    passiveRow.dataset.many=passives.length>8;
+    passiveRow.innerHTML=passives.map(({node})=>'<li title="'+esc(node.name+" · "+(node.gem?"Jewel":treeNode(node.id).pack.name)+": "+node.text)+'">'+(node.gem?gemPicture(node.gem):'<i class="uv-money" data-orb="'+node.orb+'" aria-hidden="true"></i>')+'<span>'+esc(node.name)+'</span><b></b></li>').join("");
+    passives.forEach((p,i)=>{p.row=passiveRow.children[i];p.badge=p.row.lastElementChild;});
+    function light(p,count){
+      p.count=count;p.badge.textContent=count?"×"+numbers(count):"";p.row.dataset.on="";
+      p.glow?.cancel();
+      p.glow=p.row.animate([{filter:"brightness(2.1)",transform:"scale(1.14)"},{filter:"brightness(1)",transform:"none"}],{duration:520,easing:"ease-out"});
+    }
+    function lightFor(pull){
+      for(const p of passives)if(p.sets(pull)){p.done++;light(p,p.done===p.shown?p.all:Math.max(1,Math.round(p.all*p.done/p.shown)));}
+    }
+    // The words on a hit. What a whole pack does is said once for that pack.
+    const said=new WeakSet();
+    function words(pull){
+      const on=effectsOf(pull),pack=pull.origin.pack,times=pack.rule?.times,list=[];
+      if(on.includes("crit"))list.push(times>2?"Crit ×"+times:"Crit");
+      if(on.includes("twice"))list.push(on.includes("triple")?"Triple hit":"Double hit");
+      const whole=[["echo","Whole pack hits twice"],["moon","Blood Moon"],["shock","Shocked"]].filter(([key])=>on.includes(key)).map(([,text])=>text);
+      if(whole.length && !said.has(pack)){said.add(pack);list.push(...whole);}
+      return list.join(" · ");
+    }
+
     // --- the health bar, the damage numbers and the counters
     const fill=find("raidfill"),ghost=find("raidghost"),now=find("raidnow"),countText=find("pourcount"),dealtText=find("pourworth"),payText=find("raidpay");
     const pool=[...find("raidnumbers").children];
-    let dealt=plan.from,seen=0,sumDealt=0,poolAt=0,numberAt=0,held=0,ghostAt=1,painted=0;
+    let dealt=plan.from,seen=0,sumDealt=0,poolAt=0,numberAt=0,critAt=0,held=0,ghostAt=1,painted=0;
     const cardsTotal=pulls.length,thrown=throws.length;
     function health(force){
       if(!force && clock-painted<.05)return;
@@ -5145,29 +5773,30 @@
       payText.textContent="+"+numbers(Math.floor(raid.pay*sumDealt/raid.damage))+" Ex";
       scene.health(left/boss.health);
     }
-    function number(aim,amount,star,name=""){
-      if(!name){
+    function number(aim,amount,star,name="",crit=false,note=""){
+      // Critical hits stand on their own, everything else adds up in between.
+      if(!name && !((crit || note) && !star && clock-critAt>=.09)){
         held+=amount;
         if(!star && clock-numberAt<.075)return;
-        numberAt=clock;amount=held;held=0;
-      }
+        numberAt=clock;amount=held;held=0;crit&&=star;
+      }else if(!name)critAt=clock;
       const node=pool[poolAt++%pool.length],[x,y]=scene.project(aim.at),drift=(Math.random()-.5)*90;
-      node.textContent=numbers(amount);node.dataset.who=name;
+      node.textContent=numbers(amount)+(crit?"!":"");node.dataset.who=name;node.dataset.note=note;node.toggleAttribute("data-crit",crit);
       node.toggleAttribute("data-big",!!star);
       node.getAnimations().forEach(a=>a.cancel());
       const at=(dy,scale)=>"translate("+(x+drift*Math.min(1,-dy/80)).toFixed(0)+"px,"+(y+dy).toFixed(0)+"px) translate(-50%,-50%) scale("+scale+")";
       node.animate(star?[{opacity:0,transform:at(0,2.4)},{opacity:1,transform:at(-14,1),offset:.14},{opacity:1,transform:at(-30,1),offset:.7},{opacity:0,transform:at(-60,.9)}]:
-        [{opacity:1,transform:at(0,1.35)},{opacity:1,transform:at(-46,1),offset:.4},{opacity:0,transform:at(-90,.85)}],{duration:star?1150:680,easing:"ease-out",fill:"forwards"});
+        [{opacity:1,transform:at(0,1.35)},{opacity:1,transform:at(-46,1),offset:.4},{opacity:0,transform:at(-90,.85)}],{duration:star?1500:note || crit?1300:850,easing:"ease-out",fill:"forwards"});
     }
     function allyHurt(ally,t,aim){
       // The killing blow stays with the fight's own script.
       dealt=Math.max(dealt,Math.min(dealt+t.damage*partShare,boss.health-1));ally.landed++;ally.held+=t.damage;
-      meter.hit(clock,t.damage,ally.seat);
+      meter.hit(meterClock(),t.damage,ally.seat);
       health();
       // A name now and then, or the names would bury the boss.
       if(!t.big && clock-ally.shown<.7)return;
       ally.shown=clock;
-      number(aim,ally.held,false,ally.name+(t.big?" · "+t.pull.item.name:""));ally.held=0;
+      number(aim,ally.held,false,ally.name+(t.big?" · "+t.pull.item.name:""),t.crit);ally.held=0;
     }
     function throwAllies(){
       for(const ally of allies){
@@ -5175,7 +5804,7 @@
           const t=ally.cards[ally.at++];
           reached=Math.max(reached,place.get(faceKey(t.pull)));
           ally.next+=pace/ally.cards.length*(.6+.8*Math.random());
-          scene.throwCard(cellsFor(t.pull),.42+.1*Math.random(),aim=>{
+          scene.throwCard(cellsFor(t.pull),.55+.12*Math.random(),aim=>{
             if(stopped)return;
             scene.strike(aim,t.big?1.3:.5);hear("place",aim);allyHurt(ally,t,aim);
           },ally.seat);
@@ -5185,13 +5814,15 @@
     }
     function hurt(t,aim){
       dealt=Math.min(dealt+t.damage*partShare,boss.health);sumDealt+=t.damage;seen++;t.landed=true;
-      meter.hit(clock,t.damage);
-      number(aim,t.damage,t.star);health(t.star || t===throws.at(-1));
+      meter.hit(meterClock(),t.damage);
+      number(aim,t.damage,t.star,"",t.crit,words(t.pull));lightFor(t.pull);health(t.star || t===throws.at(-1));
     }
 
     // --- the damage meter: DPS over the last two seconds of the fight, its
     // average and peak, and a row for each player
-    const meter=damageMeter(raidSides(raid,run.haul));
+    // The fight is shown slower than DPS is counted, so new and old records
+    // still compare.
+    const meter=damageMeter(raidSides(raid,run.haul),hitLength(pulls)),counted=Math.min(1,hitLength(pulls)/Math.max(1,own-1.4)),meterClock=()=>clock*counted;
 
     // --- short moves, run by the same clock as the 3D stage
     const moves=new Set();
@@ -5219,17 +5850,17 @@
       scene.roar();boom(.62,.75);
       yield .62;
       for(let i=0;i<3;i++)effects.play("tear",{group:"pour",delay:i*.035,gain:.75,rate:.8+.17*i+.05*Math.random(),pan:[-.45,.45,0][i]});
-      const light=throws.length-stars.length,gap=Math.min(.12,(.7+light*.021)/Math.max(1,light));
+      const few=throws.length-stars.length,gap=(1.2+few*CARD_GAP)/Math.max(1,few);
       for(const t of throws){
         if(t.star)yield* bigPull(t);
         else{
           reached=Math.max(reached,place.get(faceKey(t.pull)));
-          scene.throwCard(cellsFor(t.pull),.34+.1*Math.random(),aim=>{
+          scene.throwCard(cellsFor(t.pull),.5+.12*Math.random(),aim=>{
             if(stopped)return;
-            scene.strike(aim,.55+Math.min(1,t.damage/200));hear("place",aim);hurt(t,aim);cry("light",aim,{gain:.42});
+            scene.strike(aim,(t.crit?.85:.55)+Math.min(1,t.damage/200));hear("place",aim);hurt(t,aim);cry("light",aim,{gain:.42});
           });
           hear("flick");
-          yield gap*(.6+.8*Math.random());
+          yield Math.min(.4,gap)*(.6+.8*Math.random())+(loud(t.pull)?EFFECT_TIME:0);
         }
         // Someone with fewer packs throws slower, so everyone ends together.
         if(spare>0)yield spare;
@@ -5237,6 +5868,10 @@
       while(throws.some(t=>!t.landed) || allies.some(a=>a.landed<a.cards.length))yield .02;
       dealt=plan.to;
       health(true);
+      // The passives that pay you light up last.
+      const paying=passives.filter(p=>raid.rewards?.[p.node.id] && !p.all);
+      for(const p of paying){light(p,raid.rewards[p.node.id]);hear("place");yield Math.min(.3,1/paying.length);}
+      if(paying.length)yield .5;
       if(!plan.kill){yield .95;return;}
       // The killing blow: hold, break apart, then the loot.
       freeze=.13;scene.shatter(scene.target(.2));boom(.8,1);
@@ -5260,7 +5895,7 @@
     }
     // A big pull rises, turns to face the player, then hits the boss.
     function* bigPull(t){
-      const cx=W()/2,slot=H()*.45,from=H()*1.2,hold=t.final?1.1:.55;
+      const cx=W()/2,slot=H()*.45,from=H()*1.2,hold=t.final?1.6:1;
       while(stageBusy())yield .02;
       move(.32,k=>{const e=ease(k);show(t,cx,from+(slot-from)*e,.3+.7*e,0,Math.cos((1-e)*tau*1.75));shade.style.opacity=.9*e;});
       shade.style.setProperty("--hit",t.colour);
@@ -5320,7 +5955,7 @@
         wait+=value;
       }
       throwAllies();
-      meter.tick(clock,sumDealt);
+      meter.tick(meterClock(),sumDealt);
       // The pale bar follows the real one, so each blow leaves a mark.
       const left=1-dealt/boss.health;
       ghostAt+=(left-ghostAt)*Math.min(1,dt*3.2);
@@ -5349,11 +5984,11 @@
   // The live DPS panel of a raid. Times are seconds on the fight's own clock.
   // Like the meters in online games: one row for each player, most damage on
   // top. Opening a row shows only that player's packs.
-  function damageMeter(party){
+  function damageMeter(party,length){
     const SPAN=2,EVERY=.1,line=[],graph=find("dpsgraph"),ink=graph.getContext("2d");
     let first=null,latest=0,nextTick=0,nextSort=0;
     const list=find("dpsrows");
-    list.innerHTML=party.map(({name,kinds})=>'<li><details'+(party.length===1?" open":"")+' name="uv-dps"><summary><i></i><span>'+esc(name)+'</span><b></b><em></em></summary><p></p>'+
+    list.innerHTML=party.map(({name,level,kinds})=>'<li><details'+(party.length===1?" open":"")+' name="uv-dps"><summary><i></i><span>'+levelTag(level)+esc(name)+'</span><b></b><em></em></summary><p></p>'+
       kinds.map(k=>'<div><i></i><span>'+esc(k.product.name)+'</span><b></b><em></em></div>').join("")+'</details></li>').join("");
     const cells=node=>["i","b","em"].map(tag=>node.querySelector(tag));
     const sides=party.map(({damage,kinds},i)=>{
@@ -5384,8 +6019,7 @@
       amount.textContent=numbers(Math.round(damage));share.textContent=percent(damage,whole);
     };
     function paint(at){
-      const time=first===null?0:Math.floor(latest-first),all=sides.reduce((n,s)=>n+s.damage,0),most=Math.max(1,...sides.map(s=>s.damage));
-      find("dpstime").textContent=Math.floor(time/60)+":"+String(time%60).padStart(2,"0");
+      const all=sides.reduce((n,s)=>n+s.damage,0),most=Math.max(1,...sides.map(s=>s.damage));
       find("dpsnow").textContent=numbers(Math.round(you.now || 0));
       find("dpsmean").textContent="Average "+numbers(first===null?0:Math.round(average(you)));
       find("dpspeak").textContent="Peak "+numbers(Math.round(you.peak));
@@ -5420,7 +6054,11 @@
       },
       result(){
         if(first===null)return null;
-        const each=sides.map(side=>({average:Math.round(average(side)),peak:Math.round(side.peak)}));
+        // Your own result is counted like the leaderboard's, so both show one number.
+        const each=sides.map(side=>{
+          const mean=side===you?side.total/length:average(side);
+          return {average:Math.round(mean),peak:Math.round(Math.max(side.peak,mean))};
+        });
         return {...each[0],party:each};
       }
     };
@@ -13498,6 +14136,53 @@ void main(){
           <span data-v-boardword role="status"></span></div>
         <p data-v-boardnote></p>
       </dialog>
+      <dialog class="uv-sound-panel uv-raid-tree" data-v-tree aria-labelledby="uv-tree-title">
+        ${cardFrame}
+        <header><h3 id="uv-tree-title">Passive tree</h3><span data-v-treepoints aria-live="polite"></span>
+          <button class="uv-shopclose" type="button" data-v-treeclose aria-label="Close passive tree">×</button></header>
+        <div class="uv-tree-body">
+          <div class="uv-tree" data-v-treemap role="group" aria-label="Passives"></div>
+          <div class="uv-tree-side">
+            <div class="uv-tree-node"><div><span class="uv-money" data-v-treeicon aria-hidden="true"></span><span class="uv-tree-gem" data-v-treegem hidden></span><span><small data-v-treepath></small><h4 data-v-treename></h4></span></div>
+              <p data-v-treetext></p>
+              <span class="uv-tree-acts"><button type="button" class="uv-button" data-v-treeact></button><button type="button" class="uv-tool" data-v-treeout hidden>Take out</button></span><span data-v-treewhy role="status"></span></div>
+            <div class="uv-tree-earn"><h4 data-v-treelevel></h4>
+              <span class="uv-tree-bar" aria-hidden="true"><i data-v-treebar></i></span>
+              <span data-v-treexp></span><p data-v-treenext></p>
+              <p>Hit bosses to level up.</p></div>
+            <button type="button" class="uv-tool" data-v-treereset>Reset tree</button><span data-v-treeword role="alert"></span>
+          </div>
+        </div>
+      </dialog>
+      <dialog class="uv-sound-panel uv-raid-tree uv-gems" data-v-gems aria-labelledby="uv-gems-title">
+        ${cardFrame}
+        <header><h3 id="uv-gems-title">Jewels</h3>
+          <div class="uv-tabs" data-v-gemtabs role="group" aria-label="Jewels"><button type="button" data-gemtab="mine">My jewels</button><button type="button" data-gemtab="trade">Trade</button><button type="button" data-gemtab="offers">Offers</button></div>
+          <span data-v-gemword role="status"></span>
+          <button class="uv-shopclose" type="button" data-v-gemsclose aria-label="Close jewels" autofocus>×</button></header>
+        <div class="uv-gem-page" data-v-gempage></div>
+      </dialog>
+      <dialog class="uv-sound-panel uv-won-panel" data-v-won aria-labelledby="uv-won-title">
+        ${cardFrame}
+        <h3 id="uv-won-title">You won!</h3><p>The boss fell, and you helped.</p>
+        <div class="uv-won" data-v-wonlist></div>
+        <button type="button" class="uv-button" data-v-wonclose autofocus>Got it</button>
+      </dialog>
+      <dialog class="uv-sound-panel uv-raid-tree uv-profile" data-v-profile aria-labelledby="uv-profile-title">
+        ${cardFrame}
+        <header><h3 id="uv-profile-title" data-v-profilename></h3><span data-v-profileword role="status"></span>
+          <button class="uv-shopclose" type="button" data-v-profileclose aria-label="Close profile" autofocus>×</button></header>
+        <div class="uv-tree-body">
+          <div class="uv-tree" data-v-profilemap role="group" aria-label="Passives"></div>
+          <div class="uv-tree-side">
+            <div class="uv-tree-earn"><h4 data-v-profilelevel></h4>
+              <span class="uv-tree-bar" aria-hidden="true"><i data-v-profilebar></i></span><span data-v-profilexp></span></div>
+            <dl data-v-profilefacts></dl><small data-v-profiledrop></small>
+            <div class="uv-profile-node" data-v-profilenode aria-live="polite"></div>
+            <button type="button" class="uv-tool" data-v-profiletrade hidden>Trade jewels</button>
+          </div>
+        </div>
+      </dialog>
       <dialog class="uv-shop uv-pack-picker" data-v-packpicker aria-labelledby="uv-picker-title">
         <header>
           <button class="uv-back" type="button" data-v-stashback>Back to stash</button>
@@ -13546,41 +14231,51 @@ void main(){
       <section class="uv-cinema uv-lobby" data-v-lobby aria-labelledby="uv-lobby-title" hidden>
         <header class="uv-pack-bar">
           <span class="uv-lobby-ways"><button type="button" class="uv-back" data-v-lobbyclose>Collection</button>
-            <button type="button" class="uv-tool" data-v-boardopen aria-haspopup="dialog">Leaderboard</button></span>
+            <button type="button" class="uv-tool" data-v-boardopen aria-haspopup="dialog">Leaderboard</button>
+            <button type="button" class="uv-tool" data-v-treeopen aria-haspopup="dialog" hidden>Passive tree</button>
+            <button type="button" class="uv-tool" data-v-gemsopen aria-haspopup="dialog" hidden>Jewels</button>
+            <button type="button" class="uv-tool" data-v-profileopen aria-haspopup="dialog">Profile</button></span>
           <h3 id="uv-lobby-title">Boss of the day</h3>
-          <dl class="uv-lobby-record" data-v-lobbyrecord></dl>
         </header>
         <div class="uv-lobby-body">
           <div class="uv-lobby-boss" data-v-lobbyboss aria-hidden="true">
             <span class="uv-raid-face"><i></i><b></b></span></div>
           <section class="uv-raid-top uv-lobby-plate" aria-label="Boss"><strong data-v-lobbyname></strong>
             <span class="uv-raid-bar" data-v-lobbyhealth aria-hidden="true"><i></i></span>
-            <span class="uv-raid-facts"><span data-v-lobbyleft></span><span class="uv-raid-loot" role="img" data-v-lobbyloot></span></span></section>
+            <span class="uv-raid-facts"><span data-v-lobbyleft></span><span class="uv-raid-time" data-v-lobbytime></span><span class="uv-raid-loot" role="img" data-v-lobbyloot></span></span></section>
           <div class="uv-lobby-panels">
-            <section class="uv-lobby-party" aria-labelledby="uv-lobby-party"><h4 id="uv-lobby-party" data-v-partytitle>Raiding with you</h4>
-              <div class="uv-party-room" data-v-partyroom hidden><span><small>Party code</small><output data-v-partyshown></output></span>
+            <section class="uv-lobby-party" aria-labelledby="uv-lobby-party"><h4 id="uv-lobby-party"><i class="uv-step" aria-hidden="true">1</i><span data-v-partytitle>Team up</span> <small data-v-partymaybe>optional</small></h4>
+              <div class="uv-party-room" data-v-partyroom hidden><span><small data-v-partykind>Party code</small><output data-v-partyshown></output></span>
                 <button type="button" class="uv-tool" data-v-partycopy>Copy</button><button type="button" class="uv-tool" data-v-partyleave>Leave</button></div>
               <ul data-v-lobbyseats></ul>
-              <p data-v-lobbyalone></p>
-              <form class="uv-party-join" data-v-partyjoin><button type="button" class="uv-button" data-v-partyopen>Open a party</button>
-                <span><input data-v-partycode maxlength="7" autocomplete="off" spellcheck="false" placeholder="Code" aria-label="Party code">
+              <button type="button" class="uv-tool uv-party-skip" data-v-partyskip hidden>Start without them</button>
+              <div class="uv-bonus" data-v-lobbyalone></div>
+              <form class="uv-party-join" data-v-partyjoin><span class="uv-party-new"><button type="button" class="uv-button" data-v-partycreate><b>Open room</b><small>Anyone can join</small></button>
+                  <button type="button" class="uv-button" data-v-partyopen><b>Private party</b><small>Friends with a code</small></button></span>
+                <button type="button" class="uv-tool uv-code-open" data-v-codeopen>I have a code</button>
+                <span data-v-codebox hidden><input data-v-partycode maxlength="7" autocomplete="off" spellcheck="false" placeholder="Code" aria-label="Party code">
                 <button type="submit" class="uv-button" data-v-partyenter>Join</button></span></form>
               <p class="uv-party-word" data-v-partyword role="status"></p>
+              <div class="uv-rooms" data-v-rooms hidden><h4>Open rooms</h4><ul data-v-roomlist></ul></div>
               <div class="uv-lobby-day" data-v-lobbyday>
                 <form class="uv-raid-name" data-v-namebox hidden><label for="uv-raid-name">Choose your name</label>
                   <span><input id="uv-raid-name" data-v-raidname maxlength="20" autocomplete="off" spellcheck="false" placeholder="Exile" aria-describedby="uv-name-hint">
                   <button type="submit" class="uv-button" data-v-namesave>Save</button></span>
-                  <small id="uv-name-hint">This is your profile name from now on. You can only set it once.</small><p data-v-nameword role="status"></p></form>
+                  <small id="uv-name-hint">Others see it with your level and cards. You can only set it once.</small><p data-v-nameword role="status"></p></form>
                 <div data-v-partytop hidden><h4>Most damage</h4><ol data-v-lobbytop></ol></div></div></section>
-            <div class="uv-lobby-go"><span data-v-lobbycount></span>
+            <div class="uv-lobby-go"><span class="uv-go-count"><i class="uv-step" aria-hidden="true">3</i><span data-v-lobbycount></span></span>
               <button type="button" class="uv-button uv-raid-go" data-v-lobbygo></button>
+              <ul class="uv-how" data-v-lobbyhow aria-label="How it works"><li><img src="rank-coins/shop-standard.png" alt=""><span>Every card is a hit</span></li>
+                <li><i class="uv-money" data-orb="exalted" aria-hidden="true"></i><span>${RAID_PAY} damage pays 1 Ex</span></li>
+                <li><img src="rank-coins/shop-eclipse.png" alt=""><span>Beat him for the loot</span></li></ul>
               <small data-v-lobbypay></small>
               <small data-v-lobbynote role="status"></small></div>
             <section class="uv-lobby-bring" aria-labelledby="uv-lobby-bring">
-              <div class="uv-lobby-head"><h4 id="uv-lobby-bring">Your packs</h4><button type="button" class="uv-tool" data-v-lobbyall></button></div>
+              <div class="uv-lobby-head"><h4 id="uv-lobby-bring"><i class="uv-step" aria-hidden="true">2</i>Choose packs</h4><button type="button" class="uv-tool" data-v-lobbyall></button></div>
               <div class="uv-lobby-packs" data-v-lobbypacks></div></section>
           </div>
         </div>
+        <button type="button" class="uv-lobby-xp" data-v-lobbyxp title="Show your profile" style="visibility:hidden"><i></i><b></b><span></span></button>
         <span class="uv-pour-cards" data-v-pourwarm aria-hidden="true"></span>
       </section>
       <section class="uv-cinema uv-packs" data-v-pack aria-label="Card pack" hidden></section>
@@ -13826,6 +14521,30 @@ void main(){
     find("lobbyopen").onclick=openLobby;
     find("lobbyclose").onclick=()=>closeLobby();
     find("boardopen").onclick=openBoard;
+    find("treeopen").onclick=openTree;
+    find("profileopen").hidden=!raidOnline();
+    find("profileopen").onclick=find("lobbyxp").onclick=()=>openProfile();
+    find("profileclose").onclick=()=>find("profile").close();
+    find("profilemap").onclick=e=>{const b=e.target.closest("[data-node],[data-socket]");if(b){profile.pick=b.dataset.node || "socket"+b.dataset.socket;paintProfile();}};
+    find("profiletrade").onclick=()=>{const name=profile.data.name;find("profile").close();if(find("board").open)find("board").close();openGems("trade",name);};
+    find("gemsopen").onclick=()=>openGems(dailyBoss?.you.trades>0?"offers":"mine");
+    find("gemsclose").onclick=()=>find("gems").close();
+    find("gems").onclose=()=>{gemSlot=-1;};
+    find("gemtabs").onclick=e=>{const {gemtab}=e.target.dataset;if(gemtab)openGems(gemtab);};
+    find("gempage").onclick=e=>gemClick(e.target.closest("button"));
+    find("gempage").onsubmit=e=>{e.preventDefault();void tradeWith(e.target.elements.player.value);};
+    find("treeout").onclick=()=>putJewel(socketAt(treePick),null);
+    dialog.addEventListener("click",e=>{
+      const link=e.target.closest?.("[data-profile]");
+      if(link){e.preventDefault();openProfile(link.dataset.profile);}
+    });
+    find("wonclose").onclick=()=>find("won").close();
+    find("treeclose").onclick=()=>find("tree").close();
+    find("treemap").onclick=e=>{const b=e.target.closest("[data-node],[data-socket]");if(b){treePick=b.dataset.node || "socket"+b.dataset.socket;paintTree();}};
+    find("treeact").onclick=()=>{
+      if(socketAt(treePick)>=0)return openGems("mine","",socketAt(treePick));
+      const {nodes}=treeMove(treePick);if(nodes)saveTree(nodes);};
+    find("treereset").onclick=()=>saveTree([]);
     find("boardopen").hidden=!raidOnline();
     find("boardclose").onclick=()=>find("board").close();
     find("boardhead").onclick=e=>{const {board}=e.target.dataset;if(board){boardRank=board;paintBoard();}};
@@ -13839,9 +14558,16 @@ void main(){
     find("lobbygo").onclick=()=>{
       if(!party || find("lobbygo").dataset.away==="true")return void raidPacks(chosenPacks());
       if(party.view.host)return void startParty();
-      tellParty({ready:!partyMine().ready,packs:partyPacks()});
+      party.ready=!partyMine().ready;
+      tellParty({ready:party.ready,packs:partyPacks(),away:false});
     };
     find("partyopen").onclick=()=>enterParty({do:"open"});
+    find("partycreate").onclick=()=>enterParty({do:"open",open:true});
+    find("partyskip").onclick=()=>startParty(true);
+    find("roomlist").onclick=e=>{
+      const code=e.target.closest("[data-room]")?.dataset.room;
+      if(code)void enterParty({do:"join",code});
+    };
     find("partyjoin").onsubmit=e=>{
       e.preventDefault();
       const code=find("partycode").value.toUpperCase().replace(/[^A-Z0-9]/g,"");
@@ -13849,6 +14575,7 @@ void main(){
       void enterParty({do:"join",code});
     };
     find("partyleave").onclick=leaveParty;
+    find("codeopen").onclick=()=>{showCode(true);find("partycode").focus();};
     find("partycopy").onclick=async()=>{
       const button=find("partycopy");
       try{await navigator.clipboard.writeText(party.view.code);button.textContent="Copied";}
@@ -14096,7 +14823,7 @@ void main(){
     function dismissLayer(event) {
       if(find("cow").open){event.preventDefault();find("cow").close();}
       else if(find("refund").open){event.preventDefault();find("refund").close();}
-      else if(find("board").open){event.preventDefault();find("board").close();}
+      else if(["won","gems","profile","tree","board"].some(name=>find(name).open)){event.preventDefault();find(["won","gems","profile","tree","board"].find(name=>find(name).open)).close();}
       else if(find("pricepanel").matches(":popover-open")){event.preventDefault();find("pricepanel").hidePopover();}
       else if(find("stashprompt").open){event.preventDefault();find("stashprompt").close();}
       else if(lobby){event.preventDefault();closeLobby();}
