@@ -40,6 +40,47 @@ internal sealed record CardResetBackup(string Name, string Digest)
         return json;
     }
 
+    // A plain file of a collection that has outgrown the browser's storage.
+    // It is replaced in one step, so a power cut leaves the one before.
+    internal const string KeptFile = "cards-kept.json";
+    static readonly object KeepLock = new();
+    internal static bool Keep(string folder, string json)
+    {
+        try
+        {
+            Validate(json);
+            var path = Path.Combine(folder, KeptFile);
+            lock (KeepLock)
+            {
+                using (var file = new FileStream(path + ".tmp", FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    file.Write(Encoding.UTF8.GetBytes(json));
+                    file.Flush(flushToDisk: true);
+                }
+                File.Move(path + ".tmp", path, overwrite: true);
+            }
+            return true;
+        }
+        catch (Exception)
+        {
+            return false; // The usual copy still stands. The next one tries again.
+        }
+    }
+
+    internal static string? ReadKept(string folder)
+    {
+        try
+        {
+            var json = File.ReadAllText(Path.Combine(folder, KeptFile));
+            Validate(json);
+            return json;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     static void Validate(string json)
     {
         using var doc = JsonDocument.Parse(json);

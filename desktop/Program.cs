@@ -2864,6 +2864,12 @@ sealed partial class TrackerWindow : Form
                 var fetched = await FetchListingOffers(hashes, lastId, overlay ? "" : name, check: check);
                 if (fetched.Rate) return new TradeLookup(RateLimited: true);
                 if (fetched.Forbidden) return new TradeLookup(Forbidden: true);
+                if (check?.Unpriced == true)
+                    return new TradeLookup(JsonSerializer.Serialize(new
+                    {
+                        name = fetched.Offers is [{ Name.Length: > 0 } first, ..] ? first.Name : name,
+                        league, listings = lastTotal, unpriced = true, url = TradeSearchUrl(league, lastId)
+                    }, JsonOut));
                 if (fetched.Offers is null || fetched.Offers.Count == 0) return null;
                 var json = ListingPayload(name, fetched.Offers, lastTotal, league, lastId, filters.Count);
                 if (overlay && searchStatus == 200)
@@ -3581,6 +3587,8 @@ sealed partial class TrackerWindow : Form
         var offers = new List<OfferRow>();
         var rootUrl = string.IsNullOrWhiteSpace(fetchRoot) ? "https://www.pathofexile.com/api/trade2/fetch/" : fetchRoot;
         var overlay = fetchRoot is null && check?.Overlay == true;
+        var read = 0;
+        var listed = false;
         for (int i = 0; i < hashes.Length; i += TradeFetchBatch)
         {
             var batch = hashes.Skip(i).Take(TradeFetchBatch).ToArray();
@@ -3599,12 +3607,21 @@ sealed partial class TrackerWindow : Form
                 return offers.Count > 0 ? (offers, false, false) : (null, true, false);
             if ((int)fetchRes.StatusCode is 401 or 403) return (null, false, true);
             if (!fetchRes.IsSuccessStatusCode) break;
-            var rows = ReadOfferRows(await ReadCheckedTradeBody(fetchRes, check), fallbackName, sacrificeQuantity, overlay);
+            var body = await ReadCheckedTradeBody(fetchRes, check);
+            var rows = ReadOfferRows(body, fallbackName, sacrificeQuantity, overlay);
             offers.AddRange(rows);
+            if (check?.CardPrice == true)
+            {
+                var page = Poe2TradeGate.CountListings(body);
+                read += page.Read;
+                listed |= page.Listed;
+            }
             if (fetchRoot is null && Poe2TradeGate.StopAfterBatch(rootUrl, check, offers.Select(row => row.Currency))) break;
         }
         if (overlay && offers.Count > Poe2TradeGate.ListingTarget)
             offers.RemoveRange(Poe2TradeGate.ListingTarget, offers.Count - Poe2TradeGate.ListingTarget);
+        if (Poe2TradeGate.NoCardPrice(check, hashes.Length, read, listed, offers.Select(row => row.Currency)))
+            check!.Unpriced = true;
         return offers.Count > 0 ? (offers, false, false) : (null, false, false);
     }
 
@@ -4070,7 +4087,7 @@ sealed partial class TrackerWindow : Form
         return type switch
         {
             "window-drag" or "window-minimize" or "window-hide" or "ui-painted" or "beta-return" or "cards-window-size" => true,
-            "cards-link" or "cards-start" or "cards-stop" or "cards-view" or "cards-backup" => true,
+            "cards-link" or "cards-start" or "cards-stop" or "cards-view" or "cards-backup" or "cards-kept" => true,
             "update-check" or "update-install" or "update-download" or "reset-local-data" => true,
             "poe2-card-index" or "poe2-card-alert" or "poe2-card-rewards" or "poe2-pack-art" or "poe2-unique-art" or "poe2-items" or "rate-status" => true,
             "icon" => Value("game") == "poe2",

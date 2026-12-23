@@ -30,7 +30,7 @@ function profile({ standalone = false, sse = null, cards = null, state } = {}) {
       }
     }
   });
-  vm.runInContext(take(shared, 'uid', 'CARD_LEDGER_KEY', 'CARD_NUMBER_KEY', 'cardSaveMark', 'cardNumbers', 'storeNumbered', 'keepCardCopy', 'newerCardCopy', 'CARD_PACK_ODDS', 'validRewardClaim', 'preservePackClaims', 'validateCardProgress',
+  vm.runInContext(shared.slice(shared.indexOf('const CARD_NUMBER_KEY'), shared.indexOf('const ninjaWait')) + take(shared, 'uid', 'CARD_LEDGER_KEY', 'CARD_PACK_ODDS', 'validRewardClaim', 'preservePackClaims', 'validateCardProgress',
     'cardsInSave', 'cardBackupSnapshot', 'readCardBackup') + '\nvar standaloneBeta = ' + standalone + ';\n' + link + restore, ctx);
   p.held = () => JSON.parse(p.cards).poe2Cards;
   return p;

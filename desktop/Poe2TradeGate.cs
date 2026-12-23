@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http;
+using System.Text.Json;
 
 namespace ExileLedger;
 
@@ -74,6 +75,8 @@ internal sealed class Poe2TradeGate
         internal bool CardPrice { get; init; }
         internal bool Overlay { get; init; }
         internal bool Deferred { get; set; }
+        // Every listing was read and none had a price a card can use.
+        internal bool Unpriced { get; set; }
         internal Action<string>? Progress { get; set; }
         internal CancellationToken Token => budget.Token;
 
@@ -141,10 +144,27 @@ internal sealed class Poe2TradeGate
         // The overlay always stops after the first batch, even if listings sold.
         if (check?.Overlay == true) return true;
         if (check?.CardPrice != true) return currencies.Any();
-        return currencies.Any(c => c.StartsWith("divine", StringComparison.OrdinalIgnoreCase) ||
+        return CardCurrency(currencies);
+    }
+
+    static bool CardCurrency(IEnumerable<string> currencies) =>
+        currencies.Any(c => c.StartsWith("divine", StringComparison.OrdinalIgnoreCase) ||
             c.StartsWith("exalt", StringComparison.OrdinalIgnoreCase) ||
             c.StartsWith("chaos", StringComparison.OrdinalIgnoreCase) ||
             c.Equals("mirror", StringComparison.OrdinalIgnoreCase));
+
+    // A failed or partial read proves nothing, so the card is tried again.
+    internal static bool NoCardPrice(Check? check, int wanted, int read, bool listed, IEnumerable<string> currencies) =>
+        check?.CardPrice == true && wanted > 0 && read == wanted && listed && !CardCurrency(currencies);
+
+    // A listing sold since the search comes back as null.
+    internal static (int Read, bool Listed) CountListings(string json)
+    {
+        using var page = JsonDocument.Parse(json);
+        if (page.RootElement.ValueKind != JsonValueKind.Object ||
+            !page.RootElement.TryGetProperty("result", out var rows) || rows.ValueKind != JsonValueKind.Array) return (0, false);
+        return (rows.GetArrayLength(), rows.EnumerateArray().Any(row => row.ValueKind == JsonValueKind.Object &&
+            row.TryGetProperty("listing", out var listing) && listing.ValueKind == JsonValueKind.Object));
     }
 
     internal void CancelChecks()

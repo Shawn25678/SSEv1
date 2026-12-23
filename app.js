@@ -4702,7 +4702,7 @@ function readBossPriceStore() {
   } catch {
     /* ignore */
   }
-  return { version: 3, leagues: {} };
+  return { version: 3, leagues: readPriceStore().leagues };
 }
 
 // Match the desktop price-cache-set limit. Trim only serialized copies.
@@ -4731,7 +4731,9 @@ function writePriceDisk(store) {
   try {
     json = priceDiskJson(store);
     if (!json) return;
-    localStorage.setItem(BOSS_PRICE_CACHE_KEY, json);
+    // SSE's own price file holds these. Another copy here takes room from Cards.
+    if (window.chrome?.webview) localStorage.removeItem(BOSS_PRICE_CACHE_KEY);
+    else localStorage.setItem(BOSS_PRICE_CACHE_KEY, json);
   } catch {
     /* quota — disk still gets a copy */
   }
@@ -4940,6 +4942,7 @@ async function hydratePriceDisk() {
     if (dump?.leagues && typeof dump.leagues === "object") catalogDiskStore = { version: 3, leagues: dump.leagues };
     const entry = selectedLeagueDump(dump?.leagues);
     if (hydrateFromDump(entry, true)) {
+      localStorage.removeItem(BOSS_PRICE_CACHE_KEY); // The price file has them.
       linkCatalogPrices();
       paintLivePrices();
       return true;
@@ -11165,9 +11168,13 @@ async function checkUniqueTrade(item,automatic,card,gap=false) {
     const priced = Number.isFinite(amount) && amount > 0 && unit;
     if (card && priced && !cardQuoteUsable({amount,unit}))
       throw new Error("Unsupported card currency");
+    // The desktop read every listing and none has a price a card can use.
+    // That is a full answer, so treat it like an item nobody sells.
+    const unpriced = card && result.unpriced === true && result.listings > 0;
+    if (unpriced && !gap) throw new Error("Unsupported card currency");
     // A failed search can come back without a query ID. Don't record an
     // empty market unless trade actually completed the search.
-    if (!priced && (result.listings > 0 || (gap && !url) || (!card && last && result.url === ""))) throw new Error("No trade response");
+    if (!priced && ((result.listings > 0 && !unpriced) || (gap && !url) || (!card && last && result.url === ""))) throw new Error("No trade response");
     bossUnidBlocked = false;
     const checkedAt = Date.now();
     if (priced) {
@@ -11178,15 +11185,16 @@ async function checkUniqueTrade(item,automatic,card,gap=false) {
           (gap && previousPrice?.checkedAt < cardPriceStart())) cardPriceRevision++;
       paint(quote);
     } else {
-      // Only a validated, all-seller zero result can take the card out of
-      // draws. Keep any earlier quote for copies the player already owns.
-      const unlisted = includeOffline && result.confirmedEmpty === true && result.listings === 0 &&
-        result.name === name && result.league === league && !!url && !result.offers?.length;
+      // Only a validated, all-seller result without a usable price can take the
+      // card out of draws. Keep any earlier quote for copies the player already owns.
+      const unlisted = includeOffline && result.league === league && !!url && !result.offers?.length &&
+        (unpriced ? result.name === name || hiddenName :
+          result.confirmedEmpty === true && result.listings === 0 && result.name === name);
       if (includeOffline && !unlisted) throw new Error("No trade response");
       const change = unlisted ? {unlisted:true,confirmDue:undefined} : gap ? {confirmDue:true} : {};
       cardTradeChecks.set(key,{...cardTradeChecks.get(key),checkedAt,...change});
       if (unlisted && !saved?.unlisted) cardPriceRevision++;
-      paint({status:"No listing", retryAt:checkedAt+(unlisted ? CARD_GAP_INTERVAL : gap ? CARD_TRADE_PAUSE : BOSS_UNID_TTL)});
+      paint({status:unpriced ? "No usable price" : "No listing", retryAt:checkedAt+(unlisted ? CARD_GAP_INTERVAL : gap ? CARD_TRADE_PAUSE : BOSS_UNID_TTL)});
     }
     saveUniqueQuotes();
   } catch (error) {
@@ -11782,8 +11790,12 @@ function restoreResetCards(recovery) {
   try {
     // A failed/partial profile reset must not overwrite a surviving save.
     if (localStorage.getItem(STORAGE_KEY) !== null || localStorage.getItem(CARD_LEDGER_KEY) !== null) throw new Error("Existing save");
-    const cards = readCardBackup(JSON.parse(recovery.json));
-    localStorage.setItem(CARD_LEDGER_KEY, JSON.stringify({ sseCardBackup: 1, poe2Cards: cards }));
+    const json = JSON.stringify({ sseCardBackup: 1, poe2Cards: readCardBackup(JSON.parse(recovery.json)) });
+    try { localStorage.setItem(CARD_LEDGER_KEY, json); }
+    catch (error) {
+      if (error?.name !== "QuotaExceededError" || !nameOutgrownSave()) throw error;
+      void keepCardCopy(json, Date.now(), true); // The game waits for it.
+    }
     return "Cards restored. Backup saved to " + recovery.path;
   } catch {
     return "Cards couldn’t be restored automatically. Your backup is in " + recovery.path;

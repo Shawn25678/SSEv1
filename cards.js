@@ -22,11 +22,18 @@ function loadCards() {
   cardsBack = null;
   return saved?.poe2Cards && typeof saved.poe2Cards === "object" ? saved.poe2Cards : undefined;
 }
-function save(clockOnly = false) {
+let cardAloneAt = 0, cardFileAt = 0;
+function save(clockOnly = false, leaving = false) {
   const json = JSON.stringify({ sseCardBackup: 1, poe2Cards: { ...state.poe2Cards, packs: timedCardPacks() } });
-  const number = storeNumbered(json, storeCards);
+  const { number, alone } = storeCardSave(json, storeCards), now = Date.now();
   // Play time alone is saved all the time and isn't worth the extra writing.
-  if (clockOnly !== true) void keepCardCopy(json, number);
+  if (clockOnly === true && !(alone && (leaving || Math.abs(now - cardAloneAt) >= 120000))) return;
+  void keepCardCopy(json, number, alone);
+  if (!alone) return;
+  cardAloneAt = now;
+  if (Math.abs(now - cardFileAt) < 600000) return;
+  cardFileAt = now;
+  window.chrome?.webview?.postMessage({ type: "cards-keep", json });
 }
 function storeCards(json) {
   try {
@@ -119,11 +126,17 @@ const answers = {
     if (cardsEnabled()) syncCardClock(true);
     return cardBackupSnapshot(state);
   },
-  replace: cards => replaceCards(cards),
-  flush() { if (cardsEnabled()) syncCardClock(true); }
+  async replace(cards) {
+    replaceCards(cards);
+    await cardCopyDone;
+  },
+  async flush() {
+    if (cardsEnabled()) syncCardClock(true);
+    await cardCopyDone;
+  }
 };
-function answer({ id, op, data }) {
-  try { sendToApp({ reply: { id, ok: true, value: answers[op](data) } }); }
+async function answer({ id, op, data }) {
+  try { sendToApp({ reply: { id, ok: true, value: await answers[op](data) } }); }
   catch (error) { sendToApp({ reply: { id, ok: false, error: String(error?.message || error) } }); }
 }
 
@@ -246,7 +259,7 @@ function hearApp(msg) {
   }
   if (msg.refresh) window.SSEVault?.refresh(...msg.refresh);
   if (msg.show !== undefined) void showCards(msg.show);
-  if (msg.ask) answer(msg.ask);
+  if (msg.ask) void answer(msg.ask);
   if (msg.reply) {
     const { id, ok, value, error } = msg.reply, wait = appAsks.get(id);
     if (!wait) return;
@@ -271,4 +284,8 @@ void newerCardCopy().then(json => {
   const waiting = early;
   early = null;
   for (const msg of waiting) hearApp(msg);
+}, error => {
+  // Never start with older cards. SSE offers to try again.
+  console.warn("The card copy could not be read", error);
+  sendToApp({ failed: true });
 });

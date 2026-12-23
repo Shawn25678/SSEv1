@@ -79,7 +79,7 @@ static class AppDataProfile
             "trade-static.json", "trade-static-poe1.json", "trade-stats.json",
             "trade-stats-poe1.json", "trade-items-poe1.json", "json-folder.txt",
             "last-backup-folder.txt", "build-folder.txt", "build-bookmarks.json",
-            "build-bookmarks.json.tmp",
+            "build-bookmarks.json.tmp", CardResetBackup.KeptFile, CardResetBackup.KeptFile + ".tmp",
         ];
         var integratedBrowser = Path.Combine(data, "poe1-browser");
         var directories = new List<string> { Path.Combine(data, "EBWebView"), integratedBrowser, Path.Combine(data, "www") };

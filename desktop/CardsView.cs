@@ -24,7 +24,8 @@ sealed partial class TrackerWindow
     // The game gets artwork, sounds and rewards. Prices, trade, settings and
     // game reading stay with SSE.
     static bool CardsMessageAllowed(string? type) => type is "cards-link" or "window-drag" or "poe2-items"
-        or "poe2-card-index" or "poe2-card-alert" or "poe2-card-rewards" or "poe2-raid" or "poe2-pack-art" or "poe2-unique-art";
+        or "poe2-card-index" or "poe2-card-alert" or "poe2-card-rewards" or "poe2-raid" or "poe2-pack-art" or "poe2-unique-art"
+        or "cards-keep" or "cards-kept";
 
     async Task StartCardsAsync()
     {
@@ -136,6 +137,19 @@ sealed partial class TrackerWindow
     // True when the message was part of the connection and is dealt with.
     bool HandleCardsMessage(string? type, string? id, JsonElement root, bool fromCards, string json)
     {
+        if (type == "cards-keep")
+        {
+            var cards = root.GetProperty("json").GetString() ?? "";
+            _ = Task.Run(() => CardResetBackup.Keep(AppDataDir(), cards));
+            return true;
+        }
+        if (type == "cards-kept")
+        {
+            if (fromCards && id is not null) _cardAsks.Add(id);
+            var kept = CardResetBackup.ReadKept(AppDataDir());
+            Reply(id ?? "", kept is not null, kept is null ? 404 : 200, kept ?? "{\"error\":\"No card file\"}");
+            return true;
+        }
         if (fromCards)
         {
             if (type == "cards-link")

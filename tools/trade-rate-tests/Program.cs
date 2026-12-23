@@ -178,8 +178,21 @@ using (var automaticCard = gate.BeginCheck(true))
     {
         Assert(!Poe2TradeGate.StopAfterBatch(fetchRoot, price, ["vaal"]), "Cards lost currency fallback");
         Assert(Poe2TradeGate.StopAfterBatch(fetchRoot, price, ["vaal", "divine"]), "Cards fetched past usable quote");
+        // Only a full read without one usable currency counts as an answer.
+        Assert(Poe2TradeGate.NoCardPrice(price, 12, 12, true, ["vaal", "chance"]), "Odd currencies were not recognised");
+        Assert(Poe2TradeGate.NoCardPrice(price, 12, 12, true, []), "Listings without a price were not recognised");
+        Assert(!Poe2TradeGate.NoCardPrice(price, 12, 10, true, ["vaal"]), "A partial read counted as an answer");
+        Assert(!Poe2TradeGate.NoCardPrice(price, 12, 12, false, []), "Sold listings counted as unpriced");
+        Assert(!Poe2TradeGate.NoCardPrice(price, 0, 0, false, []), "An empty search counted as unpriced");
+        foreach (var usable in new[] { "divine", "exalted", "chaos", "mirror" })
+            Assert(!Poe2TradeGate.NoCardPrice(price, 12, 12, true, ["vaal", usable]), usable + " was ignored");
     }
 }
+using (var ordinary = gate.BeginCheck(false))
+    Assert(!Poe2TradeGate.NoCardPrice(ordinary, 1, 1, true, ["vaal"]) && !Poe2TradeGate.NoCardPrice(null, 1, 1, true, []), "Only card checks look for this");
+Assert(Poe2TradeGate.CountListings("""{"result":[null,{"listing":{"price":null}}]}""") == (2, true), "Wrong listing count");
+Assert(Poe2TradeGate.CountListings("""{"result":[null,null]}""") == (2, false), "Sold listings were counted as listed");
+Assert(Poe2TradeGate.CountListings("""{"error":{"code":1}}""") == (0, false), "An error was counted as listings");
 Assert(gate.Status().WaitMs == 0, "Cold start");
 var start = now;
 for (int i = 0; i < 10; i++) (await gate.SendAsync("fetch", null, Send))!.Dispose();

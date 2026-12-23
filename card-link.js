@@ -28,6 +28,7 @@ function withoutCards(saved) {
   return rest;
 }
 async function moveCardsOut() {
+  await cardCopyDone;
   if (localStorage.getItem(CARD_LEDGER_KEY) !== null) return;
   const cards = cardsInSave(state);
   if (!cards) return;
@@ -59,19 +60,20 @@ async function moveCardsOut() {
 async function readCards() {
   if (cardGame.stage === "starting") await cardGame.settled;
   if (cardGame.stage === "ready") return askCards("snapshot");
-  await newerCardCopy();
-  const saved = JSON.parse(localStorage.getItem(CARD_LEDGER_KEY) || "null");
+  const copy = await newerCardCopy();
+  const saved = JSON.parse(copy ?? localStorage.getItem(CARD_LEDGER_KEY) ?? "null");
   return cardBackupSnapshot(saved || state);
 }
 async function replaceCards(cards) {
   if (cardGame.stage === "starting") await cardGame.settled;
   if (cardGame.stage === "ready") return askCards("replace", cards);
-  await newerCardCopy();
+  const copy = await newerCardCopy().catch(() => null);
   await moveCardsOut();
-  const saved = JSON.parse(localStorage.getItem(CARD_LEDGER_KEY) || "null");
+  const saved = JSON.parse(copy ?? localStorage.getItem(CARD_LEDGER_KEY) ?? "null");
   const poe2Cards = preservePackClaims(readCardBackup({ sseCardBackup: 1, poe2Cards: cards }), saved?.poe2Cards);
   const json = JSON.stringify({ sseCardBackup: 1, poe2Cards });
-  await keepCardCopy(json, storeNumbered(json, () => localStorage.setItem(CARD_LEDGER_KEY, json)));
+  const { number, alone } = storeCardSave(json, () => localStorage.setItem(CARD_LEDGER_KEY, json));
+  if (!await keepCardCopy(json, number, alone) && alone) throw new Error("The cards could not be saved");
 }
 // Save the last seconds of play time before the window closes or restarts.
 function settleCards() {

@@ -554,6 +554,36 @@ async function autoChecks() {
   assert.equal(v.window.gate.market.items.get(boots.id).divine,70);
   console.log("Confirmed empty, exclusion, restart, four-hour retry and relisting passed.");
 
+  // An item can be listed without one price a card can use. Two full
+  // answers finish the check. A listing that couldn't be read never does.
+  for(const old of [undefined,{unit:"divine",amount:9,at:now-1}]){
+    store.clear();calls.length=0;
+    store.set(cacheKey,JSON.stringify([...quoted.map(row=>({...row,at:now})),
+      ...(old?[{name:boots.name,base:boots.base,league,unique:true,...old}]:[])]));
+    const listed={league,name:boots.name,listings:4,url:good(1).url};
+    reply=listed;v=packView();v.prices.fetchedAt=now;
+    for(let i=0;i<3;i++){assert(!ready());await flush();await v.tick(300000);}
+    assert.equal(calls.length,3);assert(!v.cardUnlisted(boots));assert(!v.packTradeState(boots).looked,"An unread listing is no answer");
+    reply={...listed,unpriced:true};
+    assert(!ready());await flush();
+    assert(!ready());assert(v.packTradeState(boots).looked);assert(!v.cardUnlisted(boots));
+    assert.equal(v.packTradeState(boots).status,"No usable price");
+    assert(v.window.gate.market.items.has(boots.id),"One look must not change the draws");
+    await v.tick(300000);assert(!ready());await flush();
+    assert(calls.at(-1).includeOffline,"The second look asks every seller");
+    assert(ready(),"No usable price from any seller completes the first pass");
+    assert(v.cardUnlisted(boots) && !v.window.gate.market.items.has(boots.id));
+    assert.equal(v.cardTradeQuote(boots)?.amount,old?.amount,"An older price stays for owned copies");
+    const looks=calls.length;
+    v=packView();assert(ready());await flush();await v.tick(300000);assert(ready());await flush();
+    assert.equal(calls.length,looks,"No more five-minute retries");
+    await v.tick(4*hour);v.prices.fetchedAt=now;
+    reply=()=>({...good(calls.at(-1).name===boots.name?70:12),name:calls.at(-1).name});
+    assert(ready());await flush();await v.tick(340000);assert(ready());
+    assert(!v.cardUnlisted(boots));assert.equal(v.window.gate.market.items.get(boots.id).divine,70);
+  }
+  console.log("Listings without a usable price leave the draws, stop retrying and return with a price.");
+
   // A 429 must pause every card, including manual retries and restarts.
   store.clear();calls.length=0;
   v=packView();

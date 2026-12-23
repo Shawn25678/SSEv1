@@ -416,7 +416,7 @@
       const offer=cached || row;
       const tier=offer?.divine>0 ? bands.findIndex(min=>offer.divine>=min) : item.tier ?? null;
       // Keep catalogue entries, serials and historical sale prices. Exclude
-      // confirmed empty markets from every draw pool until a price returns.
+      // markets confirmed empty or without a usable price from every draw pool until a price returns.
       if(!row && typeof cardUnlisted==="function" && cardUnlisted(item)){
         unlisted.set(item.id,{tier,divine:offer?.divine,unlisted:true});
         continue;
@@ -476,7 +476,7 @@
     const trade=cachedTrade(item);
     const now=marketRow(item.id);
     if(pausedDrops.has(item.id))return "Drops paused";
-    if(now.unlisted)return "No listing · Currently out of packs";
+    if(now.unlisted)return "No trade price · Currently out of packs";
     const price=trade?.source || (now.divine ? marketLabel(now.divine,market.exaltedPerDivine)+" market" : "");
     const chance=specialOnly.includes(item.id)?
       packs.filter(p=>p.special && (p!==mirrorPack || market.mirror.specials.has(item.id))).map(p=>
@@ -829,7 +829,7 @@
     const trade=cachedTrade(item);
     if(offer.unavailable && !trade?.at && market.gaps.has(item)){
       const status=packTradeState(item);
-      const note=status.unlisted?"No listing":status.pending?"Checking trade…":status.blocked?"Trade blocked":
+      const note=status.unlisted?"No trade price":status.pending?"Checking trade…":status.blocked?"Trade blocked":
         window.navigator?.onLine===false?"Offline":status.queued?"Trade queued":
         status.retryAt>Date.now()?status.status+" · Retry scheduled":"Waiting for trade";
       return '<span class="uv-value-empty">'+esc(note)+'</span>';

@@ -25,7 +25,7 @@ function cardNumbers() {
   return [{ number: Number(number) || 0, mark }, { number: Number(before) || 0, mark: beforeMark }];
 }
 // Store a save with its number. If it doesn't fit, nothing has changed.
-function storeNumbered(json, store, held = cardNumbers()[0], number = Math.max(held.number + 1, Date.now())) {
+function storeNumbered(json, store, held = cardNumbers()[0], number = Math.max(held.number + 1, cardNumberLast + 1, Date.now())) {
   const before = localStorage.getItem(CARD_NUMBER_KEY);
   try { localStorage.setItem(CARD_NUMBER_KEY, [number, cardSaveMark(json), held.number, held.mark].join(" ")); }
   catch { /* No room. The save itself still counts and stays the one in use. */ }
@@ -35,7 +35,39 @@ function storeNumbered(json, store, held = cardNumbers()[0], number = Math.max(h
     else try { localStorage.setItem(CARD_NUMBER_KEY, before); } catch { /* As above. */ }
     throw error;
   }
+  cardNumberLast = number;
   return number;
+}
+// The browser's storage has a fixed size, and a very large collection outgrows
+// it. From then on the copy alone is the save. The usual save stays as it was,
+// and this names it, so it is never mistaken for the newest cards.
+const CARD_OUTGROWN_KEY = "sse-cards-outgrown";
+let cardNumberLast = 0, cardCopyWorks = false, cardsTooLong = Infinity;
+function usualSaveMark() {
+  const text = localStorage.getItem(CARD_LEDGER_KEY);
+  return text === null ? "none" : cardSaveMark(text);
+}
+function nameOutgrownSave() {
+  const mark = usualSaveMark();
+  try { localStorage.setItem(CARD_OUTGROWN_KEY, mark); }
+  catch { return cardNumbers().some(save => save.mark === mark); } // Its number does the same.
+  return true;
+}
+// Store the collection. `alone` means only the copy can hold it, so the caller
+// must write the copy. Throws when neither has room, and nothing has changed.
+function storeCardSave(json, store) {
+  if (json.length < cardsTooLong || !cardCopyWorks) {
+    try {
+      const number = storeNumbered(json, store);
+      localStorage.removeItem(CARD_OUTGROWN_KEY);
+      cardsTooLong = Infinity;
+      return { number, alone: false };
+    } catch (error) {
+      if (error?.name !== "QuotaExceededError" || !cardCopyWorks || !nameOutgrownSave()) throw error;
+      cardsTooLong = json.length;
+    }
+  }
+  return { number: Math.max(cardNumbers()[0].number + 1, cardNumberLast + 1, Date.now()), alone: true };
 }
 let cardCopies;
 function openCardCopies() {
@@ -58,11 +90,15 @@ async function cardCopy(mode, work) {
   });
 }
 // Only the newest save waits while one is being written.
-let cardCopyNext = null, cardCopyBusy = false;
-async function keepCardCopy(json, number) {
-  if (!globalThis.indexedDB) return;
-  cardCopyNext = { json, number };
-  if (cardCopyBusy) return;
+let cardCopyNext = null, cardCopyBusy = false, cardCopyDone = Promise.resolve();
+// Resolves once everything is written, with whether that worked.
+function keepCardCopy(json, number, alone = false) {
+  if (!globalThis.indexedDB) return Promise.resolve(false);
+  cardNumberLast = Math.max(cardNumberLast, number);
+  cardCopyNext = { json, number, alone };
+  return cardCopyBusy ? cardCopyDone : (cardCopyDone = writeCardCopies());
+}
+async function writeCardCopies() {
   cardCopyBusy = true;
   while (cardCopyNext !== null) {
     const next = cardCopyNext;
@@ -72,20 +108,55 @@ async function keepCardCopy(json, number) {
         store.put(next.json, "cards");
         return store.put(next.number, "number");
       });
-    } catch { /* The usual save is still there. The next one tries again. */ }
+      cardCopyWorks = true;
+    } catch {
+      // The usual save is still there. The next one tries again. Without a
+      // usual save, say so and keep trying. Nothing new is accepted meanwhile.
+      if (next.alone) {
+        if (cardCopyWorks) globalThis.showToast?.("Couldn’t save your cards. SSE is trying again.");
+        setTimeout(() => { if (!cardCopyWorks && !cardCopyBusy) void keepCardCopy(next.json, next.number, true); }, 5000);
+      }
+      cardCopyWorks = false;
+    }
   }
   cardCopyBusy = false;
+  return cardCopyWorks;
+}
+// Windows may clear the copy when the drive is almost full. A collection that
+// has only the copy is also kept as a plain file, a few minutes behind.
+async function keptCardFile() {
+  if (!window.chrome?.webview) return null;
+  try {
+    const saved = await webviewJson({ type: "cards-kept" }, 15000, "The card file took too long");
+    readCardBackup(saved);
+    return JSON.stringify(saved);
+  } catch { return null; }
 }
 // Before the collection is read: bring back the copy if it is the newer one.
-// Returns it, in case there is no room to store it as the usual save.
+// Returns it, in case there is no room to store it as the usual save. Throws
+// if the collection is only in the copy and that can't be read right now.
 async function newerCardCopy() {
   if (!globalThis.indexedDB) return null;
   let late = false;
+  const outgrown = localStorage.getItem(CARD_OUTGROWN_KEY) !== null && localStorage.getItem(CARD_OUTGROWN_KEY) === usualSaveMark();
   const read = async () => {
     const text = localStorage.getItem(CARD_LEDGER_KEY), known = cardNumbers();
     const held = text === null ? { number: 0 } : known.find(save => save.mark === cardSaveMark(text));
-    const number = await cardCopy("readonly", store => store.get("number")).catch(() => 0) || 0;
+    const number = await cardCopy("readonly", store => store.get("number")).then(value => {
+      cardCopyWorks = true;
+      return value;
+    }).catch(error => { if (outgrown) throw error; }) || 0;
     if (late || localStorage.getItem(CARD_LEDGER_KEY) !== text) return null;
+    cardNumberLast = Math.max(cardNumberLast, number);
+    if (outgrown && !(number && held && number <= held.number)) {
+      const copy = number ? await cardCopy("readonly", store => store.get("cards")) : null;
+      let json = null;
+      try { readCardBackup(JSON.parse(copy)); json = copy; }
+      catch { json = await keptCardFile(); }
+      if (late) return null;
+      if (json !== null) cardsTooLong = json.length;
+      return json;
+    }
     if (!held) {
       // From an older version. Give it the highest number.
       storeNumbered(text, () => {}, {}, Math.max(known[0].number + 1, number + 1, Date.now()));
@@ -96,11 +167,22 @@ async function newerCardCopy() {
     readCardBackup(JSON.parse(json));
     if (late || localStorage.getItem(CARD_LEDGER_KEY) !== text) return null;
     try { storeNumbered(json, () => localStorage.setItem(CARD_LEDGER_KEY, json), held, number); }
-    catch { /* No room. The game still plays on with it. */ }
+    catch (error) {
+      // No room. The game still plays on with it. SSE may have stopped before
+      // the browser wrote down that the copy is the save, so say it again.
+      if (error?.name === "QuotaExceededError" && nameOutgrownSave()) cardsTooLong = json.length;
+    }
     return json;
   };
-  try { return await Promise.race([read(), new Promise(resolve => setTimeout(() => { late = true; resolve(null); }, 10000))]); }
-  catch { return null; }
+  const slow = new Promise((resolve, reject) => setTimeout(() => {
+    late = true;
+    if (outgrown) reject(new Error("The card copy took too long")); else resolve(null);
+  }, outgrown ? 60000 : 10000));
+  try { return await Promise.race([read(), slow]); }
+  catch (error) {
+    if (outgrown) throw error;
+    return null;
+  }
 }
 
 const ninjaWait = new Map();
