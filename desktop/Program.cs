@@ -1127,6 +1127,11 @@ sealed partial class TrackerWindow : Form
         var msg = message.ToInt32();
         if (msg is not (0x100 or 0x101 or 0x104 or 0x105))
             return CallNextHookEx(_keyboardHook, code, message, data);
+        if (msg is 0x101 or 0x105)
+        {
+            if (key.Key is 0x12 or 0xA4) _leftAltLetGo = true;
+            else if (key.Key == 0xA5) _rightAltLetGo = true;
+        }
         uint modifiers = 0;
         if ((GetAsyncKeyState(0x12) & 0x8000) != 0) modifiers |= 1;
         if ((GetAsyncKeyState(0x11) & 0x8000) != 0) modifiers |= 2;
@@ -1322,6 +1327,43 @@ sealed partial class TrackerWindow : Form
         keybd_event(vkControl, 0, keyUp, 0);
     }
 
+    // The player's own fingers left Alt while SSE was holding it up.
+    bool _leftAltLetGo, _rightAltLetGo;
+
+    // PoE 2 can miss a copy that is pressed and gone within one frame, or still
+    // see Alt held. This one keeps Alt up and C down long enough to be noticed.
+    async Task SlowPriceCopyAsync()
+    {
+        const uint extendedKey = 0x0001;
+        const uint keyUp = 0x0002;
+        static bool Down(Keys key) => (GetAsyncKeyState((int)key) & 0x8000) != 0;
+        static void Send(params (Keys key, uint flags)[] keys) =>
+            SendInput((uint)keys.Length, keys.Select(k => new InputEvent
+            {
+                Type = 1, Data = new() { Keyboard = new() { VirtualKey = (ushort)k.key, Flags = k.flags } }
+            }).ToArray(), Marshal.SizeOf<InputEvent>());
+
+        bool leftAlt = Down(Keys.LMenu), rightAlt = Down(Keys.RMenu);
+        _leftAltLetGo = _rightAltLetGo = false;
+        if (leftAlt) Send((Keys.LMenu, keyUp));
+        if (rightAlt) Send((Keys.RMenu, extendedKey | keyUp));
+        await Task.Delay(35);
+        if (FocusedGame() == "poe2")
+        {
+            // Ctrl goes with C in one go. C alone opens a panel in the game.
+            var ctrl = Down(Keys.ControlKey);
+            if (ctrl) Send((Keys.C, 0));
+            else Send((Keys.ControlKey, 0), (Keys.C, 0));
+            await Task.Delay(35);
+            if (ctrl) Send((Keys.C, keyUp));
+            else Send((Keys.C, keyUp), (Keys.ControlKey, keyUp));
+            await Task.Delay(20);
+        }
+        // Only what is still held goes back down, or Alt would stay stuck.
+        if (leftAlt && !_leftAltLetGo) Send((Keys.LMenu, 0));
+        if (rightAlt && !_rightAltLetGo) Send((Keys.RMenu, extendedKey));
+    }
+
     static bool SendAltPriceCopy()
     {
         const uint extendedKey = 0x0001;
@@ -1426,8 +1468,17 @@ sealed partial class TrackerWindow : Form
             else SendCtrlC();
             if (priceCheck && _overlayInitialization is null) _ = WarmPriceOverlayAsync();
             var text = before ?? "";
+            var again = priceCheck && _focusedGame == "poe2";
             for (var i = priceCheck ? -1 : 0; i < 12; i++)
             {
+                if (again && i == 4)
+                {
+                    // Nothing came. Press it once more, slower, and wait as long again.
+                    again = false;
+                    if (FocusedGame() != "poe2") return;
+                    await SlowPriceCopyAsync();
+                    i = 0;
+                }
                 // Check quickly for a fresh copy, then keep the usual retry schedule.
                 await Task.Delay(i == -1 ? 15 : priceCheck && i == 0 ? 30 : 45);
                 var now = ReadClipboardText();
