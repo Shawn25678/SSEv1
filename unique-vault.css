@@ -798,36 +798,37 @@
 #unique-vault .uv-gauge small {left:9px}
 #unique-vault .uv-gauge b {right:9px;font-variant-numeric:tabular-nums}
 #unique-vault .uv-gauge[data-on] i {border-color:#fff;box-shadow:0 0 14px 3px var(--el)}
-#unique-vault .uv-raid-bars {display:flex;justify-content:center;gap:12px;margin-top:9px}
-#unique-vault .uv-raid-bars:empty {display:none}
-#unique-vault .uv-raid-bars .uv-gauge {flex:0 1 178px;min-width:0}
+/* One slim line right under her health: stun, the elements, what is on her. From
+   the left, so nothing moves when a debuff comes or goes. */
+#unique-vault .uv-raid-status {display:flex;align-items:center;gap:6px;height:20px;margin-top:6px}
+#unique-vault .uv-raid-status .uv-gauge {flex:0 1 82px;min-width:56px;height:20px;font-size:13px;line-height:20px}
+#unique-vault .uv-raid-status .uv-gauge i {left:19px;border-width:1px;outline-width:1px;box-shadow:none}
+#unique-vault .uv-raid-status .uv-gauge img {position:absolute;left:0;top:0;width:20px;height:20px;box-sizing:border-box;border:1px solid var(--el);background:#0a0708}
+#unique-vault .uv-raid-status .uv-gauge small {left:0;width:1px;overflow:hidden;opacity:0}
+#unique-vault .uv-raid-status .uv-gauge b {left:20px;right:0;text-align:center}
+#unique-vault .uv-raid-status .uv-gauge[data-on] i {border-color:#fff;box-shadow:0 0 9px 1px var(--el)}
+#unique-vault .uv-raid-bars {display:contents}
 #unique-vault .uv-raid-bars .uv-gauge[data-element=cold] {--el:#1f9ff0}
 #unique-vault .uv-raid-bars .uv-gauge[data-element=fire] {--el:#f0641a}
 #unique-vault .uv-raid-bars .uv-gauge[data-element=lightning] {--el:#8a72ff}
-#unique-vault .uv-raid-bars img {position:absolute;left:2px;top:2px;width:20px;height:20px}
-#unique-vault .uv-raid-bars img~small {left:28px}
 #unique-vault .uv-raid-bars [data-spent] {opacity:.5}
-/* The stun bar, right under her health and clearly smaller than it. The mark is
-   where she is primed. */
-#unique-vault .uv-raid-stun {--el:#d9a520;width:60%;height:16px;margin:7px auto 0;font-size:12px;line-height:16px}
-#unique-vault .uv-raid-stun i {border-width:1px}
-#unique-vault .uv-raid-stun s {position:absolute;left:70%;top:0;bottom:0;width:2px;background:#fff;box-shadow:0 0 0 1px #000}
+/* The mark on the stun bar is where she is primed. */
+#unique-vault .uv-raid-stun {--el:#d9a520}
+#unique-vault .uv-raid-stun s {position:absolute;left:70%;top:0;bottom:0;width:1px;background:#fff;box-shadow:0 0 0 1px #0008}
 #unique-vault .uv-raid-stun[data-primed] {--el:#ffc62b}
-#unique-vault .uv-raid-stun[data-primed] i {border-color:#fff2c0;box-shadow:0 0 12px 2px #ffc62b}
+#unique-vault .uv-raid-stun[data-primed] i {border-color:#fff2c0;box-shadow:0 0 9px 1px #ffc62b}
 #unique-vault .uv-raid-stun[data-on] s {opacity:0}
-/* What is on her now. */
-#unique-vault .uv-raid-debuffs {display:flex;justify-content:center;gap:10px;min-height:64px;margin:10px 0 0;padding:0;list-style:none;transition:opacity .14s}
+#unique-vault .uv-raid-debuffs {display:flex;gap:4px;margin:0;padding:0;list-style:none;transition:opacity .14s}
 #unique-vault .uv-raid-debuffs[data-away] {opacity:0}
-#unique-vault .uv-raid-debuffs li {display:grid;justify-items:center;gap:0;width:76px;color:color-mix(in srgb,var(--el) 45%,#fff);font:700 14px/1 var(--uv-text,sans-serif)}
-#unique-vault .uv-raid-debuffs span {position:relative;display:block;width:40px;height:40px;box-sizing:border-box;overflow:hidden;border:2px solid var(--el);background:color-mix(in srgb,var(--el) 35%,#0b0708);box-shadow:0 1px 6px #000}
+#unique-vault .uv-raid-debuffs li[hidden],#unique-vault .uv-raid-debuffs small {display:none}
+#unique-vault .uv-raid-debuffs span {position:relative;display:block;width:22px;height:22px;box-sizing:border-box;overflow:hidden;border:1px solid var(--el);background:color-mix(in srgb,var(--el) 35%,#0b0708);box-shadow:0 0 0 1px #050304}
 #unique-vault .uv-raid-debuffs img {display:block;width:100%;height:100%}
 #unique-vault .uv-raid-debuffs u {position:absolute;inset:0;background:#000a;transform:scaleY(0);transform-origin:50% 0}
-#unique-vault .uv-raid-debuffs b {position:absolute;right:2px;bottom:1px;font:700 14px/1 var(--uv-text,sans-serif);color:#fff}
-#unique-vault .uv-raid-debuffs small {font:inherit;line-height:20px;padding:0 5px;white-space:nowrap;background:#0a0708e0}
+#unique-vault .uv-raid-debuffs b {position:absolute;right:1px;bottom:0;font:700 12px/1 var(--uv-text,sans-serif);color:#fff;text-shadow:0 0 2px #000,0 0 3px #000}
 #unique-vault .uv-raid-shout {position:absolute;left:50%;top:36%;transform:translate(-50%,-50%);z-index:1;opacity:0;pointer-events:none;white-space:nowrap;
   font:700 clamp(34px,7.4cqh,62px)/1 var(--uv-display);color:color-mix(in srgb,var(--el) 55%,#fff);text-shadow:0 0 4px #000,0 3px 6px #000,0 0 30px var(--el)}
 /* Your passives, at the foot of the fight. */
-#unique-vault .uv-raid-foot {position:absolute;left:300px;right:300px;bottom:14px;z-index:1;display:grid;gap:10px;justify-items:center}
+#unique-vault .uv-raid-foot {--beside:clamp(228px,calc(19cqw + 38px),300px);position:absolute;left:var(--beside);right:var(--beside);bottom:14px;z-index:1;display:grid;gap:10px;justify-items:center}
 /* Everyone's health, and what her attacks do to it. */
 #unique-vault .uv-raid-lives {display:flex;width:100%;align-items:end;justify-content:center;gap:14px}
 #unique-vault .uv-raid-lives:empty {display:none}
@@ -847,7 +848,7 @@
 #unique-vault .uv-hp i>* {position:absolute;inset:0;transform-origin:0 50%}
 #unique-vault .uv-hp s {background:linear-gradient(#f0993c,#b8560f);transition:transform .55s .4s ease-in}
 #unique-vault .uv-hp u {background:linear-gradient(#ff8a6a,#d3281f 46%,#971312 54%,#6f0b0c);transition:transform .14s ease-out}
-#unique-vault .uv-hp b {padding-left:6px;display:grid;place-items:center;font:700 13px/1 var(--uv-text,sans-serif);color:#fff;font-variant-numeric:tabular-nums;text-shadow:0 0 2px #000,0 0 3px #000,0 1px 2px #000}
+#unique-vault .uv-hp b {padding-left:4px;white-space:nowrap;display:grid;place-items:center;font:700 13px/1 var(--uv-text,sans-serif);color:#fff;font-variant-numeric:tabular-nums;text-shadow:0 0 2px #000,0 0 3px #000,0 1px 2px #000}
 #unique-vault .uv-hp[data-you] b {font-size:18px}
 #unique-vault .uv-hp em {position:absolute;right:4px;bottom:calc(100% + 1px);opacity:0;pointer-events:none;font:700 17px/1 var(--uv-text,sans-serif);color:#ff9a80}
 #unique-vault .uv-hp[data-you] em {right:2px;bottom:38px;font-size:28px}
@@ -865,18 +866,25 @@
 #unique-vault .uv-raid-down {position:absolute;inset:0;z-index:1;opacity:0;pointer-events:none;display:grid;place-content:end center;gap:4px;padding-bottom:clamp(84px,17cqh,150px);text-align:center;background:radial-gradient(ellipse at 50% 42%,transparent 38%,#5a0808a8)}
 #unique-vault .uv-raid-down strong {font:700 clamp(30px,6cqh,52px)/1 var(--uv-display);color:#ff8d78;text-shadow:0 0 4px #000,0 3px 8px #000}
 #unique-vault .uv-raid-down span {min-height:24px;font:600 18px/24px var(--uv-text,sans-serif);color:#f1dcc0;text-shadow:0 0 3px #000,0 1px 3px #000}
-#unique-vault .uv-raid-passives {display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin:0;padding:0;list-style:none}
-#unique-vault .uv-raid-passives li {display:flex;align-items:center;gap:6px;height:34px;box-sizing:border-box;padding:0 9px 0 5px;background:#120b09e0;border:1px solid #5d4126;color:#b9a27f;font:600 14px/1 var(--uv-text,sans-serif);white-space:nowrap}
-#unique-vault .uv-raid-passives li[data-by] {border-color:#4f7ea8}
-#unique-vault .uv-raid-passives li[data-on] {border-color:#e0a24a;color:#ffe2a0}
-#unique-vault .uv-raid-passives li[data-now] {border-color:#ffd183;color:#fff0cf;box-shadow:0 0 12px #e0a24a8a}
-#unique-vault .uv-raid-passives li[data-now] b {width:auto;min-width:40px}
-#unique-vault .uv-raid-passives .uv-passive {flex:none;width:26px;height:26px}
-#unique-vault .uv-raid-passives li:not([data-on]) .uv-passive {opacity:.6}
-#unique-vault .uv-raid-passives b {width:40px;text-align:left;font-variant-numeric:tabular-nums}
-#unique-vault .uv-raid-passives[data-many=true] span {display:none}
-#unique-vault .uv-raid-passives[data-many=true] li {padding-right:4px}
-#unique-vault .uv-raid-passives[data-many=true] b {width:34px}
+#unique-vault .uv-raid-buffs {position:relative;display:flex;align-items:center;justify-content:center;gap:6px;max-width:100%}
+#unique-vault .uv-raid-buffs[hidden] {display:none}
+/* One line. Icons that don't fit wrap below it, out of sight. */
+#unique-vault .uv-raid-passives {display:flex;flex-wrap:wrap;justify-content:center;gap:4px;height:28px;margin:0;padding:0;overflow:hidden;list-style:none}
+#unique-vault .uv-raid-passives li {position:relative;display:none;align-items:center;gap:4px;height:28px;min-width:28px;box-sizing:border-box;border:1px solid #a87a3d;background:#120b09;color:#ffe2a0;font:700 13px/1 var(--uv-text,sans-serif);white-space:nowrap}
+#unique-vault .uv-raid-passives li:is([data-slot][data-on],[data-now]) {display:flex}
+#unique-vault .uv-raid-passives li[data-by] {border-color:#6fa3d0}
+#unique-vault .uv-raid-passives li[data-now] {order:-1;padding-right:6px;border-color:#ffd183;color:#fff0cf;box-shadow:inset 0 0 8px #e0a24a8a}
+#unique-vault :is(.uv-raid-passives,.uv-raid-bufflist) :is(.uv-passive,.uv-gem) {flex:none;width:26px;height:26px}
+#unique-vault .uv-raid-passives li:not([data-now]) b {position:absolute;right:1px;bottom:0;font-size:12px;font-variant-numeric:tabular-nums;text-shadow:0 0 2px #000,0 0 2px #000,0 1px 2px #000,0 0 3px #000}
+#unique-vault .uv-raid-buffs>button {flex:none;height:28px;padding:0 8px;border:1px solid #5d4126;background:#120b09e0;color:#d9bf94;font:600 13px/1 var(--uv-text,sans-serif);cursor:pointer}
+#unique-vault .uv-raid-buffs>button[aria-expanded=true] {border-color:#ffd183;color:#fff0cf}
+#unique-vault .uv-raid-bufflist {position:absolute;left:50%;bottom:100%;z-index:3;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px 14px;width:min(660px,calc(100cqw - 40px));max-height:min(420px,56cqh);box-sizing:border-box;margin:0;padding:10px 12px;overflow:auto;transform:translateX(-50%);list-style:none;border:1px solid #8a6233;background:#0d0807f5;box-shadow:0 6px 24px #000c}
+#unique-vault .uv-raid-bufflist[hidden] {display:none}
+#unique-vault .uv-raid-bufflist li {display:flex;align-items:center;gap:7px;min-width:0;height:28px;color:#a8947a;font:600 14px/1.2 var(--uv-text,sans-serif)}
+#unique-vault .uv-raid-bufflist li:not([data-on],[data-now]) :is(.uv-passive,.uv-gem) {opacity:.55}
+#unique-vault .uv-raid-bufflist li:is([data-on],[data-now]) {color:#ffe2a0}
+#unique-vault .uv-raid-bufflist span {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#unique-vault .uv-raid-bufflist b {font-variant-numeric:tabular-nums}
 #unique-vault .uv-raid-top {position:absolute;left:50%;top:14px;width:min(560px,46%);transform:translate(-50%,0);opacity:0;z-index:1;text-align:center;color:#e6d1ab;text-shadow:0 1px 3px #000,0 0 8px #000}
 #unique-vault .uv-raid-top strong {display:block;margin-bottom:6px;font:500 clamp(19px,3.4cqh,27px)/1.2 Georgia,serif;color:#fff0d0}
 #unique-vault .uv-raid-bar {display:block;position:relative;height:13px;overflow:hidden;background:#120807;border:1px solid #a9773f;box-shadow:0 0 0 2px #0c0705,0 2px 9px #000}

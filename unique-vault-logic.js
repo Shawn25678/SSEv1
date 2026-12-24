@@ -380,11 +380,13 @@
   // Jewels go into the six sockets around the tree. Each opens with a passive
   // beside it. The numbers of a stat add up, but a special one works once.
   const JEWELS=Object.freeze({
-    ruby:{power:[3,8],big:[2,5],holo:[1,2]},
-    emerald:{crit:[1,4],twice:[1,4],echo:[1,3]},
-    sapphire:{pay:[3,6],friend:[1,3],find:[1,2]}
+    ruby:{power:[3,8],big:[2,5],holo:[1,2],heavy:[15,30],stun:[6,12]},
+    emerald:{crit:[1,4],twice:[1,4],echo:[1,3],savage:[5,10],swift:[15,30]},
+    sapphire:{pay:[4,6],friend:[2,3],find:[1,2],life:[5,10],armour:[2,5]}
   });
-  const JEWEL_SPECIALS=Object.freeze({opener:1,finisher:1,chain:1,pure:25,rainbow:40,small:50,triple:1,golden:1,lucky:1});
+  const JEWEL_SPECIALS=Object.freeze({opener:1,finisher:1,chain:1,pure:25,rainbow:40,small:50,triple:1,golden:1,lucky:1,fury:5,bounty:3,stand:1,prospect:1,prism:10});
+  // Some jewels help the first or the last cards of a pack.
+  const JEWEL_CARDS=3;
   const TREE_SOCKETS=TREE_PACKS.map((id,i)=>[id+5,TREE_PACKS[(i+1)%TREE_PACKS.length]+3]);
   const socketOpen=(i,tree)=>TREE_SOCKETS[i].some(id=>tree.includes(id));
   const jewelSum=(key,jewels)=>jewels.reduce((n,{stats})=>Object.hasOwn(JEWEL_SPECIALS,key)?Math.max(n,stats[key] || 0):n+(stats[key] || 0),0);
@@ -394,6 +396,8 @@
   const jewelWorth=(key,n,newer=true)=>n*(JEWEL_PAY[key] || newer && JEWEL_TIMES[key] || 1);
   const JEWEL_WORDS=Object.freeze({power:n=>n+"% increased Damage",big:n=>"Adds "+n+" Damage to special foils and cards worth at least a Divine Orb",holo:n=>"Adds "+n+" Damage to Holofoil cards",
     crit:n=>"+"+n+"% to Critical Hit Chance",twice:n=>"+"+n+"% chance to Hit twice",echo:n=>"Packs have "+n+"% chance for all their cards to Hit twice",
+    heavy:n=>n+"% increased Damage with the last 3 cards of each pack",stun:n=>n+"% increased Stun Buildup",savage:n=>n+"% more Damage with Critical Hits",swift:n=>n+"% increased Damage with the first 3 cards of each pack",
+    life:n=>n+"% increased maximum Life",armour:n=>n+"% less Damage taken from Boss Attacks",
     pay:n=>n+"% increased Exalted Orbs from all packs",friend:n=>n+"% increased Exalted Orbs per Ally in your Party",find:n=>"+"+n+"% chance to find a Jewel per 1,000 Damage dealt"});
   // A rare jewel is named after its special stat.
   const JEWEL_POWERS=Object.freeze({
@@ -405,7 +409,16 @@
     small:["Lone Wolf","50% increased Damage if you bring at most 5 packs"],
     triple:["Triple Tap","Cards that would Hit twice Hit 3 times instead"],
     golden:["Gold Vein","Gain 5 Exalted Orbs per Critical Hit"],
-    lucky:["Second Sight","Critical Hit Chance is Lucky (rolled twice, best result counts)"]});
+    lucky:["Second Sight","Critical Hit Chance is Lucky (rolled twice, best result counts)"],
+    fury:["Rising Fury","Each card deals 5% increased Damage per card before it in the pack"],
+    bounty:["Overflow","All packs have 3% chance to drop an additional sealed pack"],
+    stand:["Last Stand","The first Boss Attack that would put you Down leaves you at 30% of maximum Life"],
+    prospect:["Prospector","Jewels you find are Rare twice as often"],
+    prism:["Prismatic","10% increased Damage per different type of Jewel in your sockets"]});
+  // What each kind is about, and what a jewel without a special stat is called:
+  // after the first of its stats.
+  const JEWEL_THEMES=Object.freeze({ruby:"Raw Damage and Stun",emerald:"Critical and repeated Hits",sapphire:"Rewards and defence",diamond:"Mixes all three types"});
+  const JEWEL_NAMES=Object.freeze({power:"Brutal",big:"Crushing",holo:"Gleaming",heavy:"Heavy",stun:"Stunning",crit:"Keen",twice:"Quick",echo:"Echoing",savage:"Vicious",swift:"Swift",pay:"Wealthy",friend:"Generous",find:"Seeking",life:"Sturdy",armour:"Armoured"});
   // A jewel as the server or a save gives it. Anything strange is left out.
   function readJewel(jewel){
     if(!jewel || typeof jewel!=="object" || !(jewel.kind==="diamond" || Object.hasOwn(JEWELS,jewel.kind)) || !jewel.stats || typeof jewel.stats!=="object")return null;
@@ -451,8 +464,8 @@
     const rule={crit:sum("crit")+mixed,times:2+sum("multi"),lucky:sum("lucky"),sure:sum("sure"),twice:sum("twice"),ramp:sum("ramp"),
       swarm:(counts[id] || 0)>=SWARM?sum("swarm"):0,shock:sum("shock"),moon:sum("moon"),echo:sum("echo"),poison:any("poison"),cold:any("cold"),fire:any("fire"),lightning:any("lightning"),chaos:any("chaos"),bleed:any("bleed"),savage:sum("savage"),
       blight:any("blight"),bitter:any("bitter"),storm:any("storm"),spark:any("spark"),burning:any("burning"),fester:any("fester"),
-      big:sum("big"),holo:sum("holo"),opener:sum("opener"),finisher:own("finisher"),chain:own("chain"),triple:own("triple"),
-      power:sum("power")+(kinds.length===1?own("pure"):0)+(kinds.length>=4?own("rainbow"):0)+(packs<=5?own("small"):0)};
+      big:sum("big"),holo:sum("holo"),opener:sum("opener"),finisher:own("finisher"),chain:own("chain"),triple:own("triple"),heavy:own("heavy"),swift:own("swift"),fury:own("fury"),
+      power:sum("power")+(kinds.length===1?own("pure"):0)+(kinds.length>=4?own("rainbow"):0)+(packs<=5?own("small"):0)+own("prism")*new Set(jewels.map(j=>j.kind)).size};
     return Object.entries(rule).some(([key,n])=>n && key!=="times")?{...rule,...(newer?{exact:true}:{})}:null;
   }
   // The character sheet: what a player has for one kind of pack, from the same
@@ -463,12 +476,12 @@
     const works=worksFor(id,tree),whole=[...new Set([...TREE_PACKS.flatMap(p=>takenIn(p,tree)),...generalIn(tree)])],own=CLASS_NODES.filter(node=>tree.includes(node.id)),has=n=>own.some(node=>node.id===n),chance=n=>Math.max(0,Math.min(100,n));
     const from=(keys,list=works,...more)=>[...list.filter(node=>keys.some(key=>node[key] || node.each?.[key])),...own.filter(node=>more.includes(node.id)),...jewels.filter(({stats})=>keys.some(key=>stats[key]))];
     const luck=chance(rule.crit)/100,find=drops?drops.chance+(tree.includes("hunter")?drops.hunter:0)+jewelWorth("find",jewelSum("find",jewels),newer):0;
-    return {power:{n:rule.power,from:from(["power"])},crit:{n:100*(rule.lucky?1-(1-luck)**2:luck),from:from(["crit","lucky"])},critDamage:{n:rule.times*(1+rule.savage/100),from:from(["multi","savage"])},
+    return {power:{n:rule.power,from:from(["power","prism"])},crit:{n:100*(rule.lucky?1-(1-luck)**2:luck),from:from(["crit","lucky"])},critDamage:{n:rule.times*(1+rule.savage/100),from:from(["multi","savage"])},
       twice:{n:chance(rule.twice),triple:!!rule.triple,from:from(["twice","triple"])},echo:{n:chance(rule.echo),from:from(["echo"])},holo:{n:rule.holo,from:from(["holo"])},big:{n:rule.big,from:from(["big"])},
-      stun:{n:any("stun"),from:from(["stun"],whole)},focus:{n:any("focus"),from:from(["focus"],whole)},elements:whole.filter(node=>node.element),
-      health:{n:playerHealth(10,tree,base),from:from(["life"],whole)},guard:{n:100*(1-(1-any("armour")/100)*(has("warlord4")?.8:1)*(has("diviner5")?.6:1)),from:from(["armour"],whole,"warlord4","diviner5")},
+      stun:{n:any("stun")+jewelSum("stun",jewels),from:from(["stun"],whole)},focus:{n:any("focus"),from:from(["focus"],whole)},elements:whole.filter(node=>node.element),
+      health:{n:playerHealth(10,tree,base,jewels),from:from(["life"],whole)},guard:{n:100*(1-(1-Math.min(75,any("armour")+jewelSum("armour",jewels))/100)*(has("warlord4")?.8:1)*(has("diviner5")?.6:1)),from:from(["armour"],whole,"warlord4","diviner5")},
       dodge:{n:has("duelist2")?35:0,from:from([],[],"duelist2")},up:{n:any("wind") || has("warlord5")?50:0,from:from(["wind"],whole,"warlord5")},
-      pay:{n:alone.pay,from:from(["pay"],works.filter(node=>node.pay))},friend:{n:friend.pay-alone.pay,from:[...from(["friend"]),...works.filter(node=>node.each?.pay)]},luck:{n:alone.luck,from:from(["luck"],works.filter(node=>node.luck))},jackpot:{n:alone.jackpot,from:from(["jackpot"])},critEx:{n:alone.critEx,from:from(["critEx","golden"])},
+      pay:{n:alone.pay,from:from(["pay"],works.filter(node=>node.pay))},friend:{n:friend.pay-alone.pay,from:[...from(["friend"]),...works.filter(node=>node.each?.pay)]},luck:{n:alone.luck,from:from(["luck","bounty"],works.filter(node=>node.luck))},jackpot:{n:alone.jackpot,from:from(["jackpot"])},critEx:{n:alone.critEx,from:from(["critEx","golden"])},
       dice:{n:alone.dice,from:from(["dice"])},divines:{n:alone.divines,from:from(["gift"])},find:{n:find,from:[...(tree.includes("hunter")?[HUNTER]:[]),...from(["find"],[])]},role:classOf(tree),taken:own};
   }
   // The rolls come from the raid's own id and the cards in the pack, so the
@@ -490,6 +503,8 @@
     if(!rule)return cards.map(({level})=>({damage:power*HITS[level-1]}));
     const roll=packRolls(raid,id,cards),big=cards.filter(c=>c.level===3).length;
     const {moon,echo}=packEffects(raid,id,cards,rule),all=(1+(moon?rule.moon/100:0))*(echo?2:1)*(1+rule.power/100);
+    // Some jewels help the first or the last cards of a pack.
+    const place=i=>1+((i<JEWEL_CARDS?rule.swift:0)+(i>=cards.length-JEWEL_CARDS?rule.heavy:0))/100;
     let last=false,venom=0,ice=0,wounds=0,withered=0,sparked=false,rest=0;
     return cards.map(({level},i)=>{
       const base=HITS[level-1]+rule.swarm+(rule.ramp?Math.floor(i/rule.ramp):0)+(big>(level===3?1:0)?rule.shock:0)+(level===3?rule.big:level===2?rule.holo:0);
@@ -516,7 +531,7 @@
       if(cast && element==="fire" && rule.burning){wounds=WOUNDS;also.push("burning");}
       sparked=!!rule.spark && element==="lightning" && did;
       // What rounding leaves of one card counts for the next one.
-      const exact=power*(base+extra)*(crit?rule.times:1)*(twice?rule.triple?3:2:1)*(rule.finisher && i===cards.length-1?3:1)*all*status+rest,damage=Math.floor(exact+1e-6);
+      const exact=power*(base+extra)*(crit?rule.times:1)*(twice?rule.triple?3:2:1)*(rule.finisher && i===cards.length-1?3:1)*all*status*place(i)*(1+rule.fury*i/100)+rest,damage=Math.floor(exact+1e-6);
       if(rule.exact)rest=Math.max(0,exact-damage);
       return {damage,...(crit?{crit}:{}),...(twice?{twice}:{}),...(element?{element}:{}),...(cast?{cast}:{}),...(also.length?{also}:{})};
     });
@@ -561,7 +576,7 @@
     });
   }
   // Your health in a raid, from the packs you bring. The server counts the same.
-  const playerHealth=(packs,tree=[],base=200)=>Math.round((base+20*Math.sqrt(packs))*(1+anywhere(tree)("life")/100));
+  const playerHealth=(packs,tree=[],base=200,jewels=[])=>Math.round((base+20*Math.sqrt(packs))*(1+(anywhere(tree)("life")+jewelSum("life",jewels))/100));
   const raidDamageOf=box=>box?.item && Number.isSafeInteger(box.raid) && box.raid>0 && box.raid<=100000?box.raid:0;
   // Hurting a boss pays 1 Exalted Orb for every 10 damage. The pay is saved
   // with the damage, so raids fought before it existed stay as they were.
@@ -583,7 +598,7 @@
   const payLimit=(id,price)=>price>0?Math.floor(price*(id==="mirror"?.1:.25)):Infinity;
   const raidBonus=(others,id,tree=[],jewels=[])=>{
     const n=Math.max(0,Math.min(PARTY_FRIENDS,Math.floor(others) || 0)),sum=read=>worksFor(id,tree).reduce((all,node)=>all+(read(node) || 0),0);
-    return {pay:PARTY_PAY*n+jewelWorth("pay",jewelSum("pay",jewels))+n*jewelWorth("friend",jewelSum("friend",jewels))+sum(node=>(node.pay || 0)+n*(node.each?.pay || 0)),luck:PARTY_LUCK*n+sum(node=>(node.luck || 0)+n*(node.each?.luck || 0)),
+    return {pay:PARTY_PAY*n+jewelWorth("pay",jewelSum("pay",jewels))+n*jewelWorth("friend",jewelSum("friend",jewels))+sum(node=>(node.pay || 0)+n*(node.each?.pay || 0)),luck:PARTY_LUCK*n+jewelSum("bounty",jewels)+sum(node=>(node.luck || 0)+n*(node.each?.luck || 0)),
       divines:sum(node=>node.gift?.divines),jackpot:sum(node=>node.jackpot),dice:sum(node=>node.dice),critEx:sum(node=>node.critEx)+jewelWorth("golden",jewelSum("golden",jewels))};
   };
   // Raid bonuses last the whole fight. The first packs on a boss get all of it,
@@ -647,5 +662,5 @@
   window.SSECardLogic=Object.freeze({finishes,foils,FOIL_CHANCE,rollFinish,savedFinish,bands,tierWeights,
     UNKNOWN_WEIGHT,PRICE_LIFETIME,exaltSteps,divineSteps,priceRanges,occupiedRanges,bestRollWeights,ratePercent,
     bountyDay,playDay,mixSeed,nextMonday,nextBox,collectionSets,summarizePulls,VAAL_ODDS,vaalOutcome,
-    RAID_BOSSES,RAID_PAY,raidPay,raidPayOf,raidHit,raidLevel,raidRule,raidSheet,packHits,packEffects,fightOrder,barHits,playerHealth,takenIn,SYNERGIES,withPairs,hasPairs,CLASSES,CLASS_NODES,CLASS_LINKS,CLASS_XP,classLevel,readClass,classOf,GENERAL,generalIn,ELEMENT_KEYS,PARTY_PAY,PARTY_LUCK,BONUS_PACKS,payLimit,partyBonus,raidBonus,bonusShare,RAID_TREES,TREE_LINKS,HUNTER,TREE_SOCKETS,socketOpen,JEWELS,JEWEL_SPECIALS,JEWEL_WORDS,JEWEL_POWERS,jewelWorth,readJewel,MAX_LEVEL,levelXp,levelOf,levelPoints,readTree});
+    RAID_BOSSES,RAID_PAY,raidPay,raidPayOf,raidHit,raidLevel,raidRule,raidSheet,packHits,packEffects,fightOrder,barHits,playerHealth,takenIn,SYNERGIES,withPairs,hasPairs,CLASSES,CLASS_NODES,CLASS_LINKS,CLASS_XP,classLevel,readClass,classOf,GENERAL,generalIn,ELEMENT_KEYS,PARTY_PAY,PARTY_LUCK,BONUS_PACKS,payLimit,partyBonus,raidBonus,bonusShare,RAID_TREES,TREE_LINKS,HUNTER,TREE_SOCKETS,socketOpen,JEWELS,JEWEL_SPECIALS,JEWEL_WORDS,JEWEL_POWERS,JEWEL_THEMES,JEWEL_NAMES,jewelWorth,readJewel,MAX_LEVEL,levelXp,levelOf,levelPoints,readTree});
 })();

@@ -132,7 +132,8 @@ for(const p of t.packs){
   assert(!ctx.state.poe2Cards.dailyRaid);
   const sent=server.calls.filter(c=>c.action==="raid").map(c=>c.body);
   assert.deepEqual(sent[0],sent[1]);
-  assert.deepEqual(Object.keys(sent[0]).sort(),["best","id","name","packs","seconds","stars","strikes"],"Nothing else leaves the PC");
+  assert.deepEqual(Object.keys(sent[0]).sort(),["best","gems","id","name","packs","seconds","stars","strikes"],"Nothing else leaves the PC");
+  assert.equal(sent[0].gems,2,"Only says which jewels this version knows");
   {
     // For the leaderboard: the dearest card as it was opened, and the throw's length.
     const pulled=opened.flatMap(p=>p.cards),[item,finish,worth]=sent[0].best;
@@ -294,11 +295,13 @@ for(const p of t.packs){
     }
     for(const bad of ["standard1",undefined,null,["x",null,"jester1","start"]])assert.deepEqual(read(bad),[]);
     // Card by card: 1 is a Standard card, 2 a Holofoil, 3 a biggest hit.
-    const cards=(...levels)=>levels.map((level,i)=>({name:"c"+i,finish:0,level})),unused={crit:0,times:2,lucky:0,sure:0,twice:0,ramp:0,swarm:0,shock:0,moon:0,echo:0,big:0,holo:0,opener:0,finisher:0,chain:0,triple:0,power:0,poison:0,cold:0,fire:0,lightning:0,chaos:0,bleed:0,savage:0,blight:0,bitter:0,storm:0,spark:0,burning:0,fester:0};
+    const cards=(...levels)=>levels.map((level,i)=>({name:"c"+i,finish:0,level})),unused={crit:0,times:2,lucky:0,sure:0,twice:0,ramp:0,swarm:0,shock:0,moon:0,echo:0,big:0,holo:0,opener:0,finisher:0,chain:0,triple:0,power:0,poison:0,cold:0,fire:0,lightning:0,chaos:0,bleed:0,savage:0,blight:0,bitter:0,storm:0,spark:0,burning:0,fester:0,heavy:0,swift:0,fury:0};
     const hits=(id,list,rule)=>plain(L.packHits("raid",id,list,rule && {...unused,...rule})).map(h=>h.damage);
     assert.deepEqual([hits("standard",cards(1,2,3)),hits("mirror",cards(1,2,3))],[[5,15,50],[375,1125,3750]]);
     assert.deepEqual([hits("standard",cards(1,2,3),{crit:100}),hits("cow",cards(1,2,3),{crit:100,times:3}),hits("eclipse",cards(1,2,3),{sure:1,times:3}),hits("mirror",cards(1),{crit:100,times:4})],[[10,30,100],[15,45,150],[5,15,150],[1500]]);
     assert.deepEqual([hits("currency",cards(3,1,2),{shock:3}),hits("currency",cards(3,3,1),{shock:3}),hits("currency",cards(1,2),{shock:3})],[[50,8,18],[53,53,8],[5,15]]);
+    // Jewels: the first three, the last three, and more with every card.
+    assert.deepEqual([hits("standard",cards(3,3,3,3,3),{swift:30}),hits("standard",cards(3,3,3,3,3),{heavy:30}),hits("standard",cards(3,3,3),{fury:10})],[[65,65,65,50,50],[50,50,65,65,65],[50,55,60]]);
     assert.deepEqual([hits("standard",cards(1,1,1,1,1,1,1),{ramp:3}),hits("standard",cards(1,2),{twice:100}),hits("standard",cards(1,2),{echo:100,swarm:2})],[[5,5,5,6,6,6,7],[10,30],[14,34]]);
     // What jewels add: each special stat by itself.
     assert.deepEqual([hits("standard",cards(1,2,3),{power:40}),hits("standard",cards(1,2,3),{big:5,holo:2}),hits("standard",cards(1,1,1),{opener:1}),hits("standard",cards(1,1,1),{finisher:1}),

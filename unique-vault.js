@@ -6,7 +6,7 @@
   const {finishes,foils,FOIL_CHANCE,rollFinish,savedFinish,bands,tierWeights,UNKNOWN_WEIGHT,PRICE_LIFETIME,
     exaltSteps,divineSteps,priceRanges,occupiedRanges,bestRollWeights,ratePercent,bountyDay,playDay,mixSeed,nextMonday,nextBox,
     collectionSets:setsFor,summarizePulls,VAAL_ODDS,vaalOutcome,
-    RAID_BOSSES,RAID_PAY,raidPay,raidPayOf,raidHit,raidLevel,raidRule,raidSheet,packHits,packEffects,fightOrder,barHits,playerHealth,takenIn,BONUS_PACKS,payLimit,partyBonus,raidBonus,bonusShare,RAID_TREES,SYNERGIES,withPairs,hasPairs,CLASSES,CLASS_NODES,CLASS_LINKS,CLASS_XP,classLevel,readClass,GENERAL,generalIn,TREE_LINKS,HUNTER,TREE_SOCKETS,socketOpen,JEWEL_WORDS,JEWEL_POWERS,jewelWorth,readJewel,MAX_LEVEL,levelXp,levelOf,levelPoints,readTree}=window.SSECardLogic;
+    RAID_BOSSES,RAID_PAY,raidPay,raidPayOf,raidHit,raidLevel,raidRule,raidSheet,packHits,packEffects,fightOrder,barHits,playerHealth,takenIn,BONUS_PACKS,payLimit,partyBonus,raidBonus,bonusShare,RAID_TREES,SYNERGIES,withPairs,hasPairs,CLASSES,CLASS_NODES,CLASS_LINKS,CLASS_XP,classLevel,readClass,GENERAL,generalIn,TREE_LINKS,HUNTER,TREE_SOCKETS,socketOpen,JEWEL_WORDS,JEWEL_POWERS,JEWEL_THEMES,JEWEL_NAMES,jewelWorth,readJewel,MAX_LEVEL,levelXp,levelOf,levelPoints,readTree}=window.SSECardLogic;
 
   let dialog, pool, filter = "all", page = 0, snapshot;
   const find = name => dialog.querySelector("[data-v-" + name + "]");
@@ -4263,7 +4263,7 @@
       if(!opened.length){settled();return null;}
       const cards=box=>openedCards(box).map(c=>[cardId(c.item),savedFinish(c),prizedCard(c)?1:0]);
       try{
-        const feats=raidFeats(opened),reply=await askServer("raid",{id:waiting.id,name:raidName(),packs:opened.map(box=>({product:packFor(box).id,cards:cards(box)})),strikes:1,...feats,...(waiting.tree?{tree:waiting.tree}:{}),...(waiting.jewels?{jewels:waiting.jewels}:{}),...(waiting.role?{role:waiting.role}:{})});
+        const feats=raidFeats(opened),reply=await askServer("raid",{id:waiting.id,name:raidName(),packs:opened.map(box=>({product:packFor(box).id,cards:cards(box)})),strikes:1,gems:2,...feats,...(waiting.tree?{tree:waiting.tree}:{}),...(waiting.jewels?{jewels:waiting.jewels}:{}),...(waiting.role?{role:waiting.role}:{})});
         if(![reply.health,reply.before,reply.after,reply.counted].every(wholeAmount) || !reply.health || reply.before>reply.health || reply.after>reply.before)throw Error("offline");
         settled();
         foundJewels(reply);
@@ -4419,10 +4419,10 @@
   // What a class did in the fight, as the server worked it out: the moments in
   // which you did more damage, and what else came of it.
   const CLASS_PAY=["duelist6","warlord6","diviner6","gambler4","illusionist6","bloodlord6"];
-  function readClassLife({powers,took,saves,start,earn,dice,coins,aid,left}){
+  function readClassLife({stand,powers,took,saves,start,earn,dice,coins,aid,left}){
     const few=(list,good)=>Array.isArray(list) && list.length && list.length<=3 && list.every(good),hits=few(took,wholeAmount) && took.length===left.length && few(saves,s=>["","dodge","decoy"].includes(s)) && saves.length===left.length;
     return {...(Array.isArray(powers)?{powers:powers.filter(p=>Array.isArray(p) && CLASS_NODES.some(node=>node.id===p[0]) && p[1]>=0 && p[2]>p[1] && p[2]<=1 && p[3]>0 && p[3]<=400).slice(0,40)}:{}),
-      ...(hits?{took,saves}:{}),...(wholeAmount(start) && start?{start}:{}),...(wholeAmount(earn) && earn<=60 && earn?{earn}:{}),
+      ...(hits?{took,saves}:{}),...(wholeAmount(start) && start?{start}:{}),...(wholeAmount(stand) && stand<3?{stand}:{}),...(wholeAmount(earn) && earn<=60 && earn?{earn}:{}),
       ...(few(dice,n=>Number.isInteger(n) && n>0 && n<7)?{dice}:{}),...(few(coins,n=>n===0 || n===1)?{coins}:{}),
       // The party buffs of others that did something, each with the attack it was for.
       ...(Array.isArray(aid)?{aid:aid.filter(a=>Array.isArray(a) && CLASS_NODES.some(node=>node.party && node.id===a[0]) && Number.isInteger(a[1])).slice(0,18)}:{})};
@@ -4768,7 +4768,7 @@
     if(id==="class"){title=CLASSES[role].name;about=CLASSES[role].style;list=taken.map(passive).join("");}
     else if(id.startsWith("element-")){const found=elements.filter(node=>"element-"+node.element===id);if(!found.length)return void(note.hidden=!(profile.stat=""));title=ELEMENTS[found[0].element].name;list=found.map(passive).join("");}
     else{
-      const [label,text,,say]=SHEET.map(([,stats])=>stats[id]).find(Boolean),all=sheets.map(s=>plainNumber(s[id].n)),keys={crit:["crit","lucky"],twice:["twice","triple"],friend:["friend"],critEx:["golden"],find:["find"]}[id] || [id];
+      const [label,text,,say]=SHEET.map(([,stats])=>stats[id]).find(Boolean),all=sheets.map(s=>plainNumber(s[id].n)),keys={crit:["crit","lucky"],twice:["twice","triple"],friend:["friend"],critEx:["golden"],find:["find"],power:["power","prism"],critDamage:["savage"],health:["life"],guard:["armour"],luck:["bounty"]}[id] || [id];
       title=label;value=statWords(sheets,id,text);about=say(sheets[0][id]);
       table=new Set(all).size===1?"":'<ul class="uv-detail-packs">'+sheets.map(s=>'<li title="'+esc(packs.find(p=>p.id===s.id).name)+'"><img src="rank-coins/shop-'+s.id+'.png" alt="'+esc(packs.find(p=>p.id===s.id).name)+'" draggable="false"><b>'+text(plainNumber(s[id].n),plainNumber(s[id].n))+"</b></li>").join("")+"</ul>";
       list=[...new Set(sheets.flatMap(s=>s[id].from))].map(from=>from.stats?source(gemPicture(from.kind),gemName(from),keys.filter(key=>from.stats[key]).map(key=>JEWEL_POWERS[key]?.[1] || JEWEL_WORDS[key](jewelWorth(key,from.stats[key],pairsOffered()))).join(" · ")):passive(from)).join("") || "<li><span>Nothing adds to this yet.</span></li>";
@@ -5001,7 +5001,7 @@
   const gemArt={ruby:"Grand_Spectrum_Ruby",emerald:"Grand_Spectrum_Emerald",sapphire:"Grand_Spectrum_Sapphire",diamond:"Prism_of_Belief"};
   const gemPicture=kind=>'<img class="uv-gem" data-gem="'+kind+'" src="'+esc(artFor(pool.get(gemArt[kind])).src)+'" alt="" draggable="false">';
   const gemPower=jewel=>Object.keys(jewel.stats).find(key=>JEWEL_POWERS[key]);
-  const gemName=jewel=>{const power=gemPower(jewel),kind=jewel.kind[0].toUpperCase()+jewel.kind.slice(1);return power?JEWEL_POWERS[power][0]+" "+kind:kind;};
+  const gemName=jewel=>{const power=gemPower(jewel),kind=jewel.kind[0].toUpperCase()+jewel.kind.slice(1);return (power?JEWEL_POWERS[power][0]:JEWEL_NAMES[Object.keys(jewel.stats)[0]] || "")+" "+kind;};
   const gemStats=jewel=>Object.entries(jewel.stats).map(([key,n])=>JEWEL_POWERS[key]?.[1] || JEWEL_WORDS[key](jewelWorth(key,n,pairsOffered())));
   const gemWords=jewel=>"<b>"+esc(gemName(jewel))+"</b> "+gemStats(jewel).map(esc).join(" · ");
   const gemNews={no_player:"No player has that name.",own_name:"That’s you.",no_name:"Choose your name in the raid menu first.",jewel_gone:"One of those jewels has changed hands.",
@@ -5168,11 +5168,11 @@
   function marketPage(){
     const rows=stall?.rows || [],row=rows.find(r=>r.jewel.id===stallPick),have=myEx(),kinds=[["","All"],...Object.keys(gemArt).map(kind=>[kind,kind[0].toUpperCase()+kind.slice(1)])];
     const short=row?Math.ceil(row.price-have):0;
-    return '<nav class="uv-gem-find"><span role="group" aria-label="Kind">'+kinds.map(([kind,text])=>'<button type="button" class="uv-tool" data-gemact="kind" data-kind="'+kind+'" aria-pressed="'+(kind===stallKind)+'">'+text+"</button>").join("")+
+    return '<nav class="uv-gem-find"><span role="group" aria-label="Kind">'+kinds.map(([kind,text])=>'<button type="button" class="uv-tool" data-gemact="kind" data-kind="'+kind+'" aria-pressed="'+(kind===stallKind)+'"'+(kind?' title="'+esc(JEWEL_THEMES[kind])+'"':"")+'>'+text+"</button>").join("")+
         '</span><span role="group" aria-label="Sort">'+[["new","Newest"],["cheap","Cheapest"]].map(([sort,text])=>'<button type="button" class="uv-tool" data-gemact="sort" data-sort="'+sort+'" aria-pressed="'+(sort===stallSort)+'">'+text+"</button>").join("")+
         "</span><b>You have "+money("exalted",have,"balance")+"</b></nav>"+
       '<div class="uv-gem-list">'+(rows.map(r=>'<div class="uv-gem-sale">'+gemCard(r.jewel,{on:r===row,act:"look"})+"<p><span>"+(r.you?"Yours":levelTag(r.level)+nameLink(r.name))+"</span>"+exPrice(r.price)+"</p></div>").join("") || (stall?"<p>Nothing for sale here yet. Be the first: pick a jewel in <b>My jewels</b> and set a price.</p>":""))+"</div>"+
-      "<aside>"+(row?'<div class="uv-gem-pick" data-gem="'+row.jewel.kind+'">'+gemPicture(row.jewel.kind)+"<b>"+esc(gemName(row.jewel))+"</b></div><div>"+gemStats(row.jewel).map(esc).join("<br>")+"</div>"+
+      "<aside>"+(row?'<div class="uv-gem-pick" data-gem="'+row.jewel.kind+'">'+gemPicture(row.jewel.kind)+"<b>"+esc(gemName(row.jewel))+"</b><small>"+esc(JEWEL_THEMES[row.jewel.kind])+"</small></div><div>"+gemStats(row.jewel).map(esc).join("<br>")+"</div>"+
         (row.you?'<button type="button" class="uv-button" data-gemact="unsell" data-jewel="'+row.jewel.id+'">Take down</button>':
           '<button type="button" class="uv-button" data-gemact="buy"'+(short>0 || gemBusy?" disabled":"")+">Buy for "+exPrice(row.price)+"</button>"+(short>0?"<small>You need "+numbers(short)+" more Ex.</small>":"")+
           (row.name==="Exile"?"":'<button type="button" class="uv-tool" data-gemact="with" data-name="'+esc(row.name)+'">Offer a jewel instead</button>')):
@@ -5184,7 +5184,7 @@
     return '<div class="uv-gem-list">'+(jewels.map(j=>gemCard(j,{on:j.id===gemPick,note:[socketed(j.id)?mySockets().some(s=>s?.id===j.id)?"In a socket":"In a locked socket":"",bag.selling.has(j.id)?"For sale: "+numbers(bag.selling.get(j.id))+" Ex":""].filter(Boolean).join(" · ")})).join("") ||
         '<p>'+(bag?"No jewels yet. "+(dropWords() || "Take the <b>Jewel Hunter</b> passive, then fight the boss."):"")+'</p>')+'</div>'+
       '<aside><h4>'+numbers(jewels.length)+" / "+(bag?.most || 60)+'</h4>'+socketRow()+
-      (jewel?'<div class="uv-gem-pick" data-gem="'+jewel.kind+'">'+gemPicture(jewel.kind)+"<b>"+esc(gemName(jewel))+"</b></div>"+
+      (jewel?'<div class="uv-gem-pick" data-gem="'+jewel.kind+'">'+gemPicture(jewel.kind)+"<b>"+esc(gemName(jewel))+"</b><small>"+esc(JEWEL_THEMES[jewel.kind])+"</small></div>"+
         (slot>=0?'<button type="button" class="uv-button" data-gemact="out">Take out</button>':
           '<button type="button" class="uv-button" data-gemact="in"'+(free<0?" disabled":"")+'>Put in a socket</button>'+(free<0 && mySockets().some(Boolean)?"<small>No open socket is empty.</small>":""))+
         (price?'<button type="button" class="uv-tool" data-gemact="unsell" data-jewel="'+jewel.id+'">Take off the market</button>':
@@ -5714,7 +5714,7 @@
     find("lobbypay").textContent=away?"You can still open packs here. They do no damage and earn no Ex.":"";
     find("lobbyhow").hidden=!!away;
     find("lobbynote").textContent=ready?[dailyNews,looking?"Looking for the boss of the day…":away || partyNote || aside].filter(Boolean).join(" "):"The first price check must finish before you can open packs.";
-    find("lobbycount").textContent=plural(count,"pack")+" · "+plural(cards,"card")+(count && !away && dailyBoss?.strikes===1?" · "+numbers(playerHealth(count,elementsOffered()?fightTree():[],baseLife()))+" life":"");
+    find("lobbycount").textContent=plural(count,"pack")+" · "+plural(cards,"card")+(count && !away && dailyBoss?.strikes===1?" · "+numbers(playerHealth(count,elementsOffered()?fightTree():[],baseLife(),mySockets().filter(Boolean)))+" life":"");
     const all=find("lobbyall"),full=count===Math.min(owned,limit);
     all.hidden=!lobby.kinds.size;all.textContent=full?"Clear":"Bring all";all.dataset.full=full;
     syncPartyPacks();
@@ -6342,7 +6342,10 @@
     if(rule.opener && !index)on.push("opener");
     if(rule.finisher && index===pack.hits.length-1)on.push("finisher");
     if(rule.chain && index && pack.hits[index-1].crit)on.push("chain");
-    on.push("pure","rainbow","small");
+    on.push("pure","rainbow","small","prism");
+    if(rule.fury && index)on.push("fury");
+    if(rule.swift && index<3)on.push("swift");
+    if(rule.heavy && index>=pack.hits.length-3)on.push("heavy");
     if(rule.ramp && index>=rule.ramp)on.push("ramp");
     if(rule.swarm)on.push("swarm");
     if(effects.moon)on.push("moon");
@@ -6354,7 +6357,7 @@
   // fight. Combined Arms belongs to every pack.
   function raidPassives({tree=[],jewels=[],opened={},allies}){
     const kinds=Object.keys(opened),mixed=kinds.length>=3,packs=Object.values(opened).reduce((a,b)=>a+b,0);
-    const works=key=>key==="pure"?kinds.length===1:key==="rainbow"?kinds.length>3:key!=="small" || packs<=5;
+    const works=key=>key==="pure"?kinds.length===1:key==="rainbow"?kinds.length>3:key==="small"?packs<=5:key!=="bounty" && key!=="prospect";
     // The special stats of your jewels come first. The same one works once.
     const special=[...new Set(jewels.flatMap(j=>Object.keys(j.stats)).filter(key=>JEWEL_POWERS[key] && works(key)))]
       .map(key=>({node:{id:"jewel-"+key,name:JEWEL_POWERS[key][0],text:JEWEL_POWERS[key][1],gem:jewels.find(j=>j.stats[key]).kind,[key]:1}}));
@@ -6445,9 +6448,9 @@
         <div class="uv-raid-numbers" data-v-raidnumbers>${"<b></b>".repeat(20)}</div>
         <div class="uv-raid-top" data-v-raidtop><strong data-v-raidtitle></strong>
           <div class="uv-raid-life"><span class="uv-raid-bar"><u data-v-raidghost></u><i data-v-raidfill></i>${boss.turns?`<s data-v-raidmark style="--turns:${boss.turns}"></s>`:""}<b data-v-raidnow></b></span><span class="uv-raid-loot" data-v-raidprize></span></div>
-          <span class="uv-gauge uv-raid-stun" data-v-raidstun hidden><i><u></u><s></s></i><small>Stun</small><b></b></span>
-          <div class="uv-raid-bars" data-v-raidbars></div>
-          <ul class="uv-raid-debuffs" data-v-raiddebuffs></ul></div>
+          <div class="uv-raid-status"><span class="uv-gauge uv-raid-stun" data-v-raidstun hidden><i><u></u><s></s></i><img src="art/debuff-stun.webp" alt=""><small>Stun</small><b></b></span>
+            <div class="uv-raid-bars" data-v-raidbars></div>
+            <ul class="uv-raid-debuffs" data-v-raiddebuffs></ul></div></div>
         <strong class="uv-raid-shout" data-v-raidshout></strong>
         <div class="uv-raid-side"><div class="uv-pour-count"><b data-v-pourcount></b><span data-v-pourworth></span><em data-v-raidpay></em></div>
         <div class="uv-dps">
@@ -6458,7 +6461,7 @@
         <div class="uv-raid-wound" data-v-raidwound></div>
         <div class="uv-raid-down" data-v-raiddown role="status"><strong></strong><span></span></div>
         <div class="uv-raid-foot"><div class="uv-raid-lives" data-v-raidlives></div>
-          <ul class="uv-raid-passives" data-v-raidpassives></ul></div>
+          <div class="uv-raid-buffs" data-v-raidbuffs hidden><ul class="uv-raid-passives" data-v-raidpassives></ul><button type="button" data-v-raidbuffall aria-expanded="false" aria-label="All buffs"></button><ul class="uv-raid-bufflist" data-v-raidbufflist hidden></ul></div></div>
         <div class="uv-pour-cards" data-v-pourstars></div>
         <div class="uv-raid-banner" data-v-raidbanner><strong></strong><span></span><div></div></div>
       </div>`);
@@ -6576,12 +6579,25 @@
       const all=pulls.filter(sets).length,seen=throws.filter(t=>sets(t.pull)),shown=seen.filter(t=>!t.wait).length;
       return {kind,node,by,sets,all:shown===seen.length?all:Math.round(all*shown/seen.length),shown,done:0,count:0};
     });
-    const passiveRow=find("raidpassives");
-    passiveRow.dataset.many=passives.length>8;
-    passiveRow.innerHTML=passives.map(({node,by})=>'<li'+(by?' data-by':"")+' title="'+esc(node.name+" · "+(by?by+", ":"")+(node.gem?"Jewel":node.needs?"Synergy":treeNode(node.id).pack.name)+": "+nodeText(node))+'">'+(node.gem?gemPicture(node.gem):node.needs?'<i class="uv-pair-icons">'+node.needs.map(passivePicture).join("")+"</i>":passivePicture(node.id))+'<span>'+esc(node.name)+'</span><b></b></li>').join("");
+    // One line of small icons: what works right now, then the ten that matter
+    // most: jewels, elements, and whatever sets off most often. The button has all.
+    const kindOf=({node,by})=>by?by:node.gem?"Jewel":node.needs?"Synergy":treeNode(node.id).pack.name,pictureOf=({node})=>node.gem?gemPicture(node.gem):node.needs?'<i class="uv-pair-icons">'+node.needs.map(passivePicture).join("")+"</i>":passivePicture(node.id);
+    const timed=p=>p.by || CLASS_NODES.includes(p.node),rank=p=>timed(p) || !p.all?3:p.node.gem?0:p.node.element || p.node.needs?1:2;
+    passives.sort((a,b)=>rank(a)-rank(b) || b.all-a.all);
+    const passiveRow=find("raidpassives"),buffs=find("raidbuffs"),buffList=find("raidbufflist");
+    passiveRow.innerHTML=passives.map((p,i)=>'<li'+(p.by?' data-by':"")+(i<10 && rank(p)<3?" data-slot":"")+' title="'+esc(p.node.name+" · "+kindOf(p)+": "+nodeText(p.node))+'">'+pictureOf(p)+'<b></b></li>').join("");
     passives.forEach((p,i)=>{p.row=passiveRow.children[i];p.badge=p.row.lastElementChild;});
+    buffs.hidden=!passives.length;find("raidbuffall").textContent="All "+passives.length;
+    let buffsAt=-9;
+    function paintBuffs(){
+      buffsAt=clock;
+      fillChanged("raidbufflist",passives.map(p=>'<li'+(p.row.hasAttribute("data-on")?" data-on":"")+(p.row.hasAttribute("data-now")?" data-now":"")+' title="'+esc(kindOf(p)+": "+nodeText(p.node))+'">'+pictureOf(p)+"<span>"+esc(p.node.name)+"</span><b>"+esc(p.badge.textContent && (/^\d/.test(p.badge.textContent)?"×":"")+p.badge.textContent)+"</b></li>").join(""));
+    }
+    const openBuffs=open=>{if(open)paintBuffs();buffList.hidden=!open;find("raidbuffall").setAttribute("aria-expanded",open);};
+    buffs.addEventListener("pointerenter",()=>openBuffs(true));buffs.addEventListener("pointerleave",()=>openBuffs(false));
+    find("raidbuffall").addEventListener("click",e=>{if(!e.detail)openBuffs(buffList.hidden);});
     function light(p,count){
-      p.count=count;p.badge.textContent=count?"×"+numbers(count):"";p.row.dataset.on="";
+      p.count=count;p.badge.textContent=count?numbers(count):"";p.row.dataset.on="";
       p.glow?.cancel();
       p.glow=p.row.animate([{filter:"brightness(2.1)",transform:"scale(1.14)"},{filter:"brightness(1)",transform:"none"}],{duration:520,easing:"ease-out"});
     }
@@ -6697,6 +6713,7 @@
     const say=text=>{sayings.push(text);};
     let saidAt=-9;
     function classTime(){
+      if(!buffList.hidden && clock-buffsAt>.25)paintBuffs();
       for(const e of moments){
         if(!e.begun && moment>=e.from && !strikes.some(s=>!s.over && s.at<=e.from+1e-6)){
           e.begun=true;
@@ -6737,7 +6754,7 @@
       g.fill.style.transform="scaleX("+share.toFixed(3)+")";
       const percent=on?"":Math.floor(share*100+1e-6)+"%",now=name+percent;
       if(g.was===now)return;
-      g.was=now;g.name.textContent=name;g.text.textContent=percent;
+      g.was=now;g.name.textContent=g.node.title=name;g.text.textContent=percent;
     }
     // --- the stun bar. Full, it throws her back and she can do nothing.
     const stuns=(raid.foe?.stun.on || []).map(e=>({...e,begun:0,over:false})),stunSteps=strikes.length?raid.foe.stun.steps:[],stunBar=find("raidstun"),stunGauge=gaugeOf(stunBar);
@@ -6766,6 +6783,8 @@
       if(!d){
         const [name,colour=kind]=DEBUFFS[kind],node=document.createElement("li");
         node.dataset.element=colour;node.title=name;
+        // These three have a bar that shows them.
+        node.hidden=kind==="stun" || kind==="frozen" || kind==="broken";
         node.innerHTML='<span><img src="art/debuff-'+kind+'.webp" alt="" width="36" height="36"><u></u><b></b></span><small>'+name+'</small>';
         node.querySelector("img").onerror=e=>e.target.remove();
         d={node,shade:node.querySelector("u"),badge:node.querySelector("b"),count:0,until:0};debuffs.set(kind,d);
@@ -6811,6 +6830,7 @@
         l.lost.animate([{opacity:0,transform:"translateY(8px) scale(1.5)"},{opacity:1,transform:"none",offset:.12},{opacity:1,transform:"none",offset:.7},{opacity:0,transform:"translateY(-10px)"}],{duration:1600,easing:"ease-out"});
         l.node.animate([{transform:"translateX(-7px)"},{transform:"translateX(6px)"},{transform:"translateX(-3px)"},{transform:"none"}],{duration:340});
         life(l,left,left?"":"Down");
+        if(!l.ally && l.life.stand===s.n){say("Last Stand");lightClass("jewel-stand");}
         if(!down)continue;
         l.up=clock+DOWN_LEAST;l.until=down.until;
         if(!l.ally)knockedDown(down);
