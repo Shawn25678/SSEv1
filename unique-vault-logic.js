@@ -324,7 +324,7 @@
       {name:"Best of Two",kind:"damage",text:"Roll two dice at the start of each fight and keep the highest"},
       {name:"Hot Streak",kind:"damage",text:"After rolling a 5 or 6, roll another die halfway through the fight\n5% increased Damage per point rolled for the rest of the fight"},
       {name:"Coin Flip",kind:"reward",party:1,text:"Flip a coin each fight, 50% chance for Heads\n20% increased Exalted Orbs on Heads\nAllies in your Party find 5% increased Exalted Orbs on Heads"},
-      {name:"Lucky Coin",kind:"reward",text:"+4% chance to find a Jewel per 1,000 Damage dealt, for each Heads during the fight"},
+      {name:"Lucky Coin",kind:"reward",text:"+4% chance to find a Jewel per 50,000 Damage dealt, for each Heads during the fight"},
       {name:"Second Coin",kind:"reward",text:"Flip an additional coin each fight\n(Each Heads counts)"},
       {name:"All In",kind:"damage",text:"50% chance each fight to deal 100% increased Damage for the last 5 seconds of the fight"}]},
     illusionist:{name:"Illusionist",tag:"Images and decoys",style:"Fights next to images of themself, until the boss breaks them.",nodes:[
@@ -398,7 +398,7 @@
     crit:n=>"+"+n+"% to Critical Hit Chance",twice:n=>"+"+n+"% chance to Hit twice",echo:n=>"Packs have "+n+"% chance for all their cards to Hit twice",
     heavy:n=>n+"% increased Damage with the last 3 cards of each pack",stun:n=>n+"% increased Stun Buildup",savage:n=>n+"% more Damage with Critical Hits",swift:n=>n+"% increased Damage with the first 3 cards of each pack",
     life:n=>n+"% increased maximum Life",armour:n=>n+"% less Damage taken from Boss Attacks",
-    pay:n=>n+"% increased Exalted Orbs from all packs",friend:n=>n+"% increased Exalted Orbs per Ally in your Party",find:n=>"+"+n+"% chance to find a Jewel per 1,000 Damage dealt"});
+    pay:n=>n+"% increased Exalted Orbs from all packs",friend:n=>n+"% increased Exalted Orbs per Ally in your Party",find:n=>"+"+n+"% chance to find a Jewel per 50,000 Damage dealt"});
   // A rare jewel is named after its special stat.
   const JEWEL_POWERS=Object.freeze({
     opener:["Ambush","The first card of each pack always Critically Hits"],

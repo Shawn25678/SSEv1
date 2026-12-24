@@ -1303,6 +1303,15 @@
 #unique-vault .uv-gem-page aside small {color:#d9b98c;font-size:13px}
 #unique-vault .uv-gem-pick {display:grid;justify-items:center;gap:8px;padding:14px 8px;background:#0b0807;box-shadow:inset 0 0 30px #000a}
 #unique-vault .uv-gem-pick .uv-gem {width:84px;height:84px}
+/* The star of a favorite jewel. */
+#unique-vault :is(.uv-gem-card,.uv-gem-pick,.uv-tray-gem) {position:relative}
+#unique-vault .uv-gem-card:has(>.uv-gem-star) b {padding-right:22px}
+#unique-vault .uv-gem-star {position:absolute;top:2px;right:2px;display:grid;place-items:center;box-sizing:border-box;width:34px;height:34px;min-width:0;min-height:0;padding:0;border:0;background:none;box-shadow:none;color:#b79c74;font:normal 21px/1 var(--uv-text,sans-serif)}
+#unique-vault .uv-gem-star[data-on] {color:#ffd45e;text-shadow:0 0 8px #ffb52a80,0 1px 2px #000}
+#unique-vault .uv-gem-star[data-fav] {cursor:pointer}
+#unique-vault .uv-gem-star[data-fav]:is(:hover,:focus-visible) {color:#fff0bd}
+#unique-vault button.uv-gem-star:focus-visible {outline:1px solid #efc485;outline-offset:-3px}
+#unique-vault .uv-tray-gem[data-star]::after {content:"★";position:absolute;top:1px;right:3px;color:#ffd45e;font-size:13px;line-height:1;text-shadow:0 1px 2px #000}
 #unique-vault .uv-gem-pick b {color:#ffe1b0;font:500 17px/1.2 Georgia,serif;text-align:center}
 #unique-vault .uv-gem-page .uv-gem-tip {margin-top:auto}
 #unique-vault .uv-gem-page[data-tab=mine] aside {overflow:hidden auto}
@@ -1472,7 +1481,7 @@
   #unique-vault .uv-lobby-ways {gap:6px}
   #unique-vault .uv-lobby-ways button {padding-inline:9px}
 }
-#unique-vault .uv-board {width:min(940px,94vw)}
+#unique-vault .uv-board {width:min(1060px,94vw)}
 #unique-vault .uv-board-list {position:relative;margin-top:12px}
 #unique-vault .uv-board-list>span {position:absolute;inset:34px 0 40px;display:grid;place-items:center;color:#c5b7a2;font-size:15px;pointer-events:none}
 #unique-vault .uv-board-list>span:empty {display:none}
@@ -1480,9 +1489,11 @@
 #unique-vault .uv-board :is(td,th) {box-sizing:border-box;height:31px;padding:0 10px;overflow:hidden;border-bottom:1px solid #70523a55;font-weight:500;text-align:right;text-overflow:ellipsis;white-space:nowrap}
 #unique-vault .uv-board tr>:first-child {width:48px;color:#bfa888;text-align:left}
 #unique-vault .uv-board tr>:nth-child(2) {text-align:left}
-#unique-vault .uv-board tr>:nth-child(3) {width:104px}
-#unique-vault .uv-board tr>:is(:nth-child(4),:nth-child(5)) {width:78px}
-#unique-vault .uv-board tr>:nth-child(6) {width:306px}
+/* Room for 9,999,999,999 damage, 99,999,999 DPS and 9,999,999 packs. */
+#unique-vault .uv-board tr>:nth-child(3) {width:134px}
+#unique-vault .uv-board tr>:nth-child(4) {width:110px}
+#unique-vault .uv-board tr>:nth-child(5) {width:100px}
+#unique-vault .uv-board tr>:nth-child(6) {width:372px}
 #unique-vault .uv-board thead th {padding:0;border-bottom:1px solid #b18b614a;color:#bfa888;font-size:14px}
 #unique-vault .uv-board thead th:nth-child(2) {padding:0 10px}
 #unique-vault .uv-board thead button {width:100%;height:31px;padding:0 10px;border:0;background:none;box-shadow:none;color:#d9bf95;font:inherit;text-align:right;cursor:pointer}
@@ -1498,17 +1509,38 @@
 #unique-vault .uv-board [data-you] {background:#9d662737;color:#ffde99}
 #unique-vault .uv-board tfoot td,#unique-vault .uv-board tfoot th {height:36px;border-top:1px solid #b18b6188;border-bottom:0}
 #unique-vault .uv-board p {min-height:1.45em;margin-top:8px;padding-top:9px;border-top:0}
-@container (max-width:860px) {
-  #unique-vault .uv-board td>div>small {display:none}
-  #unique-vault .uv-board tr>:nth-child(6) {width:120px}
+/* Smaller windows shorten the card's name, then leave it out. Numbers and players stay whole. */
+@media (max-width:1100px) {
+  #unique-vault .uv-board tr>:nth-child(6) {width:208px}
 }
+@media (max-width:950px) {
+  #unique-vault .uv-board td>div>small {display:none}
+  #unique-vault .uv-board tr>:nth-child(6) {width:132px}
+}
+/* The last fights: one at a time, like the results. */
+#unique-vault .uv-fights {width:min(760px,94vw)}
+#unique-vault .uv-fights header {gap:16px}
+#unique-vault .uv-fights header h3 {margin-right:auto}
+#unique-vault .uv-fights header span {display:flex;align-items:center;gap:10px;color:#d9bf95;font-size:14px;white-space:nowrap}
+#unique-vault .uv-fights header span[hidden] {display:none}
+#unique-vault .uv-fights header b {min-width:52px;font-weight:500;text-align:center;font-variant-numeric:tabular-nums}
+#unique-vault .uv-fights [data-v-fightbody] {max-height:calc(88vh - 110px);margin-top:12px;overflow:hidden auto;scrollbar-width:thin}
+#unique-vault .uv-fight-top h4 {margin:0;color:#ffe0aa;font:500 21px/1.3 Georgia,serif}
+#unique-vault .uv-fight-top small {color:#cdb690;font-size:14px}
+#unique-vault .uv-fight-facts {display:flex;flex-wrap:wrap;gap:8px 34px;margin:12px 0 16px}
+#unique-vault .uv-fight-facts dt {color:#bfa98a;font-size:13px}
+#unique-vault .uv-fight-facts dd {margin:0;color:#ffe2a0;font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}
+#unique-vault .uv-fights .uv-raid-who {margin:0}
+#unique-vault .uv-fights .uv-raid-who h4 {margin:0 0 6px;color:#ffe0aa;font:500 17px/1.3 Georgia,serif}
+#unique-vault .uv-fights p {padding:0;border:0}
+#unique-vault .uv-fights .uv-fight-none {padding:34px 0;font-size:15px;text-align:center}
 /* The damage meter of a raid. */
-#unique-vault .uv-raid-side {position:absolute;left:24px;top:16px;z-index:1;display:grid;gap:10px;width:clamp(190px,19cqw,262px)}
+#unique-vault .uv-raid-side {position:absolute;left:24px;top:16px;z-index:1;display:grid;gap:10px;width:clamp(190px,24cqw,330px)}
 #unique-vault .uv-raid-side>* {position:static;box-sizing:border-box;padding:10px 12px;background:linear-gradient(#120b09e0,#0a0606cc);border:1px solid #7d5430;box-shadow:inset 0 0 0 1px #0b0504,0 4px 18px #000a}
 #unique-vault .uv-dps {
   color:#d9bf95;font:600 13px/1.35 var(--uv-text,sans-serif);font-variant-numeric:tabular-nums;contain:layout paint;
 }
-#unique-vault .uv-dps-head {display:flex;justify-content:space-between;gap:8px;white-space:nowrap}
+#unique-vault .uv-dps-head {display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 8px;white-space:nowrap}
 #unique-vault .uv-dps>b {display:block;font:700 clamp(24px,4.4cqh,36px)/1.15 var(--uv-display);color:#ffe2a0}
 #unique-vault .uv-pour .uv-dps canvas {position:static;display:block;width:100%;height:clamp(30px,6.5cqh,54px);margin:4px 0 6px;border-bottom:1px solid #7d5430}
 #unique-vault .uv-dps ol {display:grid;gap:4px;max-height:38cqh;margin:10px 0 0;padding:0;overflow:hidden auto;scrollbar-width:thin;list-style:none}
@@ -1570,7 +1602,7 @@
 #unique-vault .uv-won-panel li {display:grid;grid-template-columns:74px auto;justify-items:start}
 #unique-vault .uv-won-panel li>:first-child {justify-self:center}
 #unique-vault .uv-won-panel .uv-button {min-width:130px}
-#unique-vault .uv-raid-end {display:grid;grid-template-columns:minmax(0,2.1fr) minmax(370px,1fr);gap:0 34px;align-items:start}
+#unique-vault .uv-raid-end {display:grid;grid-template-columns:minmax(0,1.9fr) minmax(480px,1fr);gap:0 34px;align-items:start}
 #unique-vault .uv-best-grid {
   --burst-room:18px;display:grid;justify-content:center;align-items:end;gap:18px 22px;padding:4px 14px 6px;
   grid-template-columns:repeat(5,minmax(0,min(40cqh,290px)));
@@ -1579,12 +1611,12 @@
 #unique-vault .uv-best-name {display:block;margin-top:9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 clamp(13px,2cqh,18px)/1.25 Georgia,serif;color:#fae5be}
 #unique-vault .uv-best-name + .uv-pack-stamp {padding-top:2px}
 #unique-vault .uv-raid-who {margin-bottom:12px}
-#unique-vault .uv-raid-who .uv-who-head,#unique-vault .uv-raid-who summary {display:grid;grid-template-columns:minmax(0,1fr) 58px 48px 46px;align-items:center;gap:10px;padding:9px 14px;font-variant-numeric:tabular-nums}
+#unique-vault .uv-raid-who .uv-who-head,#unique-vault .uv-raid-who summary {display:grid;grid-template-columns:minmax(0,1fr) 104px 88px 46px;align-items:center;gap:8px;padding:9px 12px;font-variant-numeric:tabular-nums}
 #unique-vault .uv-raid-who .uv-who-head {padding-block:0 4px;color:#bfa98a;font-size:13px}
 #unique-vault .uv-raid-who :is(.uv-who-head>*,summary>*,li>*)+* {text-align:right}
 #unique-vault .uv-raid-who details {margin-bottom:6px;background:#120b0ab0;border:1px solid #5d3a24}
 #unique-vault .uv-raid-who details>summary {
-  grid-template-columns:8px minmax(0,1fr) 58px 48px 46px;border:0;color:#fff0d2;font:600 16px/1.3 var(--uv-text,sans-serif);
+  grid-template-columns:8px minmax(0,1fr) 104px 88px 46px;border:0;color:#fff0d2;font:600 16px/1.3 var(--uv-text,sans-serif);
   background:linear-gradient(90deg,#92351d,#6a1f12) 0 0/var(--share,0%) 100% no-repeat #1a0f0c;
 }
 #unique-vault .uv-raid-who summary strong {display:flex;align-items:center;min-width:0;overflow:hidden;text-align:left!important;white-space:nowrap;font:500 19px/1.3 Georgia,serif}
@@ -1599,13 +1631,13 @@
 #unique-vault .uv-who-more dd {margin:0;color:#f3dfba;font-weight:600;font-variant-numeric:tabular-nums}
 #unique-vault .uv-who-more ul {display:grid;gap:3px;margin:0;padding:0;list-style:none}
 #unique-vault .uv-who-more li {
-  display:grid;grid-template-columns:minmax(0,1fr) 58px 46px;gap:10px;padding:5px 14px;color:#e6d2ae;font-size:14px;font-variant-numeric:tabular-nums;
+  display:grid;grid-template-columns:minmax(0,1fr) 104px 46px;gap:10px;padding:5px 14px;color:#e6d2ae;font-size:14px;font-variant-numeric:tabular-nums;
   background:linear-gradient(90deg,#4a1c13 var(--share,0%),#150d0a 0);
 }
 #unique-vault .uv-who-more li b {color:#fbe7c3;font-weight:600}
 #unique-vault .uv-who-more small {color:#cdb690;font-size:13px}
 #unique-vault .uv-raid-who p {margin:2px 10px;color:#cbbca9;font-size:13px}
-@container (max-width:1140px) {
+@container (max-width:1240px) {
   #unique-vault .uv-raid-end {grid-template-columns:minmax(0,1fr)}
 }
 @container (max-width:900px) {
