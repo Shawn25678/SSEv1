@@ -19,8 +19,9 @@ const ctx=vm.createContext({
 });
 vm.runInContext(vaultRules,ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
-  "window.t={parseRewards,matchingReward,grantReward,giftDescription,inventory,checkRewards,SCALE,refundOffers};"),ctx);
+  "window.t={learnTime,parseRewards,matchingReward,grantReward,giftDescription,inventory,checkRewards,SCALE,refundOffers};"),ctx);
 const t=ctx.window.t;
+t.learnTime(Date.now());
 const stock=()=>t.inventory(ctx.collectionReceipts());
 (async()=>{
   const feed=t.parseRewards(reply([offer]));

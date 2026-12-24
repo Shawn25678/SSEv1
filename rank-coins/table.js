@@ -416,7 +416,7 @@ window.SSETable=(()=>{
       return {scene,camera,floor,jet,base,wraps,wrap,sheets,layer,face,look,deck,motes,blast,halo,veil,cover,white,flash,rings,
         drop(){if(sheet)gl.deleteTexture(sheet);sheet=null;}};
     })();
-    return {canvas,gl,renderer,time,pixels,backs,skin,skins,aim,single,pour};
+    return {canvas,gl,renderer,time,pixels,backs,skin,skins,prints,aim,single,pour};
   }
   function prepare(options){
     if(options)art=options;
@@ -430,17 +430,28 @@ window.SSETable=(()=>{
   // Draw fewer pixels on a graphics card that can't keep up. If that doesn't
   // help, go back to full sharpness. If it still crawls, the caller uses its
   // flat version from the next pack on.
-  const pace={sharp:1,mean:16,count:0,before:0,settled:false,crawls:false};
+  // What helped is remembered for two weeks, so the next start is smooth too.
+  const pace={sharp:1,mean:16,count:0,before:0,settled:false,crawls:false},PACE="sse-table-pace";
+  try{
+    const [sharp,day]=JSON.parse(localStorage.getItem(PACE)||"[]");
+    if(sharp>=.5 && sharp<1 && Date.now()-day<12096e5)pace.sharp=sharp;
+  }catch{}
   function keepPace(gap){
     if(!(gap>0) || gap>400)return false;
-    pace.mean+=(gap-pace.mean)*.08;
+    // One long wait is something else's work, not the graphics card's.
+    pace.mean+=(min(gap,60)-pace.mean)*.08;
     if(++pace.count<26)return false;
     pace.count=0;
     if(pace.mean>42 && (pace.settled || pace.sharp<=.5))pace.crawls=true;
     if(pace.settled)return false;
-    if(pace.before && pace.mean>pace.before*.9){pace.settled=true;pace.sharp=1;return true;}
+    if(pace.before && pace.mean>pace.before*.9){
+      pace.settled=true;pace.sharp=1;
+      try{localStorage.removeItem(PACE);}catch{}
+      return true;
+    }
+    if(pace.before)try{localStorage.setItem(PACE,JSON.stringify([pace.sharp,Date.now()]));}catch{}
     pace.before=0;
-    if(pace.mean<24 || pace.sharp<=.5)return false;
+    if(pace.mean<21.5 || pace.sharp<=.5)return false;
     pace.before=pace.mean;pace.sharp=max(.5,pace.sharp*.72);
     return true;
   }
@@ -618,6 +629,11 @@ window.SSETable=(()=>{
       // Show this pack now, before the page paints without it.
       draw(){step(.001);},
       stack(left){cards=min(15,left);riseTo=1;wake();},
+      // Only the cards, for a pack that was torn without the table.
+      join(left,jester){
+        packOn=false;gone=2;map.value=s.backs[jester?1:0];
+        cards=min(15,left);rise=riseTo=1;shadow.dark.value=.62;wake();
+      },
       shine(colours,strength){light.start(colours,strength);if(strength>.6)motes.burst(P.set(0,0,-.05*unit),strength===1?70:34,1.9*unit,colours[0],.03*unit,-.5*unit,.6);quiet=max(quiet,1);wake();},
       dim(){light.group.visible=false;wake();},
       close(){
@@ -920,6 +936,16 @@ window.SSETable=(()=>{
     return self;
   }
 
+  // The first drawing is only finished once the driver has built its shaders.
+  // Whoever asks the graphics card for something before that waits, frozen.
+  async function settled(gl){
+    const done=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0),end=performance.now()+4000;
+    if(!done)return;
+    gl.flush();
+    while(!gl.isContextLost() && performance.now()<end && gl.getSyncParameter(done,gl.SYNC_STATUS)!==gl.SIGNALED)
+      await new Promise(next=>setTimeout(next,16));
+    gl.deleteSync(done);
+  }
   // Draw everything once at a tiny size, so no shader is built during play.
   async function warm(options,everything){
     const s=await prepare(options);
@@ -936,8 +962,20 @@ window.SSETable=(()=>{
       await s.renderer.compileAsync(part.scene,part.camera);
       if(built===s && !s.busy){s.renderer.setPixelRatio(1);s.renderer.setSize(64,36,false);s.renderer.render(part.scene,part.camera);}
       for(const [o,v] of seen)if(o!==part.scene)o.visible=v;
+      await settled(s.gl);
+      if(part===s.single)s.warmed=true;
     }
     return s;
+  }
+  // Free the pictures, which are nearly all of the memory. The shaders and the
+  // table stay, so the next pack only has to load its own wrapper.
+  function rest(){
+    const s=built;
+    if(!s || s.busy || lost(s))return false;
+    for(const t of s.prints.values())Promise.resolve(t).then(t=>t.dispose()).catch(()=>{});
+    s.prints.clear();s.skins.clear();s.pour.drop();
+    s.renderer.setPixelRatio(1);s.renderer.setSize(1,1,false);
+    return true;
   }
   // Free the graphics memory. The next pack builds the table again.
   function release(){
@@ -946,7 +984,8 @@ window.SSETable=(()=>{
     old?.then(s=>{s.canvas.remove();s.pour.drop();s.renderer.dispose();s.renderer.forceContextLoss();}).catch(()=>{});
     return true;
   }
-  return {prepare,warm,single,pour,release,
+  return {prepare,warm,settled,single,pour,rest,release,
+    get warmed(){return !!built?.warmed;},
     get ready(){return !!built && !lost(built) && !pace.crawls;},
     has:(id,images)=>{const k=built?.skins.get(id);return !!k && (!images || images.length===k.images.length && images.every((img,i)=>img===k.images[i]));},
     skin:async(id,images,grade)=>(await prepare()).skin(id,images,grade)};

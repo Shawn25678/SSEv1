@@ -51,7 +51,7 @@ let reply, release;
 const ctx=vm.createContext({
   state:{poe2CardsEnabled:true},companionVisible:false, clearTimeout:()=>{},
   itemHoverAttr:()=>"",itemIconHtml:()=>"",tradeCurrency:()=>({name:"Exalted Orb"}),
-  ui:{view:"econ"}, activeGame:()=>game, leagueId:()=>league, farmBossId:()=>"arbiter-of-ash",
+  ui:{view:"econ"}, activeGame:()=>game, leagueId:()=>league, cardLeague:()=>league, farmBossId:()=>"arbiter-of-ash",
   document:{querySelectorAll:()=>[]}, esc:s=>s, tradeUnit:u=>u,
   formatAmount:(v,u)=>v+" "+u, tradeWaiting:()=>paused, tradeRate:{readyAt:0}, showToast:()=>{},
   tradeRateError:()=>false, tradeBlockedError:()=>false,
@@ -127,7 +127,7 @@ async function autoChecks() {
     });
     vm.runInContext(fs.readFileSync("bosses.js","utf8")+
       "\nfunction getBoss(id){return BOSSES.find(b=>b.id===id)}\n"+
-      "function activeGame(){return game} function leagueId(){return league} function farmBossId(){return selectedBoss}\n"+
+      "function activeGame(){return game} function leagueId(){return league} function cardLeague(){return league} function farmBossId(){return selectedBoss}\n"+
       "function tradeWaiting(){return tradeRate.readyAt>Date.now()}\n"+code,view);
     view.tick=async ms=>{
       const end=now+ms;

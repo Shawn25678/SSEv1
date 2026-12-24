@@ -13,7 +13,7 @@ function showToast(text) {
   sendToApp({ toast: String(text) });
 }
 let league = "";
-const leagueId = () => league;
+const leagueId = () => league, cardLeague = leagueId;
 
 // --- the save
 let cardsBack = null;

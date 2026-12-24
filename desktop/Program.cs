@@ -1337,6 +1337,8 @@ sealed partial class TrackerWindow : Form
         if (leftAlt) inputs.Add(Key(Keys.LMenu, keyUp));
         if (rightAlt) inputs.Add(Key(Keys.RMenu, extendedKey | keyUp));
         if (!ctrl) inputs.Add(Key(Keys.ControlKey));
+        // Letting go of AltGr can let go of the left Ctrl with it.
+        else if (rightAlt && (GetAsyncKeyState((int)Keys.LControlKey) & 0x8000) != 0) inputs.Add(Key(Keys.LControlKey));
         inputs.Add(Key(Keys.C));
         inputs.Add(Key(Keys.C, keyUp));
         if (!ctrl) inputs.Add(Key(Keys.ControlKey, keyUp));
@@ -1416,7 +1418,7 @@ sealed partial class TrackerWindow : Form
                 await Task.Delay(15);
                 before = ReadClipboardText();
             }
-            if (priceCheck && _hotPrice.StartsWith("Alt+", StringComparison.OrdinalIgnoreCase))
+            if (priceCheck && _hotPrice.Contains("Alt+", StringComparison.OrdinalIgnoreCase))
             {
                 var game = _focusedGame;
                 if ((game != "poe1" && game != "poe2") || FocusedGame() != game || !SendAltPriceCopy()) return;
@@ -5391,6 +5393,10 @@ sealed partial class TrackerWindow : Form
                 }
             }
         }
+        // Newer than the art an older version left here, which is otherwise kept as it is.
+        foreach (var name in asm.GetManifestResourceNames())
+            if (name == "www.art.atziri.jpg" || name.StartsWith("www.art.debuff-", StringComparison.Ordinal) || name.StartsWith("www.art.passive-", StringComparison.Ordinal))
+                WriteResource(asm, name, Path.Combine(artDir, name["www.art.".Length..]), skipUnchanged: true);
         ClearRetiredArt(artDir, coinDir);
         File.WriteAllText(stampPath, want);
         return index;

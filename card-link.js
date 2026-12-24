@@ -141,15 +141,15 @@ function cardIconFor(name) {
 function pushCards(refresh) {
   if (cardGame.stage !== "ready") return;
   const { sent } = cardGame, msg = {};
-  const settings = { enabled: state.poe2CardsEnabled === true, game: activeGame(), league: activeGame() === "poe2" ? leagueId() : "",
+  const settings = { enabled: state.poe2CardsEnabled === true, game: activeGame(), league: activeGame() === "poe2" ? cardLeague() : "",
     smooth: state.poe2SmoothTurns === true, reduced: state.poe2ReducedEffects === true };
   if (changed("settings", settings)) msg.settings = settings;
   if (changed("visible", companionVisible)) msg.visible = companionVisible;
   if (changed("minimized", windowMinimized)) msg.minimized = windowMinimized;
   if (cardsEnabled()) {
-    const { league, fetchedAt, exaltedPerDivine, chaosPerDivine, status, filling = false, error = "", retryAt = 0 } = prices;
+    const { league, fetchedAt, exaltedPerDivine, chaosPerDivine, status, filling = false, error = "", retryAt = 0 } = cardPrices();
     const about = { league, fetchedAt, exaltedPerDivine, chaosPerDivine, status, filling, error, retryAt };
-    const kinds = ["Currency", ...cardFeedTypes], tables = prices.tables || {};
+    const kinds = ["Currency", ...cardFeedTypes], tables = cardPrices().tables || {};
     if (kinds.some(kind => sent.tables[kind] !== tables[kind])) {
       sent.tables = Object.fromEntries(kinds.map(kind => [kind, tables[kind]]));
       msg.prices = { ...about, tables: compactPriceTables(sent.tables, "bare") };
@@ -300,7 +300,7 @@ function hearCards(msg) {
   }
   if (msg.opened === false && cardGame.wanted) paintCardsClosed("Couldn’t open the collection.");
   if (msg.icon) sendToCards({ icons: { [msg.icon]: cardIconFor(msg.icon) } });
-  if (msg.cacheReady === leagueId()) {
+  if (msg.cacheReady === cardLeague()) {
     cardPriceStart(true);
     pushCards();
   }

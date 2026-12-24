@@ -134,6 +134,22 @@ function emptyPoe2Prices(league = "") {
   };
 }
 let prices = emptyPoe2Prices();
+// Cards always use the current softcore league, whichever one is picked for the
+// rest of SSE. poe.ninja lists it first, before Standard and the older ones.
+const CARD_LEAGUE_KEY = "sse-poe2-card-league-v1";
+const softcoreLeague = id => typeof id === "string" && !!id.trim() && !/^(?:HC|SSF|R)\b|hardcore|ruthless|\bSSF\b/i.test(id.trim());
+let cardLeagueId = "";
+try { cardLeagueId = localStorage.getItem(CARD_LEAGUE_KEY) || ""; } catch { /* The league list brings it. */ }
+function pickCardLeague(rows) {
+  const ids = (Array.isArray(rows) ? rows : []).map(row => row?.id).filter(softcoreLeague).map(id => id.trim());
+  const next = ids.find(id => !/^(?:standard|early access)$/i.test(id)) || ids[0];
+  if (!next || next === cardLeagueId) return;
+  cardLeagueId = next;
+  try { localStorage.setItem(CARD_LEAGUE_KEY, next); } catch { /* Picked again at the next start. */ }
+}
+function cardLeague() { return cardLeagueId || (softcoreLeague(state.league) && state.league.trim()) || "Conquerors of Wraeclast"; }
+// With another league picked, the prices for cards are kept apart in here.
+let cardBag = emptyPoe2Prices();
 const poe1EconRowsCache = new Map();
 const poe2EconRowsCache = new Map();
 const poe1Prices = {
@@ -452,7 +468,7 @@ function loadState() {
       hotkeyNext: parsed.hotkeyNext || "F9",
       poe1HotkeyPrice: parsed.poe1HotkeyPrice || "",
       poe1IgnoredWealth: Array.isArray(parsed.poe1IgnoredWealth) ? parsed.poe1IgnoredWealth : [],
-      hotkeyPrice: parsed.hotkeyPrice || "Ctrl+D",
+      hotkeyPrice: parsed.hotkeyPrice || "Ctrl+Alt+D",
       hotkeyHideout: parsed.hotkeyHideout || "F6",
       hotkeyOpen: parsed.hotkeyOpen || "Shift+Space",
       overlayClickAway: parsed._clickAwaySet ? !!parsed.overlayClickAway : true,
@@ -481,7 +497,7 @@ function defaultState() {
     convertView: "divine",
     hotkeyLog: "F8",
     hotkeyNext: "F9",
-    hotkeyPrice: "Ctrl+D",
+    hotkeyPrice: "Ctrl+Alt+D",
     hotkeyHideout: "F6",
     hotkeyOpen: "Shift+Space",
     overlayClickAway: true,
@@ -4660,6 +4676,8 @@ function selectPoe2Prices() {
   if (prices.league === league) return;
   const previous = prices.league;
   clearTimeout(persistPricesSoon.timer);
+  // Cards keep the prices they were using.
+  if (previous === cardLeague() && prices.fetchedAt > (cardBag.league === previous ? cardBag.fetchedAt : 0)) cardBag = prices;
   prices = emptyPoe2Prices(league);
   poe2EconRowsCache.clear();
   bustPriceLookup();
@@ -5017,6 +5035,7 @@ function paintPriceClock() {
     live.parentElement.setAttribute("aria-label", label);
   }
   maybeRefreshNinja();
+  void refreshCardPrices();
   maybeRefreshPoe1();
   if (!el) return;
   let text = ninjaLiveLabel();
@@ -5091,7 +5110,7 @@ async function refreshPrices(force = false, cardsOnly = false) {
     if (!prices.byName.size) throw new Error("No poe.ninja prices returned");
     // Check the new response before merging old rows. An offline category
     // must not acquire today's timestamp or create hundreds of trade gaps.
-    if (cardsEnabled() && !completeCardFeed(prices)) throw new Error("Incomplete card prices");
+    if (cardsEnabled() && league === cardLeague() && !completeCardFeed(prices)) throw new Error("Incomplete card prices");
     if (!cardsOnly) {
       restoreCachedMisses(snapshot.byName);
       restoreCachedTables(snapshot.tables);
@@ -5481,7 +5500,7 @@ function pricesHaveBeenSeeded() {
 function ninjaPricesDue() {
   if (prices.league && leagueId() && prices.league !== leagueId()) return true;
   if (!prices.fetchedAt || !prices.byName.size) return true;
-  if (cardsEnabled() && (prices.fetchedAt < cardPriceStart() || !completeCardFeed(prices))) return true;
+  if (cardsEnabled() && leagueId() === cardLeague() && (prices.fetchedAt < cardPriceStart() || !completeCardFeed(prices))) return true;
   return hourStamp(prices.fetchedAt) < hourStamp();
 }
 
@@ -5709,6 +5728,7 @@ async function loadLeagues() {
       .map(row => ({ id: row.id.trim(), name: row.name || row.id }));
     if (!choices.length) return;
     poe2LeagueList = choices;
+    pickCardLeague(choices);
     const ids = poe2LeagueList.map((league) => league.id);
     if (!state.league || !ids.includes(state.league)) {
       state.league = ids[0];
@@ -5764,7 +5784,9 @@ function lockedPriceHotkey(spec) {
 }
 
 function priceHotkeyModifier(spec) {
-  return normalizeHotkey(spec).startsWith("Alt+") ? "Alt" : "Ctrl";
+  const hotkey = normalizeHotkey(spec);
+  if (activeGame() === "poe2" && hotkey.startsWith("Ctrl+Alt+")) return "Ctrl+Alt";
+  return hotkey.startsWith("Alt+") ? "Alt" : "Ctrl";
 }
 
 const GAME_HOTKEY_FIELDS = {
@@ -5776,7 +5798,7 @@ function hotkeys() {
   const keys = {
     price: activeGame() === "poe1"
       ? (state.poe1HotkeyPrice || lockedPriceHotkey(state.hotkeyPrice))
-      : (normalizeHotkey(state.hotkeyPrice) || "Ctrl+D"),
+      : (normalizeHotkey(state.hotkeyPrice) || "Ctrl+Alt+D"),
     hideout: state.hotkeyHideout || "F6",
     open: normalizeHotkey(state.hotkeyOpen) || "Shift+Space",
   };
@@ -5937,7 +5959,8 @@ function normalizeHotkey(spec) {
 function validGameHotkey(slot, spec) {
   if (spec === "Ctrl+C" || spec === "Ctrl+Shift+F9" || /(?:^|\+)Win\+/.test(spec)) return false;
   const key = hotkeyMainKey(spec);
-  if (slot === "price" && !/^(?:Ctrl|Alt)\+[^+]+$/.test(spec)) return false;
+  const both = activeGame() === "poe2" && spec.startsWith("Ctrl+Alt+");
+  if (slot === "price" && !/^(?:Ctrl|Alt)\+[^+]+$/.test(both ? spec.slice(5) : spec)) return false;
   return /^(?:[A-Z0-9]|F(?:[1-9]|1[0-2])|Space|[;\/'])$/.test(key) || (slot === "price" && key === ",");
 }
 
@@ -10956,7 +10979,7 @@ const uniqueQuotes = new Map();
 // partially completed pass resumes without rechecking its fresh quotes.
 const cardCacheLeagues = new Map();
 function cardPriceStart(complete=false) {
-  const league=leagueId();
+  const league=cardLeague();
   if (!league) return Infinity;
   const key="sse-poe2-card-prices-v2:"+league;
   if (!cardCacheLeagues.has(league) || (complete && cardCacheLeagues.get(league))) {
@@ -11062,7 +11085,7 @@ const cardTradeQueue = new Map();
 function queueCardTrade(item, eligible, gap=false) {
   if (!cardsEnabled() || (!gap && ui.view !== "cards") || !window.chrome?.webview || bossUnidBlocked ||
       window.navigator?.onLine === false || !cardTradeDue(item,gap)) return;
-  const league = leagueId(), key = uniqueTradeKey(league,item.name,item.base);
+  const league = cardLeague(), key = uniqueTradeKey(league,item.name,item.base);
   const previous = uniqueQuotes.get(key);
   if (!league || previous?.pending || previous?.retryAt > Date.now()) return;
   if (cardTradeQueue.has(key) && (!gap || cardTradeQueue.get(key).gap)) return;
@@ -11071,13 +11094,13 @@ function queueCardTrade(item, eligible, gap=false) {
 }
 
 function cardTradePending(item) {
-  const key = uniqueTradeKey(leagueId(),item.name,item.base);
+  const key = uniqueTradeKey(cardLeague(),item.name,item.base);
   return cardTradeQueue.has(key) || !!uniqueQuotes.get(key)?.pending;
 }
 
 function checkNextCardTrade() {
   for (const [key,{league,item,eligible,gap}] of cardTradeQueue) {
-    if ((!gap && ui.view !== "cards") || league !== leagueId() || !cardTradeDue(item,gap) ||
+    if ((!gap && ui.view !== "cards") || league !== cardLeague() || !cardTradeDue(item,gap) ||
         !eligible(item) || uniqueQuotes.get(key)?.retryAt > Date.now()) {
       cardTradeQueue.delete(key);
       continue;
@@ -11111,7 +11134,7 @@ function scheduleBossUnids() {
 
 async function checkUniqueTrade(item,automatic,card,gap=false) {
   const {name,base:typeLine} = item;
-  const league = leagueId();
+  const league = card ? cardLeague() : leagueId();
   if (!league || activeGame() !== "poe2") return;
   if (card) {
     if (!cardsEnabled() || (!gap && (ui.view !== "cards" || document.hidden)) ||
@@ -11235,7 +11258,7 @@ async function checkUniqueTrade(item,automatic,card,gap=false) {
     paint({...last, status, retryAt:Date.now()+(gap ? CARD_TRADE_PAUSE : BOSS_UNID_TTL)});
   } finally {
     // Publish the price and recompute the draw table before testing the next gap.
-    if ((ui.view === "cards" || gap) && leagueId() === league && cardsEnabled()) {
+    if ((ui.view === "cards" || gap) && (card ? cardLeague() : leagueId()) === league && cardsEnabled()) {
       pushCards([!automatic, card && automatic]);
       const status = uniqueQuotes.get(key)?.status;
       if (!automatic && card && status) showToast(status + (cardTradeChecks.get(key)?.amount ? " · Keeping the last price" : ""));
@@ -13941,8 +13964,8 @@ function renderSettings() {
             <span>Price overlay</span>
             <span class="hotkey-combo">
               <span class="hotkey-modifiers" role="group" aria-label="Price overlay modifier">
-                <button class="hotkey-btn hotkey-modifier" type="button" data-price-hotkey-modifier="Ctrl" aria-pressed="${priceModifier === "Ctrl"}">Ctrl</button>
-                <button class="hotkey-btn hotkey-modifier" type="button" data-price-hotkey-modifier="Alt" aria-pressed="${priceModifier === "Alt"}">Alt</button>
+                <button class="hotkey-btn hotkey-modifier" type="button" data-price-hotkey-modifier="Ctrl" aria-pressed="${priceModifier.includes("Ctrl")}">Ctrl</button>
+                <button class="hotkey-btn hotkey-modifier" type="button" data-price-hotkey-modifier="Alt" aria-pressed="${priceModifier.includes("Alt")}">Alt</button>
               </span>
               <span class="hotkey-plus">+</span>
               <button class="hotkey-btn${ui.hotkeyCapture === "price" ? " is-listening" : ""}" data-hotkey-bind="price" type="button">${
@@ -14038,10 +14061,10 @@ function completeCardFeed(feed) {
     cardFeedTypes.every(type => Array.isArray(tables[type]) &&
       tables[type].some(row => row?.name && row.baseType && Number.isFinite(row.divine) && row.divine>0));
 }
-function persistCardFeed() {
+function persistCardFeed(bag = prices) {
   try {
-    const {league,fetchedAt,primary,exaltedPerDivine,chaosPerDivine} = prices;
-    const tables = compactPriceTables(prices.tables,"bare");
+    const {league,fetchedAt,primary,exaltedPerDivine,chaosPerDivine} = bag;
+    const tables = compactPriceTables(bag.tables,"bare");
     localStorage.setItem(CARD_FEED_KEY,JSON.stringify({league,fetchedAt,primary,exaltedPerDivine,chaosPerDivine,tables}));
   } catch { /* A full store will require a new feed on restart. */ }
 }
@@ -14053,6 +14076,67 @@ function hydrateCardFeed() {
         saved.fetchedAt>0 && saved.fetchedAt<=Date.now() && completeCardFeed(saved) && hydrateFromDump(saved)) return;
   } catch { /* Fall back to the dashboard's cache. */ }
   hydratePriceCache();
+}
+
+// The prices cards use: SSE's own while it shows their league, else their own.
+function cardPrices() {
+  const league = cardLeague();
+  if (cardBag.league !== league) {
+    cardBag = emptyPoe2Prices(league);
+    try {
+      const saved = JSON.parse(localStorage.getItem(CARD_FEED_KEY));
+      if (saved?.league === league && Number.isSafeInteger(saved.fetchedAt) && saved.fetchedAt > 0 &&
+          saved.fetchedAt <= Date.now() && completeCardFeed(saved)) {
+        const {fetchedAt,primary,exaltedPerDivine,chaosPerDivine,tables} = saved;
+        Object.assign(cardBag, {fetchedAt,primary,exaltedPerDivine,chaosPerDivine,tables,status:"ready",cached:true,nextAt:ninjaNextAt(fetchedAt)});
+      }
+    } catch { /* The next check brings them. */ }
+  }
+  return prices.league === league && prices.fetchedAt >= cardBag.fetchedAt ? prices : cardBag;
+}
+// Read rows into another set of prices. Nothing else runs in between.
+function readPricesInto(bag, read) {
+  const own = prices;
+  prices = bag;
+  bustPriceLookup();
+  try { read(); }
+  finally {
+    prices = own;
+    bustPriceLookup();
+  }
+}
+// While SSE shows another league, only what cards need is read for theirs.
+async function refreshCardPrices(force = false) {
+  const league = cardLeague();
+  if (!maybeRefreshNinja.enabled || !cardsEnabled() || !window.chrome?.webview || league === leagueId()) return;
+  const bag = cardPrices();
+  if (bag.status === "loading" || (!force && bag.retryAt > Date.now())) return;
+  if (!force && bag.fetchedAt >= cardPriceStart() && completeCardFeed(bag) && hourStamp(bag.fetchedAt) >= hourStamp()) return;
+  cardPriceStart();
+  bag.status = "loading";
+  bag.error = "";
+  try {
+    const q = encodeURIComponent(league);
+    const [currency, ...items] = await Promise.all([
+      ninjaFetch(`/poe2/api/economy/exchange/current/overview?league=${q}&type=Currency`, true),
+      ...cardFeedTypes.map(type => ninjaFetch(`/poe2/api/economy/stash/current/item/overview?league=${q}&type=${type}`, true).catch(() => null))
+    ]);
+    const next = emptyPoe2Prices(league);
+    readPricesInto(next, () => {
+      ingestExchange(currency, "Currency");
+      items.forEach((data, i) => { if (Array.isArray(data?.lines)) ingestItems(data, cardFeedTypes[i]); });
+    });
+    if (!completeCardFeed(next)) throw new Error("Incomplete card prices");
+    const now = Date.now();
+    Object.assign(next, { fetchedAt: now, nextAt: ninjaNextAt(now), status: "ready" });
+    if (league !== cardLeague()) return;
+    cardBag = next;
+    persistCardFeed(next);
+  } catch (error) {
+    Object.assign(bag, { error: error.message || "Could not reach poe.ninja", retryAt: Date.now() + PRICE_RETRY_MS, status: bag.fetchedAt ? "ready" : "error" });
+    bag.nextAt = bag.retryAt;
+  }
+  pushCards([]);
 }
 
 let betaPriceTimer;
@@ -14076,8 +14160,8 @@ function manageBetaPrices() {
   };
   ninjaFetch("/poe2/api/economy/leagues").then(rows => {
     if (timer !== betaPriceTimer || !Array.isArray(rows)) return;
-    const ids = rows.map(row => row?.id?.trim()).filter(Boolean);
-    if (ids.length && !ids.includes(leagueId())) state.league = ids[0];
+    pickCardLeague(rows);
+    if (cardLeagueId) state.league = cardLeagueId;
   }).catch(() => {}).finally(() => {
     if (timer !== betaPriceTimer || !cardsEnabled()) return;
     if (!prices.byName.size || prices.league!==leagueId()) hydrateCardFeed();
@@ -14659,7 +14743,7 @@ function onClick(event) {
   }
   if (event.target.closest("[data-check-prices]")) {
     if (activeGame() === "poe1") refreshPoe1Prices(true);
-    else refreshPrices(true);
+    else { refreshPrices(true); void refreshCardPrices(true); }
     return;
   }
   const ignore = event.target.closest("[data-wealth-ignore]");
@@ -14730,8 +14814,15 @@ function onClick(event) {
   }
   const modifierButton = event.target.closest("[data-price-hotkey-modifier]");
   if (modifierButton) {
-    const modifier = modifierButton.dataset.priceHotkeyModifier;
+    let modifier = modifierButton.dataset.priceHotkeyModifier;
     const keys = hotkeys();
+    if (activeGame() === "poe2") {
+      // Each button switches on and off, and one of them always stays on.
+      const on = priceHotkeyModifier(keys.price).split("+");
+      const next = ["Ctrl", "Alt"].filter((name) => on.includes(name) !== (name === modifier));
+      if (!next.length) return;
+      modifier = next.join("+");
+    }
     const spec = modifier + "+" + hotkeyMainKey(keys.price);
     if (!assignHotkey("price", spec)) return;
     finishHotkeyEdit();
@@ -15009,7 +15100,10 @@ document.addEventListener("keydown", (event) => {
     }
     if (ui.hotkeyCapture === "price") {
       if (["Control", "Shift", "Alt", "Meta"].includes(event.key) || event.repeat) return;
+      const both = activeGame() === "poe2" && event.ctrlKey && event.altKey;
       let name = event.key;
+      // Ctrl+Alt types other characters on some keyboards, so use the key itself.
+      if (both && /^[A-Z0-9]$/.test(String.fromCharCode(event.keyCode))) name = String.fromCharCode(event.keyCode);
       if (/^F([1-9]|1[0-2])$/i.test(name)) name = name.toUpperCase();
       else if (name === " ") name = "Space";
       else if (name.length === 1) name = name.toUpperCase();
@@ -15018,7 +15112,7 @@ document.addEventListener("keydown", (event) => {
         showToast("Ctrl+C copies the item.");
         return;
       }
-      const modifier = event.altKey ? "Alt" : event.ctrlKey ? "Ctrl" : priceHotkeyModifier(hotkeys().price);
+      const modifier = both ? "Ctrl+Alt" : event.altKey ? "Alt" : event.ctrlKey ? "Ctrl" : priceHotkeyModifier(hotkeys().price);
       if (!assignHotkey("price", modifier + "+" + name)) return;
     } else {
       const spec = formatHotkey(event);

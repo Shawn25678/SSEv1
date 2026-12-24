@@ -437,6 +437,36 @@ async function checkCardSchedule() {
   run('state.poe2CardsEnabled=false;manageBetaPrices()');
   now=timer.at;await timer.fn();
   assert.equal(requests,4*(types.length+1));
+  // Cards stay in the current softcore league, whichever one SSE shows.
+  {
+    const list=["HC "+current,current,"Standard","Hardcore","Early Access","HC Early Access"].map(id=>({id}));
+    const pick=rows=>{run('cardLeagueId=""');ctx.pickCardLeague(rows);return ctx.cardLeague();};
+    assert.equal(pick(list),current);
+    assert.equal(pick([{id:"HC Next One"},{id:"SSF Next One"},{id:"Next One"},...list]),"Next One");
+    assert.equal(pick([{id:"Hardcore"},{id:"Standard"}]),"Standard");
+    run('state.league="HC '+current+'"');assert.equal(pick(undefined),current);assert.equal(pick(list),current);
+    const asked=[],answer=ctx.ninjaFetch;ctx.ninjaFetch=path=>{asked.push(decodeURIComponent(path.split("league=")[1].split("&")[0]));return answer(path,true);};
+    ctx.window.chrome={webview:{postMessage(){}}};let pushed=0;const push=ctx.pushCards;ctx.pushCards=()=>{pushed++;};
+    run('state.poe2CardsEnabled=true;maybeRefreshNinja.enabled=true;cardBag=emptyPoe2Prices();prices=Object.assign(emptyPoe2Prices(leagueId()),{exaltedPerDivine:77,fetchedAt:'+now+'});prices.byName.set("kept",1)');
+    files.delete(feedKey);const own=run("prices");
+    await ctx.refreshCardPrices();
+    assert.deepEqual([...new Set(asked)],[current]);assert.equal(asked.length,types.length+1);assert.equal(pushed,1);
+    assert(run("prices")===own && own.exaltedPerDivine===77 && own.byName.size===1,"SSE's own prices are untouched");
+    const cards=ctx.cardPrices();assert.equal(cards.league,current);assert.equal(cards.exaltedPerDivine,160);assert(ctx.completeCardFeed(cards));
+    await ctx.refreshCardPrices();assert.equal(asked.length,types.length+1,"Once an hour");
+    assert.equal(JSON.parse(files.get(feedKey)).league,current);
+    run('cardBag=emptyPoe2Prices()');assert.equal(ctx.cardPrices().fetchedAt,now,"Kept over a restart");
+    // A failed check keeps the old prices and waits before the next one.
+    now+=3600000;omit="Currency";await ctx.refreshCardPrices();omit="";
+    assert.equal(ctx.cardPrices().exaltedPerDivine,160);const n=asked.length;await ctx.refreshCardPrices();assert.equal(asked.length,n);
+    // Back in the same league, SSE's own prices do for both.
+    run('state.league="'+current+'";prices=Object.assign(emptyPoe2Prices(leagueId()),{fetchedAt:'+now+'})');
+    assert(ctx.cardPrices()===run("prices"));await ctx.refreshCardPrices(true);assert.equal(asked.length,n);
+    // Picking another league hands the prices over, so cards never wait.
+    run('state.league="Standard";selectPoe2Prices()');assert.equal(ctx.cardPrices().fetchedAt,now);assert.equal(ctx.cardPrices().league,current);
+    ctx.ninjaFetch=answer;ctx.pushCards=push;delete ctx.window.chrome;run('state.poe2CardsEnabled=false');
+    console.log("Cards keep to the current softcore league in every other league.");
+  }
   console.log("One-time upgrade, standalone cache, restarts, hourly boundary, partial feed and retry passed.");
 }
 checkAsync().then(checkTradeMapping).then(checkCardSchedule).catch(error=>{console.error(error);process.exitCode=1});

@@ -358,6 +358,11 @@ function preservePackClaims(cards, held) {
     }
     cards = { ...cards, rewardClaims: [...claims.values()] };
   }
+  // Jewels stay with the boss server, so what was paid for them stays too.
+  if (Array.isArray(held?.jewelTrades) && held.jewelTrades.length) {
+    const trades = Array.isArray(cards?.jewelTrades) ? cards.jewelTrades : [];
+    cards = { ...cards, jewelTrades: [...trades, ...held.jewelTrades.filter(row => !trades.some(t => t?.id === row?.id))] };
+  }
   return cards;
 }
 
@@ -459,25 +464,25 @@ function cardTradeDue(item,gap=false) {
   const {name,base} = item;
   if (item.type === "Jewels" ? !knownJewel(name,base) : !window.SSEUniqueCatalog?.includes(item)) return false;
   loadUniqueQuotes();
-  const entry = cardTradeChecks.get(uniqueTradeKey(leagueId(),name,base));
+  const entry = cardTradeChecks.get(uniqueTradeKey(cardLeague(),name,base));
   return Date.now() >= cardTradeDueAt(entry,gap);
 }
 
 function cardUnlisted(item) {
   loadUniqueQuotes();
-  return cardTradeChecks.get(uniqueTradeKey(leagueId(),item.name,item.base))?.unlisted === true;
+  return cardTradeChecks.get(uniqueTradeKey(cardLeague(),item.name,item.base))?.unlisted === true;
 }
 
 function cardTradeQuote(item) {
   if (activeGame() !== "poe2" || item.bonus) return;
   loadUniqueQuotes();
-  const quote = cardTradeChecks.get(uniqueTradeKey(leagueId(),item.name,item.base));
+  const quote = cardTradeChecks.get(uniqueTradeKey(cardLeague(),item.name,item.base));
   if (cardQuoteUsable(quote)) return quote;
 }
 
 function packTradeState(item) {
   loadUniqueQuotes();
-  const key = uniqueTradeKey(leagueId(),item.name,item.base);
+  const key = uniqueTradeKey(cardLeague(),item.name,item.base);
   const entry = cardTradeChecks.get(key), request = uniqueQuotes.get(key);
   const due = cardTradeDueAt(entry,true);
   if (entry?.unlisted && due > Date.now()) return {unlisted:true,retryAt:due};

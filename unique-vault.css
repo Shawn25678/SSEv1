@@ -781,17 +781,89 @@
 }
 #unique-vault .uv-raid-numbers b[data-big] {font-size:clamp(38px,8cqh,68px);color:#fff6dd;text-shadow:0 0 3px #000,0 3px 5px #000,0 0 26px #ff9b3d}
 #unique-vault .uv-raid-numbers b[data-crit] {font-size:clamp(30px,6.2cqh,52px);color:#ffd23f;text-shadow:0 0 3px #000,0 3px 4px #000,0 0 20px #ff5a1f}
+#unique-vault .uv-raid-numbers b[data-element] {color:color-mix(in srgb,var(--el) 82%,#fff);text-shadow:0 0 3px #000,0 2px 4px #000,0 0 18px var(--el)}
 #unique-vault .uv-raid-numbers b[data-big][data-crit] {font-size:clamp(44px,9.4cqh,80px)}
 #unique-vault .uv-raid-numbers b:not([data-who=""])[data-who] {color:#bfe4ff;text-shadow:0 0 2px #000,0 2px 3px #000,0 0 12px #3f8fd0}
 #unique-vault .uv-raid-numbers b:not([data-who=""])[data-who]::after {content:attr(data-who);display:block;margin-top:3px;font:600 14px/1.2 var(--uv-text,sans-serif);text-align:center}
 #unique-vault .uv-raid-numbers b:not([data-note=""])[data-note]::after {content:attr(data-note);display:block;margin-top:4px;font:700 clamp(14px,2.3cqh,18px)/1.2 var(--uv-text,sans-serif);color:#ffe9bf;text-align:center;text-shadow:0 0 3px #000,0 1px 3px #000,0 0 8px #000}
+#unique-vault .uv-raid-numbers b[data-element]:not([data-note=""])[data-note]::after {color:var(--el)}
+/* The element bars, under his health. */
+/* One look for every bar in the fight: a dark track with a black edge, a solid
+   fill, and the name and number on the bar itself, so nothing behind it matters. */
+#unique-vault .uv-gauge {position:relative;display:block;height:24px;color:#fff;font:700 14px/24px var(--uv-text,sans-serif);text-align:left}
+#unique-vault .uv-gauge[hidden] {display:none}
+#unique-vault .uv-gauge i {position:absolute;inset:0;display:block;overflow:hidden;box-sizing:border-box;background:#0a0708;border:2px solid var(--el);outline:2px solid #050304;box-shadow:0 3px 9px #000}
+#unique-vault .uv-gauge u {position:absolute;inset:0;background:linear-gradient(color-mix(in srgb,var(--el) 88%,#fff),var(--el) 45%,color-mix(in srgb,var(--el) 62%,#000));transform:scaleX(0);transform-origin:0 50%}
+#unique-vault .uv-gauge small,#unique-vault .uv-gauge b {position:absolute;top:0;font:inherit;white-space:nowrap;text-shadow:0 0 2px #000,0 0 3px #000,0 1px 2px #000,0 0 5px #000}
+#unique-vault .uv-gauge small {left:9px}
+#unique-vault .uv-gauge b {right:9px;font-variant-numeric:tabular-nums}
+#unique-vault .uv-gauge[data-on] i {border-color:#fff;box-shadow:0 0 14px 3px var(--el)}
+#unique-vault .uv-raid-bars {display:flex;justify-content:center;gap:12px;margin-top:9px}
+#unique-vault .uv-raid-bars:empty {display:none}
+#unique-vault .uv-raid-bars .uv-gauge {flex:0 1 178px;min-width:0}
+#unique-vault .uv-raid-bars .uv-gauge[data-element=cold] {--el:#1f9ff0}
+#unique-vault .uv-raid-bars .uv-gauge[data-element=fire] {--el:#f0641a}
+#unique-vault .uv-raid-bars .uv-gauge[data-element=lightning] {--el:#8a72ff}
+#unique-vault .uv-raid-bars img {position:absolute;left:2px;top:2px;width:20px;height:20px}
+#unique-vault .uv-raid-bars img~small {left:28px}
+#unique-vault .uv-raid-bars [data-spent] {opacity:.5}
+/* The stun bar, right under her health. The mark is where she is primed. */
+#unique-vault .uv-raid-stun {--el:#d9a520;margin-top:9px}
+#unique-vault .uv-raid-stun s {position:absolute;left:70%;top:0;bottom:0;width:2px;background:#fff;box-shadow:0 0 0 1px #000}
+#unique-vault .uv-raid-stun[data-primed] {--el:#ffc62b}
+#unique-vault .uv-raid-stun[data-primed] i {border-color:#fff2c0;box-shadow:0 0 12px 2px #ffc62b}
+#unique-vault .uv-raid-stun[data-on] s {opacity:0}
+/* What is on her now. */
+#unique-vault .uv-raid-debuffs {display:flex;justify-content:center;gap:10px;min-height:64px;margin:10px 0 0;padding:0;list-style:none;transition:opacity .14s}
+#unique-vault .uv-raid-debuffs[data-away] {opacity:0}
+#unique-vault .uv-raid-debuffs li {display:grid;justify-items:center;gap:0;width:76px;color:color-mix(in srgb,var(--el) 45%,#fff);font:700 14px/1 var(--uv-text,sans-serif)}
+#unique-vault .uv-raid-debuffs span {position:relative;display:block;width:40px;height:40px;box-sizing:border-box;overflow:hidden;border:2px solid var(--el);background:color-mix(in srgb,var(--el) 35%,#0b0708);box-shadow:0 1px 6px #000}
+#unique-vault .uv-raid-debuffs img {display:block;width:100%;height:100%}
+#unique-vault .uv-raid-debuffs u {position:absolute;inset:0;background:#000a;transform:scaleY(0);transform-origin:50% 0}
+#unique-vault .uv-raid-debuffs b {position:absolute;right:2px;bottom:1px;font:700 14px/1 var(--uv-text,sans-serif);color:#fff}
+#unique-vault .uv-raid-debuffs small {font:inherit;line-height:20px;padding:0 5px;white-space:nowrap;background:#0a0708e0}
+#unique-vault .uv-raid-shout {position:absolute;left:50%;top:36%;transform:translate(-50%,-50%);z-index:1;opacity:0;pointer-events:none;white-space:nowrap;
+  font:700 clamp(34px,7.4cqh,62px)/1 var(--uv-display);color:color-mix(in srgb,var(--el) 55%,#fff);text-shadow:0 0 4px #000,0 3px 6px #000,0 0 30px var(--el)}
 /* Your passives, at the foot of the fight. */
-#unique-vault .uv-raid-passives {position:absolute;left:300px;right:300px;bottom:14px;z-index:1;display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin:0;padding:0;list-style:none}
+#unique-vault .uv-raid-foot {position:absolute;left:300px;right:300px;bottom:14px;z-index:1;display:grid;gap:10px;justify-items:center}
+/* Everyone's health, and what her attacks do to it. */
+#unique-vault .uv-raid-lives {display:flex;width:100%;align-items:end;justify-content:center;gap:14px}
+#unique-vault .uv-raid-lives:empty {display:none}
+#unique-vault .uv-hp {position:relative;display:grid;flex:0 1 192px;min-width:122px;grid-template-columns:44px minmax(0,1fr);gap:3px 0;align-items:end;color:#f6e6cb;font:600 14px/1.15 var(--uv-text,sans-serif);text-shadow:0 0 3px #000,0 1px 3px #000}
+#unique-vault .uv-hp[data-you] {flex:0 1 444px;min-width:240px;grid-template-columns:64px minmax(0,1fr);font-size:17px}
+#unique-vault .uv-hp .uv-portrait {grid-row:1/3;z-index:1;width:44px;height:44px;text-shadow:none}
+#unique-vault .uv-hp[data-you] .uv-portrait {width:64px;height:64px}
+#unique-vault .uv-hp .uv-passive {transition:filter .3s}
+#unique-vault .uv-hp>small {padding-left:10px;font:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#unique-vault .uv-hp[data-you]>small {padding-left:12px;font-family:Georgia,serif;font-weight:500;font-size:19px}
+#unique-vault .uv-hp>i {position:relative;display:block;height:22px;margin-left:-5px;box-sizing:border-box;overflow:hidden;background:#120807;border:2px solid #d79a55;box-shadow:0 0 0 2px #050304,0 3px 9px #000;transition:border-color .3s}
+#unique-vault .uv-hp[data-you]>i {height:30px;margin-left:-6px}
+#unique-vault .uv-hp i>* {position:absolute;inset:0;transform-origin:0 50%}
+#unique-vault .uv-hp s {background:linear-gradient(#f0993c,#b8560f);transition:transform .55s .4s ease-in}
+#unique-vault .uv-hp u {background:linear-gradient(#ff8a6a,#d3281f 46%,#971312 54%,#6f0b0c);transition:transform .14s ease-out}
+#unique-vault .uv-hp b {padding-left:6px;display:grid;place-items:center;font:700 13px/1 var(--uv-text,sans-serif);color:#fff;font-variant-numeric:tabular-nums;text-shadow:0 0 2px #000,0 0 3px #000,0 1px 2px #000}
+#unique-vault .uv-hp[data-you] b {font-size:18px}
+#unique-vault .uv-hp em {position:absolute;right:4px;bottom:calc(100% + 1px);opacity:0;pointer-events:none;font:700 17px/1 var(--uv-text,sans-serif);color:#ff9a80}
+#unique-vault .uv-hp[data-you] em {right:2px;bottom:38px;font-size:28px}
+#unique-vault .uv-raid-lives[data-danger] .uv-hp>i {border-color:#ffc14f;box-shadow:0 0 0 2px #050304,0 0 14px 3px #ff7a2ab0}
+#unique-vault .uv-hp[data-low]>i {border-color:#ff6a4d}
+#unique-vault .uv-hp[data-low]>small {color:#ffc0ab}
+#unique-vault .uv-hp[data-down]>i {border-color:#a33327;background:repeating-linear-gradient(115deg,#3a0d0c 0 9px,#1c0706 9px 18px)}
+#unique-vault .uv-hp[data-down] .uv-passive {filter:grayscale(1) brightness(.5)}
+#unique-vault .uv-hp[data-down]>small {color:#ffb39f}
+@media(prefers-reduced-motion:no-preference) {
+  #unique-vault .uv-hp[data-low]>i {animation:uv-hp-low .8s ease-in-out infinite alternate}
+}
+@keyframes uv-hp-low {to {box-shadow:0 0 0 2px #050304,0 0 15px 3px #ff3d26c0}}
+#unique-vault .uv-raid-wound {position:absolute;inset:0;opacity:0;pointer-events:none;background:radial-gradient(ellipse at 50% 45%,transparent 42%,#b10d0db8 100%)}
+#unique-vault .uv-raid-down {position:absolute;inset:0;z-index:1;opacity:0;pointer-events:none;display:grid;place-content:end center;gap:4px;padding-bottom:clamp(84px,17cqh,150px);text-align:center;background:radial-gradient(ellipse at 50% 42%,transparent 38%,#5a0808a8)}
+#unique-vault .uv-raid-down strong {font:700 clamp(30px,6cqh,52px)/1 var(--uv-display);color:#ff8d78;text-shadow:0 0 4px #000,0 3px 8px #000}
+#unique-vault .uv-raid-down span {min-height:24px;font:600 18px/24px var(--uv-text,sans-serif);color:#f1dcc0;text-shadow:0 0 3px #000,0 1px 3px #000}
+#unique-vault .uv-raid-passives {display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin:0;padding:0;list-style:none}
 #unique-vault .uv-raid-passives li {display:flex;align-items:center;gap:6px;height:34px;box-sizing:border-box;padding:0 9px 0 5px;background:#120b09e0;border:1px solid #5d4126;color:#b9a27f;font:600 14px/1 var(--uv-text,sans-serif);white-space:nowrap}
 #unique-vault .uv-raid-passives li[data-on] {border-color:#e0a24a;color:#ffe2a0}
-#unique-vault .uv-raid-passives .uv-money {display:block;flex:none;width:24px;height:24px;font-size:0;line-height:0}
-#unique-vault .uv-raid-passives .uv-money::before {display:block;width:100%;height:100%;margin:0}
-#unique-vault .uv-raid-passives li:not([data-on]) .uv-money {opacity:.6}
+#unique-vault .uv-raid-passives .uv-passive {flex:none;width:26px;height:26px}
+#unique-vault .uv-raid-passives li:not([data-on]) .uv-passive {opacity:.6}
 #unique-vault .uv-raid-passives b {width:40px;text-align:left;font-variant-numeric:tabular-nums}
 #unique-vault .uv-raid-passives[data-many=true] span {display:none}
 #unique-vault .uv-raid-passives[data-many=true] li {padding-right:4px}
@@ -802,6 +874,14 @@
 #unique-vault .uv-raid-bar>* {position:absolute;inset:0;transform-origin:0 50%}
 #unique-vault .uv-raid-bar>i {background:linear-gradient(#ff7a4c,#c22416 48%,#7c0f0c)}
 #unique-vault .uv-raid-bar>u {background:#ffd79a;opacity:.75}
+/* In the fight it is bigger and says her health. The loot is next to it. */
+#unique-vault .uv-raid-life {position:relative}
+#unique-vault .uv-raid-life .uv-raid-bar {height:26px;box-sizing:border-box;border:2px solid #d79a55;box-shadow:0 0 0 2px #050304,0 3px 9px #000}
+#unique-vault .uv-raid-life .uv-raid-bar>b {left:9px;text-align:left;font:700 16px/22px var(--uv-text,sans-serif);color:#fff;font-variant-numeric:tabular-nums;text-shadow:0 0 2px #000,0 0 3px #000,0 1px 2px #000}
+#unique-vault .uv-raid-life .uv-raid-loot {position:absolute;left:calc(100% + 14px);top:50%;transform:translateY(-50%);font:600 14px/1 var(--uv-text,sans-serif);white-space:nowrap}
+/* Where a boss changes shape. It goes out once she has. */
+#unique-vault .uv-raid-bar>s {left:calc(var(--turns)*100% - 1px);right:auto;width:2px;background:#ffe3a6;box-shadow:0 0 6px 1px #ff5a30;transition:opacity .6s}
+#unique-vault .uv-raid-bar>s[data-past] {opacity:0}
 #unique-vault .uv-raid-facts {display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:6px;font:600 14px/1.3 var(--uv-text,sans-serif);font-variant-numeric:tabular-nums}
 /* Health and time on one line, the loot below: no boss's health is too long. */
 #unique-vault .uv-lobby-plate .uv-raid-facts {display:grid;grid-template-columns:auto auto;gap:4px 12px;text-align:left;white-space:nowrap}
@@ -845,17 +925,6 @@
 /* A long name is cut short, but it stays there to read and to click. */
 #unique-vault button.uv-name {display:inline-block;max-width:calc(100% - 34px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;min-width:0;min-height:0;height:auto;margin:0;padding:0;border:0;background:none;box-shadow:none;color:inherit;font:inherit;letter-spacing:inherit;text-align:inherit;text-transform:none;cursor:pointer}
 #unique-vault button.uv-name:is(:hover,:focus-visible) {color:#ffe9b8;text-decoration:underline;text-underline-offset:3px}
-#unique-vault .uv-profile .uv-tree-side {gap:10px}
-#unique-vault .uv-profile .uv-tree-earn {margin:0;padding:0;border:0}
-#unique-vault .uv-profile .uv-tree-earn>span:last-child {display:block;min-height:19px;color:#efdabe;font-size:14px;font-variant-numeric:tabular-nums}
-#unique-vault .uv-profile dl {display:grid;width:100%;margin:0;color:#f3dfba;font-size:14px;font-variant-numeric:tabular-nums}
-#unique-vault .uv-profile dl>div {display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px solid #70523a55}
-#unique-vault .uv-profile dt {color:#bfa98a}
-#unique-vault .uv-profile dd {margin:0;font-weight:600}
-#unique-vault .uv-profile :is(dd small,[data-v-profiledrop]) {color:#cdb690;font-size:13px;font-weight:500}
-#unique-vault .uv-profile [data-v-profiledrop] {min-height:18px}
-#unique-vault .uv-profile-node {min-height:84px;margin-top:auto;color:#e6d2b2;font-size:14px;line-height:1.45}
-#unique-vault .uv-profile-node b {display:block;color:#ffe1b0;font:500 18px/1.3 Georgia,serif}
 #unique-vault .uv-lobby .uv-pack-bar h3 {margin:0;font:500 22px/1.2 Georgia,serif;color:#fae5be;text-align:center}
 #unique-vault .uv-lobby h4 {margin:0;font:500 17px/1.3 Georgia,serif;color:#fae5be}
 #unique-vault .uv-lobby-body {--side:clamp(250px,25cqw,360px);position:relative;min-height:0;overflow:hidden;background:#050304}
@@ -875,37 +944,25 @@
 #unique-vault .uv-lobby-panels>* {pointer-events:auto}
 #unique-vault .uv-lobby-party,#unique-vault .uv-lobby-bring {align-self:start;box-sizing:border-box;max-height:100%;min-height:0;padding:13px 14px;background:linear-gradient(#120b09e0,#0a0606cc);border:1px solid #7d5430;box-shadow:inset 0 0 0 1px #0b0504,0 4px 18px #000a}
 #unique-vault .uv-lobby-party ul {display:grid;gap:8px;margin:9px 0 0;padding:0;list-style:none}
-#unique-vault .uv-lobby-seat {display:flex;align-items:center;gap:12px;min-width:0;padding:4px 9px;background:linear-gradient(100deg,#4a1a10d0,#140a08e0);border:1px solid #c4703c;color:#ffe9c2}
-#unique-vault .uv-lobby-seat b {display:block;font:500 16px/1.25 Georgia,serif}
-#unique-vault .uv-lobby-seat small {color:#dcc39c;font-size:13px}
-#unique-vault .uv-lobby-sleeve {position:relative;flex:none;display:block;width:clamp(26px,5.6cqh,42px);aspect-ratio:2/3;overflow:hidden}
-#unique-vault .uv-lobby-sleeve>* {position:absolute;inset:0;width:100%;height:100%;transform:none}
 #unique-vault .uv-lobby-party p {margin:10px 0 0;color:#bda98f;font-size:13px;line-height:1.4}
 #unique-vault .uv-lobby-party {overflow:auto}
 #unique-vault .uv-lobby-boss {transition:filter .6s}
 #unique-vault .uv-lobby-boss[data-beaten] {filter:grayscale(.8) brightness(.42)}
 /* Small rows, to leave room for the name and the top players. */
 #unique-vault .uv-lobby .uv-lobby-party ul {gap:5px}
-#unique-vault .uv-lobby .uv-lobby-sleeve {width:20px}
-#unique-vault .uv-lobby .uv-lobby-seat>span:last-child {display:flex;flex:1;align-items:baseline;justify-content:space-between;gap:8px;min-width:0}
-#unique-vault .uv-lobby .uv-lobby-seat b {font-size:15px}
 #unique-vault .uv-lobby :is(.uv-lobby-seat b,.uv-rooms b,.uv-lobby-day li>b) {display:flex;align-items:baseline;gap:4px;min-width:0;overflow:hidden;white-space:nowrap}
 #unique-vault .uv-lobby :is(.uv-lobby-seat b,.uv-rooms b,.uv-lobby-day li>b)>small {flex:none}
 #unique-vault .uv-lobby :is(.uv-lobby-seat b,.uv-rooms b,.uv-lobby-day li>b)>button.uv-name {flex:0 1 auto;max-width:none}
 #unique-vault .uv-lobby [data-profile]:not(button) {cursor:pointer}
 #unique-vault .uv-lobby .uv-lobby-seat[data-profile]:hover {border-color:#f0b063;background:linear-gradient(100deg,#6a2716e0,#231009e8)}
 #unique-vault .uv-lobby [data-profile]:not(button):hover .uv-name {color:#ffe9b8;text-decoration:underline;text-underline-offset:3px}
-#unique-vault .uv-lobby .uv-lobby-seat small {flex:none}
 #unique-vault .uv-lobby .uv-lobby-party>p {margin-top:8px;font-size:12px}
 #unique-vault .uv-lobby-day h4 {font-size:15px}
 #unique-vault .uv-lobby-day:not(:has(> :not([hidden]))) {display:none}
 /* The live party: its code, open seats and who is ready. */
-#unique-vault .uv-party-room {display:flex;align-items:end;gap:6px;margin-top:8px}
-#unique-vault .uv-party-room>span {flex:1;min-width:0}
-#unique-vault .uv-party-room small {display:block;color:#bda98f;font-size:12px}
-#unique-vault .uv-party-room output {color:#ffde99;font:600 24px/1.1 Consolas,monospace;letter-spacing:.12em;user-select:text}
+#unique-vault .uv-party-room {display:flex;align-items:center;gap:6px;margin-top:8px}
+#unique-vault .uv-party-room>span {flex:1;min-width:0;color:#dcc39c;font-size:14px;line-height:1.3}
 #unique-vault .uv-party-join {display:grid;gap:7px;margin-top:9px}
-#unique-vault .uv-party-join>span {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px}
 #unique-vault [data-v-treeopen] b {display:inline-block;min-width:18px;box-sizing:border-box;padding:0 5px;border-radius:9px;background:#e2a64f;color:#23130a;font:700 12px/18px var(--font-ui,"Segoe UI",sans-serif);text-align:center}
 #unique-vault .uv-raid-tree {width:min(1130px,94vw,calc((86vh - 104px)*4/3 + 326px))}
 #unique-vault .uv-raid-tree header>span {margin-left:auto;padding-right:18px;color:#d9c6a8;font-size:14px}
@@ -918,6 +975,7 @@
 #unique-vault .uv-kind {--kind:#ff8a5c;color:var(--kind);font-weight:600}
 #unique-vault .uv-kind[data-kind=reward] {--kind:#ffd66e}
 #unique-vault .uv-kind[data-kind=party] {--kind:#8fc7ff}
+#unique-vault .uv-kind[data-kind=defence] {--kind:#5fe0c4}
 #unique-vault :is(.uv-tree-node,[data-v-profilenode]) .uv-kind::after {content:" ·";color:#bfa888}
 #unique-vault .uv-tree-key {position:absolute;left:12px;bottom:10px;display:grid;gap:5px;margin:0;padding:0;list-style:none;color:#dcc7a4;font:500 13px/1.2 var(--uv-text,sans-serif);pointer-events:none}
 #unique-vault .uv-tree-key[data-states] {left:auto;right:12px}
@@ -931,6 +989,7 @@
 #unique-vault .uv-tree button[data-kind]::after {--kind:#ff8a5c;content:"";position:absolute;right:-3px;top:-3px;width:11px;height:11px;border-radius:50%;background:var(--kind);box-shadow:0 0 0 2px #120b08}
 #unique-vault .uv-tree button[data-kind=reward]::after {--kind:#ffd66e}
 #unique-vault .uv-tree button[data-kind=party]::after {--kind:#8fc7ff}
+#unique-vault .uv-tree button[data-kind=defence]::after {--kind:#5fe0c4}
 #unique-vault .uv-tree>:is(button,img,span) {position:absolute;transform:translate(-50%,-50%)}
 #unique-vault .uv-tree-start {display:grid;place-items:center;width:58px;height:58px;border-radius:50%;background:radial-gradient(#b8672b,#3b1f12 74%);box-shadow:0 0 0 2px #d79a55,0 0 0 6px #20110a,0 0 30px #e48d3f80;color:#fff0d4;font:600 24px/1 Georgia,serif}
 #unique-vault .uv-tree>img {height:10.5%;width:auto;filter:drop-shadow(0 0 10px #e48d3f66);pointer-events:none}
@@ -943,25 +1002,120 @@
 #unique-vault .uv-tree-bar {display:block;height:8px;margin:4px 0 8px;overflow:hidden;background:#0a0807;box-shadow:inset 0 0 0 1px #6d5236}
 #unique-vault .uv-tree-bar i {display:block;height:100%;transform-origin:left;background:linear-gradient(#f0b862,#b8672b)}
 #unique-vault .uv-tree button {--rim:#6b5138;display:grid;place-items:center;width:46px;height:46px;padding:0;border:0;border-radius:50%;background:radial-gradient(#2d221b,#120d0b 74%);box-shadow:0 0 0 2px var(--rim),0 0 0 4px #120b08,0 3px 8px #000b;cursor:pointer}
-#unique-vault .uv-tree button[data-node$="6"] {width:54px;height:54px}
+#unique-vault [data-element=poison] {--el:#9df25c}
+#unique-vault [data-element=cold] {--el:#a4e4ff}
+#unique-vault [data-element=fire] {--el:#ff9a45}
+#unique-vault [data-element=lightning] {--el:#cbd6ff}
+#unique-vault [data-element=chaos] {--el:#d596ff}
+#unique-vault [data-element=bleed] {--el:#ff6b62}
+#unique-vault [data-element=strike] {--el:#ff5a3c}
+#unique-vault [data-element=guard] {--el:#ffd26a}
+#unique-vault .uv-kind[data-element] {--kind:var(--el)}
+#unique-vault .uv-tree button[data-element] {width:54px;height:54px;background:radial-gradient(color-mix(in srgb,var(--el) 34%,#1a120e),#120d0b 74%)}
+#unique-vault .uv-tree button[data-element]::after {--kind:var(--el)}
 #unique-vault .uv-raid-tree .uv-money[data-orb]:empty {display:block;font-size:0;line-height:0}
 #unique-vault .uv-raid-tree .uv-money[data-orb]:empty::before {display:block;width:100%;height:100%;margin:0}
-#unique-vault .uv-tree .uv-money {width:72%;height:72%;filter:grayscale(.55) brightness(.72)}
+#unique-vault .uv-passive {display:block;border-radius:50%;object-fit:cover}
+#unique-vault .uv-tree .uv-passive {width:100%;height:100%;filter:grayscale(.8) brightness(.55)}
 #unique-vault .uv-tree button[data-state=open] {--rim:#7fd06a}
-#unique-vault .uv-tree button[data-state=open] .uv-money {filter:none}
+#unique-vault .uv-tree button[data-state=open] .uv-passive {filter:brightness(.85)}
 #unique-vault .uv-tree button[data-state=taken] {--rim:#ffd183;background:radial-gradient(#7a4a22,#2a150b 74%)}
-#unique-vault .uv-tree button[data-state=taken] .uv-money {filter:drop-shadow(0 0 6px #ffbd6399)}
+#unique-vault .uv-tree button[data-element][data-state=taken] {background:radial-gradient(color-mix(in srgb,var(--el) 62%,#2a150b),#2a150b 78%);box-shadow:0 0 0 2px var(--rim),0 0 0 4px #120b08,0 0 18px 3px color-mix(in srgb,var(--el) 55%,transparent)}
+#unique-vault .uv-tree button[data-state=taken] .uv-passive {filter:brightness(1.15)}
+#unique-vault .uv-tree button[data-small] {width:36px;height:36px}
+#unique-vault .uv-tree button[data-small]::after {width:9px;height:9px}
 #unique-vault .uv-tree button:hover {filter:brightness(1.3)}
 #unique-vault .uv-tree button[aria-pressed=true] {outline:2px solid #fff0cd;outline-offset:5px}
-#unique-vault .uv-tree-node {display:grid;grid-template-rows:52px 96px auto 36px;justify-items:start;color:#e6d2b2;font-size:15px}
+#unique-vault .uv-tree-node {display:grid;grid-template-rows:52px minmax(178px,auto) auto 36px;justify-items:start;color:#e6d2b2;font-size:15px}
 #unique-vault .uv-tree-node>div {display:flex;align-items:center;gap:12px}
-#unique-vault .uv-tree-node>div .uv-money {width:44px;height:44px;flex:none}
+#unique-vault .uv-tree-icon {width:48px;height:48px;flex:none}
+#unique-vault .uv-tree-icon .uv-passive {width:100%;height:100%;box-shadow:0 0 0 2px #a87a45}
 #unique-vault .uv-tree-node small {color:#bfa888;font-size:13px}
 #unique-vault .uv-tree-node h4 {margin:0;color:#ffe1b0;font:500 19px/1.2 Georgia,serif}
-#unique-vault .uv-raid-tree .uv-tree-node p {margin:0;padding:12px 0 0;border:0;color:#efdcc0;font-size:15px;line-height:1.45}
+#unique-vault .uv-raid-tree .uv-tree-node p {margin:0;padding:10px 0;border:0;color:#efdcc0;font-size:14px;line-height:1.4;white-space:pre-line}
 #unique-vault .uv-tree-node .uv-button {min-width:112px;padding:8px 18px}
 #unique-vault .uv-tree-node>span {padding-top:8px;color:#d9b98c;font-size:13px;line-height:1.35}
 #unique-vault .uv-raid-tree>p {margin-top:14px}
+/* Portraits, with the level under them. */
+#unique-vault .uv-portrait {position:relative;display:grid;justify-items:center;flex:none;width:48px;height:48px}
+#unique-vault .uv-portrait .uv-passive {width:100%;height:100%;box-shadow:0 0 0 2px #a87a45,0 0 0 4px #120b08,0 3px 9px #000c}
+#unique-vault .uv-portrait>.uv-level {position:absolute;bottom:-7px;margin:0}
+/* A player's profile: who they are on top, the tree, and what they did beside it. */
+#unique-vault .uv-profile {width:min(1250px,95vw,calc((86vh - 118px)*4/3 + 424px))}
+#unique-vault .uv-profile .uv-tree-body {grid-template-columns:minmax(0,1fr) 350px}
+#unique-vault .uv-profile header {gap:18px}
+#unique-vault .uv-profile header>span[data-v-profileface] {margin:0;padding:3px 0 0 4px}
+#unique-vault .uv-profile header .uv-portrait {width:52px;height:52px}
+#unique-vault .uv-profile header .uv-tree-earn {display:grid;grid-template-columns:auto auto minmax(120px,260px);align-items:center;gap:2px 14px;width:auto;margin:0;padding:0;border:0}
+#unique-vault .uv-profile header h3 {grid-column:1/-1;line-height:1.15}
+#unique-vault .uv-profile header h4 {margin:0;color:#ffcf83;font:600 15px/1.3 var(--uv-text,sans-serif)}
+#unique-vault .uv-profile header .uv-tree-bar {order:1;margin:0}
+#unique-vault .uv-profile header .uv-tree-earn>span:last-child {color:#efdabe;font-size:14px;font-variant-numeric:tabular-nums}
+#unique-vault .uv-profile .uv-tree-side {justify-content:flex-start;gap:12px}
+#unique-vault .uv-profile .uv-tree-side>* {box-sizing:border-box;width:100%}
+#unique-vault .uv-profile section h4 {display:flex;align-items:center;gap:8px;margin:0;color:#d9b98c;font:600 13px/1.3 var(--uv-text,sans-serif)}
+#unique-vault .uv-profile section h4 b {color:#ffe9c2;font-size:16px;font-variant-numeric:tabular-nums}
+#unique-vault small.uv-place {display:inline-block;padding:0 6px;border-radius:9px;background:#8a5426;color:#ffe9c2;font:700 12px/18px var(--uv-text,sans-serif);font-variant-numeric:tabular-nums}
+#unique-vault .uv-profile-drop {display:grid;grid-template-columns:134px minmax(0,1fr);gap:16px;align-items:center;padding:12px;background:radial-gradient(ellipse at 22% 50%,#7a431f80,transparent 62%),#0e0907;box-shadow:inset 0 0 0 1px #6d5236}
+#unique-vault .uv-profile-card {min-height:0;padding:0;border:0;background:none;box-shadow:0 8px 22px #000c;cursor:zoom-in}
+#unique-vault .uv-profile-card:is(:hover,:focus-visible) {transform:translateY(-3px)}
+#unique-vault .uv-profile-card[data-none] {box-sizing:border-box;border:1px dashed #6d5236;box-shadow:none;cursor:default}
+#unique-vault .uv-profile-drop>div {display:grid;gap:5px;min-width:0;color:#e6d2b2;font-size:14px}
+#unique-vault .uv-profile-drop>div>b {color:#ffe9c2;font:500 20px/1.2 Georgia,serif;overflow-wrap:anywhere}
+#unique-vault .uv-profile-drop>div>span:empty {display:none}
+#unique-vault .uv-profile-drop>div>strong {display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-top:5px;color:#ffda99;font-size:19px;font-variant-numeric:tabular-nums}
+#unique-vault .uv-profile-packs ul {display:flex;flex-wrap:wrap;gap:6px 9px;margin:8px 0 0;padding:0;list-style:none}
+#unique-vault .uv-profile-packs li {display:grid;justify-items:center;gap:2px;min-width:40px;color:#ffe9c2;font-size:13px;font-variant-numeric:tabular-nums}
+#unique-vault .uv-profile-packs img {display:block;height:52px;width:auto;filter:drop-shadow(0 3px 6px #000c)}
+#unique-vault .uv-profile-packs small:not(.uv-place) {display:block;margin-top:5px;color:#bfa888;font-size:12px}
+#unique-vault .uv-profile dl {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:0}
+#unique-vault .uv-profile dl>div {display:flex;flex-direction:column-reverse;justify-content:flex-end;gap:1px;padding:6px 9px 7px;background:#17100c;box-shadow:inset 0 0 0 1px #5a4632}
+#unique-vault .uv-profile dt {display:flex;justify-content:space-between;align-items:center;gap:4px;color:#bfa98a;font-size:12px;line-height:18px;white-space:nowrap}
+#unique-vault .uv-profile dt .uv-place {padding:0 5px;font-size:11px}
+#unique-vault .uv-profile dd {margin:0;color:#ffe9c2;font:600 17px/1.25 var(--uv-text,sans-serif);font-variant-numeric:tabular-nums}
+#unique-vault .uv-raid-tree.uv-profile .uv-tree-side>p {margin:auto 0 0;padding:0;border:0;color:#bfa888;font-size:13px}
+#unique-vault .uv-raid-tree.uv-profile .uv-tree-side>p:empty {display:none}
+#unique-vault .uv-profile-map {position:relative;align-self:start;min-width:0}
+#unique-vault .uv-read-note {position:absolute;z-index:2;box-sizing:border-box;width:270px;padding:11px 14px 12px;background:#0d0806f5;box-shadow:0 0 0 1px #a87a45,0 8px 26px #000d;color:#efdcc0;font-size:14px;line-height:1.4;white-space:pre-line;pointer-events:none}
+#unique-vault .uv-read-note b {display:block;color:#ffe1b0;font:500 18px/1.3 Georgia,serif}
+#unique-vault .uv-read-note .uv-kind {display:block;margin-bottom:5px;font-size:13px}
+#unique-vault .uv-read-note .uv-kind::after {content:none!important}
+#unique-vault .uv-profile-map>.uv-pack-peek {inset:0;justify-items:center;background:#070403c4}
+#unique-vault .uv-profile-map>.uv-pack-peek>.uv-card {width:min(62cqh,60cqw,440px)}
+/* Four seats to a party. An empty one invites a friend. */
+#unique-vault .uv-lobby-party>h4 em {margin-left:auto;color:#d9b98c;font:600 14px/1 var(--uv-text,sans-serif);font-variant-numeric:tabular-nums}
+#unique-vault .uv-lobby .uv-lobby-party ul[data-v-lobbyseats] {grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin-top:11px}
+#unique-vault .uv-lobby-seat {position:relative;display:grid;justify-items:center;align-content:center;gap:1px;box-sizing:border-box;min-width:0;height:112px;padding:8px 8px 7px;background:radial-gradient(ellipse at 50% 26%,#5a2a18d0,#150b08e8 74%);box-shadow:inset 0 0 0 1px #7d5430;color:#ffe9c2;text-align:center}
+#unique-vault .uv-lobby .uv-lobby-seat>b {justify-content:center;width:100%;margin-top:9px;font:500 15px/1.25 Georgia,serif}
+#unique-vault .uv-lobby-seat>small {color:#dcc39c;font-size:13px;line-height:1.3}
+#unique-vault .uv-lobby-seat[data-you] {box-shadow:inset 0 0 0 1px #e2a64f}
+#unique-vault .uv-lobby-seat[data-ready] {box-shadow:inset 0 0 0 1px #6fae58,inset 0 -26px 24px -18px #4f9a3a90}
+#unique-vault .uv-lobby-seat[data-ready]>small {color:#b9ec9f;font-weight:600}
+#unique-vault .uv-lobby-seat[data-away] {opacity:.6}
+#unique-vault .uv-seat-crown {position:absolute;left:7px;top:6px;width:18px;height:18px}
+#unique-vault .uv-seat-crown svg {width:100%;height:100%;fill:#ffcf5f;filter:drop-shadow(0 1px 2px #000)}
+#unique-vault .uv-lobby-seat[data-empty] {background:#0c0807b8;box-shadow:none;outline:1px dashed #6d5236;outline-offset:-1px;color:#a5917a}
+#unique-vault .uv-lobby-seat[data-empty] i {display:grid;place-items:center;width:40px;height:40px;border-radius:50%;box-shadow:inset 0 0 0 1px #6d5236;color:#e2a64f;font:300 27px/1 var(--uv-text,sans-serif)}
+#unique-vault .uv-lobby .uv-lobby-seat[data-empty] b {width:auto;margin-top:7px;font:500 14px/1.25 var(--uv-text,sans-serif)}
+#unique-vault .uv-rooms .uv-pips {display:flex;align-items:center;gap:4px}
+#unique-vault .uv-pips i {width:8px;height:8px;border-radius:50%;box-shadow:inset 0 0 0 1px #8a6a44}
+#unique-vault .uv-pips i[data-on] {background:#e2a64f;box-shadow:none}
+#unique-vault .uv-pips i:last-of-type {margin-right:4px}
+@media(max-height:760px) {
+  #unique-vault .uv-lobby-party {padding-block:10px}
+  #unique-vault .uv-lobby-seat {height:82px}
+  #unique-vault .uv-lobby-seat {padding-block:5px 3px;gap:0}
+  #unique-vault .uv-lobby-seat .uv-portrait {width:30px;height:30px}
+  #unique-vault .uv-lobby .uv-lobby-seat>b {margin-top:8px;font-size:14px}
+  #unique-vault .uv-lobby-seat[data-empty] i {width:30px;height:30px;font-size:21px}
+  #unique-vault .uv-lobby .uv-lobby-seat[data-empty] b {margin-top:4px}
+}
+@media(min-height:800px) {
+  #unique-vault .uv-profile-drop {grid-template-columns:158px minmax(0,1fr)}
+  #unique-vault .uv-profile .uv-tree-side {gap:16px}
+  #unique-vault .uv-profile-packs img {height:70px}
+  #unique-vault .uv-profile-packs li {min-width:50px;font-size:14px}
+}
 /* Jewels: sockets in the tree, and the window to use and trade them. */
 #unique-vault .uv-kind[data-kind=jewel] {--kind:#c9a2ff}
 #unique-vault .uv-tree-node .uv-kind[data-kind=jewel]::after {content:none}
@@ -975,7 +1129,7 @@
 #unique-vault .uv-won li>.uv-gem {height:52px;width:52px}
 #unique-vault .uv-raid-passives .uv-gem {width:24px;height:24px}
 #unique-vault .uv-tree-gem {display:grid;place-items:center;width:44px;height:44px;flex:none}
-#unique-vault .uv-tree-gem[hidden],#unique-vault .uv-raid-tree .uv-money[data-orb][hidden] {display:none}
+#unique-vault :is(.uv-tree-gem,.uv-tree-icon)[hidden] {display:none}
 #unique-vault .uv-tree-gem:empty {border:2px dashed #7d62a0;border-radius:10px;box-sizing:border-box}
 #unique-vault .uv-tree-gem .uv-gem {width:44px;height:44px}
 #unique-vault .uv-tree-acts {display:flex;gap:8px;align-items:center}
@@ -1019,9 +1173,44 @@
 #unique-vault .uv-gem-offers article header>b {margin-right:auto;color:#ffe1b0;font:500 17px/1.2 Georgia,serif}
 #unique-vault .uv-gem-offers article>div {display:grid;grid-template-columns:1fr 1fr;gap:18px}
 #unique-vault .uv-gem-offers section {display:grid;align-content:start;gap:6px;min-width:0}
+/* Dragging a jewel: the open sockets glow, and one follows the pointer. */
+#unique-vault .uv-gem-ghost {position:fixed;left:0;top:0;z-index:9;width:58px;height:58px;pointer-events:none}
+#unique-vault .uv-gem-ghost .uv-gem {width:58px;height:58px;filter:drop-shadow(0 8px 10px #000c) brightness(1.15)}
+#unique-vault [data-dragging],#unique-vault [data-dragging] * {cursor:grabbing!important;user-select:none}
+#unique-vault [data-dragging] .uv-socket:not([data-state=far]) {--rim:#d9b3ff;box-shadow:0 0 0 2px var(--rim),0 0 18px 3px #b48be8}
+#unique-vault .uv-tree .uv-socket[data-over=yes] {--rim:#fff0cd;filter:brightness(1.5)}
+#unique-vault .uv-tree .uv-socket[data-over=no] {--rim:#d0533c}
+#unique-vault :is(.uv-tray-gem,.uv-socket[data-state=taken],[data-tab=mine] .uv-gem-card) {cursor:grab;touch-action:none}
+#unique-vault [data-tab=mine] .uv-gem-card {touch-action:pan-y}
+#unique-vault .uv-tree-tray {width:100%;padding-top:12px;border-top:1px solid #5a463280}
+#unique-vault .uv-tree-tray h4 {margin:0 0 8px;color:#ffe1b0;font:500 18px/1.3 Georgia,serif}
+#unique-vault .uv-tree-tray>div {display:grid;grid-template-columns:repeat(auto-fill,minmax(46px,1fr));gap:6px;max-height:112px;overflow:auto;padding:2px}
+#unique-vault .uv-raid-tree .uv-tree-tray p {grid-column:1/-1;margin:0;padding:0;border:0;color:#cdb898;font-size:14px;line-height:1.4}
+#unique-vault .uv-tray-gem {display:grid;place-items:center;height:48px;padding:0;border:1px solid #5d6fae;background:linear-gradient(#241a16,#120d0b)}
+#unique-vault .uv-tray-gem[data-rare] {border-color:#b59a3c}
+#unique-vault .uv-tray-gem:hover {filter:brightness(1.25)}
+#unique-vault .uv-tray-gem[aria-pressed=true] {outline:2px solid #ffd183;outline-offset:-1px}
+#unique-vault .uv-tray-gem .uv-gem {width:38px;height:38px}
+#unique-vault .uv-gem-sockets.uv-tree {display:grid;grid-template-columns:repeat(6,1fr);justify-items:center;width:auto;height:auto;min-height:0;aspect-ratio:auto;padding:9px 4px;background:#0b0807;box-shadow:inset 0 0 30px #000a}
+#unique-vault .uv-gem-sockets .uv-socket {position:static;width:23px;height:23px;border-radius:6px;transform:rotate(45deg)}
+#unique-vault .uv-gem-sockets .uv-socket[data-state=taken] {background:none;box-shadow:none;width:32px;height:32px;margin:-5px}
+#unique-vault .uv-gem-price {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}
+#unique-vault .uv-gem-price input {min-width:0;height:34px;box-sizing:border-box;padding:0 10px;border:1px solid #6d4f2c;background:#0d0908;color:#f3dfba;font:500 15px var(--uv-text,sans-serif)}
+/* The market: kinds and sorting on top, each jewel with its seller and price. */
+#unique-vault .uv-gem-page[data-tab=market] {grid-template:auto minmax(0,1fr)/minmax(0,1fr) 220px}
+#unique-vault .uv-gem-page[data-tab=offers] {grid-template:auto minmax(0,1fr)/minmax(0,1fr)}
+#unique-vault .uv-gem-find {grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}
+#unique-vault .uv-gem-find>span {display:flex;gap:6px}
+#unique-vault .uv-gem-find>b {margin-left:auto;color:#efdabe;font-weight:600}
+#unique-vault .uv-gem-find [aria-pressed=true] {border-color:#ffd183;color:#ffe9c2;background:#4a2f18}
+#unique-vault .uv-gem-sale {display:grid;grid-template-rows:1fr auto;min-width:0}
+#unique-vault .uv-gem-sale .uv-gem-card {width:100%}
+#unique-vault .uv-gem-sale p {display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;background:#0d0908;border:1px solid #6d4f2c80;border-top:0;color:#ffe1b0;font-size:15px}
+#unique-vault .uv-gem-sale p>span:first-child {flex:1;min-width:0;display:flex;align-items:center;gap:6px}
+#unique-vault .uv-gem-sale p>span:first-child>:last-child {flex:0 1 auto;min-width:0;max-width:100%}
+#unique-vault .uv-gem-sale .uv-money {flex:none}
+#unique-vault .uv-gem-page aside .uv-money {white-space:nowrap}
 @media(max-width:700px) {#unique-vault .uv-tree-body {grid-template-columns:1fr}}
-#unique-vault .uv-party-join>span.uv-party-new {grid-template-columns:1fr 1fr}
-#unique-vault .uv-party-new .uv-button {padding-inline:6px;white-space:nowrap}
 /* Three numbered steps, and pictures instead of sentences. */
 #unique-vault .uv-lobby h4:has(>.uv-step) {display:flex;align-items:center}
 #unique-vault .uv-lobby h4>small {margin-left:8px;color:#bda98f;font:500 12px/1 var(--uv-text,sans-serif)}
@@ -1035,15 +1224,6 @@
 #unique-vault .uv-chips>span {display:flex;align-items:center;justify-content:center;gap:6px;min-width:0;height:30px;box-sizing:border-box;border:1px solid #6d4f2c;background:#1c100a;color:#ffde99;font-weight:600;white-space:nowrap}
 #unique-vault .uv-chips .uv-money {width:20px;height:20px}
 #unique-vault .uv-chips img {height:23px;width:auto}
-#unique-vault .uv-party-new .uv-button {display:grid;gap:1px;padding:6px 4px;line-height:1.2}
-#unique-vault .uv-party-new b {font-weight:500}
-#unique-vault .uv-party-new small {color:#c9b18d;font-size:12px}
-#unique-vault .uv-party-join>[data-v-codebox][hidden],#unique-vault .uv-code-open[hidden] {display:none}
-#unique-vault .uv-party-join>:is([data-v-codebox],.uv-code-open) {height:38px;box-sizing:border-box}
-#unique-vault .uv-party-join>[data-v-codebox]>* {height:100%;min-height:0;box-sizing:border-box;padding-block:0}
-#unique-vault .uv-party-room[data-open] output {font:500 15px/1.6 var(--uv-text,sans-serif);letter-spacing:0;color:#dcc39c}
-#unique-vault .uv-party-room[data-open] small {color:#ffde99;font:500 17px/1.2 Georgia,serif}
-#unique-vault .uv-party-room button[hidden] {display:none}
 #unique-vault .uv-lobby .uv-how {display:grid;grid-template-columns:repeat(3,auto);justify-content:space-between;gap:10px;margin:3px 0 0;padding:0;list-style:none}
 #unique-vault .uv-lobby .uv-how[hidden] {display:none}
 #unique-vault .uv-how li {display:flex;align-items:center;justify-content:center;gap:8px;color:#ecd9b8;font-size:13px;line-height:1.25;text-align:left;text-wrap:balance}
@@ -1052,22 +1232,18 @@
 #unique-vault .uv-party-skip {width:100%;margin-top:6px}
 #unique-vault .uv-rooms {margin-top:11px;padding-top:9px;border-top:1px solid #7758374d}
 #unique-vault .uv-rooms h4 {font-size:15px}
-#unique-vault .uv-lobby .uv-rooms ul {display:block;height:112px;margin:5px 0 0;overflow:auto;scrollbar-width:thin}
-@media(max-height:760px) {#unique-vault .uv-lobby .uv-rooms ul {height:74px}}
+#unique-vault .uv-lobby .uv-rooms ul {display:block;height:84px;margin:5px 0 0;overflow:auto;scrollbar-width:thin}
+@media(max-height:760px) {#unique-vault .uv-lobby .uv-rooms ul {height:48px}}
 #unique-vault .uv-rooms li {display:flex;align-items:center;gap:8px;min-height:36px;border-bottom:1px solid #77583733;color:#a5917a;font-size:13px}
 #unique-vault .uv-rooms li>span {flex:1;min-width:0}
 #unique-vault .uv-rooms b {display:block;overflow:hidden;color:#ffe9c2;font:500 14px/1.25 Georgia,serif;text-overflow:ellipsis;white-space:nowrap}
 #unique-vault .uv-rooms small {color:#bda98f;font-size:12px}
 #unique-vault :is(.uv-rooms,.uv-party-skip)[hidden] {display:none}
-#unique-vault .uv-party-join input {box-sizing:border-box;min-width:0;width:100%;padding:6px 9px;border:1px solid #7d5430;border-radius:0;background:#0c0808;color:#ffe9c2;font:500 15px/1.3 Consolas,monospace;letter-spacing:.08em;text-transform:uppercase}
-#unique-vault .uv-party-join input::placeholder {letter-spacing:0;text-transform:none}
-#unique-vault .uv-party-join input:focus-visible {outline:1px solid #efc485;outline-offset:1px}
 #unique-vault :is(.uv-party-room,.uv-party-join)[hidden] {display:none}
 #unique-vault .uv-lobby .uv-lobby-party>p.uv-party-word {color:#ffb58a}
 #unique-vault .uv-lobby .uv-lobby-party>p.uv-party-word:empty {display:none}
 #unique-vault .uv-lobby-seat[data-empty] {border:1px dashed #7d5430;background:none}
 #unique-vault .uv-lobby-seat[data-empty] b {color:#a5917a}
-#unique-vault .uv-lobby-seat[data-empty] .uv-lobby-sleeve {border:1px dashed #7d543099;box-sizing:border-box}
 #unique-vault .uv-lobby-seat[data-ready] small {color:#a9e08a}
 #unique-vault .uv-lobby-seat[data-host] small {color:#ffde99}
 #unique-vault .uv-lobby-day {margin-top:9px;padding-top:9px;border-top:1px solid #7758374d}

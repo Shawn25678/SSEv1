@@ -41,7 +41,7 @@ function desktop({ stored = {}, standalone = false } = {}) {
     state: { activeGame: "poe2", poe2CardsEnabled: true, logs: [] }, ui: { view: "econ" }, standaloneBeta: standalone, companionVisible: true, windowMinimized: false,
     prices: { league, fetchedAt: Date.now(), exaltedPerDivine: 150, chaosPerDivine: 25, status: "ready", tables: {
       Currency: [{ name: "Divine Orb", divine: 1 }], UniqueWeapons: [{ name: "Axe", divine: 2, icon: "axe.png" }], Runes: [{ name: "Not for Cards", divine: 9 }] } },
-    leagueId: () => ctx.state.league || league, cardFeedTypes: ["UniqueWeapons"], uniqueQuotes: new Map(), cardTradeChecks: new Map(),
+    leagueId: () => ctx.state.league || league, cardLeague: () => ctx.cardsAt || league, cardPrices: () => ctx.prices, cardFeedTypes: ["UniqueWeapons"], uniqueQuotes: new Map(), cardTradeChecks: new Map(),
     cardTradeQueue: new Map(), cardPriceRevision: 0, bossUnidBlocked: false, d,
     loadUniqueQuotes() {}, cardTradeStart: automatic => automatic ? 111 : 222, lookupIcon: name => name === "Axe" ? "axe.png" : "",
     cardPriceStart: done => { if (done) d.start = 0; return d.start === undefined ? 5 : d.start; }, showToast: text => d.toasts.push(text),

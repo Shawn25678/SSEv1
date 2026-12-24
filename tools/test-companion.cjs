@@ -46,7 +46,7 @@ const hotkeyContext=vm.createContext({activeGame:()=>'poe2',state:{hotkeyPrice:'
 const notices=[];
 hotkeyContext.showToast=message=>notices.push(message);
 vm.runInContext(source.slice(source.indexOf('const GAME_HOTKEY_FIELDS'),source.indexOf('function hotkeys(')), hotkeyContext);
-for (const name of ['hotkeys','hotkeyMainKey','lockedPriceHotkey','normalizeHotkey','validGameHotkey','assignHotkey']) vm.runInContext(fn(name),hotkeyContext);
+for (const name of ['hotkeys','hotkeyMainKey','lockedPriceHotkey','priceHotkeyModifier','normalizeHotkey','validGameHotkey','assignHotkey']) vm.runInContext(fn(name),hotkeyContext);
 assert.equal(hotkeyContext.assignHotkey('hideout','Ctrl+F7'),false);
 assert.match(notices.at(-1),/already assigned/);
 assert.equal(hotkeyContext.state.hotkeyHideout,'F6');
@@ -56,6 +56,23 @@ assert.equal(hotkeyContext.state.hotkeyHideout,'F10');
 assert.equal(hotkeyContext.state.hotkeyPrice,'Ctrl+F7');
 assert.equal(hotkeyContext.assignHotkey('hideout','Ctrl+C'),false);
 console.log('Hideout hotkey rebinding and conflict rejection passed.');
+
+// PoE 2 takes Ctrl, Alt or both for the price overlay. PoE 1 still takes one.
+for (const spec of ['Ctrl+Alt+D','Alt+D','Ctrl+D','Ctrl+Alt+F9']) {
+  assert.equal(hotkeyContext.assignHotkey('price',spec),true,spec);
+  assert.equal(hotkeyContext.hotkeys().price,spec);
+}
+assert.equal(hotkeyContext.priceHotkeyModifier('Ctrl+Alt+D'),'Ctrl+Alt');
+assert.equal(hotkeyContext.assignHotkey('price','Ctrl+Alt+C'),false);
+assert.equal(hotkeyContext.validGameHotkey('price','Ctrl+Alt+Shift+D'),false);
+assert.equal(hotkeyContext.assignHotkey('hideout','Ctrl+Alt+F9'),false,'taken by the price overlay');
+hotkeyContext.activeGame=()=>'poe1';
+assert.equal(hotkeyContext.validGameHotkey('price','Ctrl+Alt+D'),false);
+assert.equal(hotkeyContext.hotkeys().price,'Ctrl+F9','PoE 1 keeps its own one-key choice');
+assert.equal(hotkeyContext.assignHotkey('price','Alt+D'),true);
+assert.equal(hotkeyContext.state.poe1HotkeyPrice,'Alt+D');
+assert.equal(hotkeyContext.state.hotkeyPrice,'Ctrl+Alt+F9');
+console.log('Ctrl+Alt price shortcut for PoE 2 only passed.');
 
 // Standalone mode shares its preferences with the usual installation. Cards
 // that have not moved to the game's own save yet must stay as they are.

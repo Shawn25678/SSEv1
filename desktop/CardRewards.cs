@@ -39,6 +39,6 @@ static class CardRewards
         var data = Verify(await response.Content.ReadAsStringAsync());
         var now = response.Headers.Date is { } date
             ? date + (response.Headers.Age ?? TimeSpan.Zero) : DateTimeOffset.UtcNow;
-        return JsonSerializer.Serialize(new { data, now = now.ToUnixTimeMilliseconds() });
+        return JsonSerializer.Serialize(new { data, now = now.ToUnixTimeMilliseconds(), real = response.Headers.Date is not null });
     }
 }

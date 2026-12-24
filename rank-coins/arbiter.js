@@ -2,7 +2,9 @@
 // 3D figure with relief, real lights, wounds that stay, fire and an ash death.
 // The fire around him, also used by arbiter-model.js. `material` adds the
 // shared numbers to a shader.
-window.SSEArbiterFire=({T,plane,VIEW},material)=>{
+// `ink` is a GLSL colour made from c, for a boss whose fire is not orange.
+window.SSEArbiterFire=({T,plane,VIEW},plainMaterial,ink)=>{
+  const material=ink?(uniforms,vertex,fragment,extra)=>plainMaterial(uniforms,vertex,fragment.replace(/void main\(\)\{/,"vec3 ink(vec3 c){return "+ink+";}\nvoid main(){").replace(/\}\s*$/,"gl_FragColor.rgb=ink(gl_FragColor.rgb);}"),extra):plainMaterial;
   // --- fire and light around the figure
   const flat="varying vec2 st;varying vec3 spot;void main(){st=uv;vec4 w=modelMatrix*vec4(position,1.);spot=w.xyz;gl_Position=projectionMatrix*viewMatrix*w;}";
   const flames=(order,z,seed,strength,high)=>{
@@ -133,13 +135,13 @@ window.SSEArbiter=async kit=>{
     g.addColorStop(0,"rgb("+c+",0,0)");g.addColorStop(.45,"rgb("+Math.round(c*.55)+",0,0)");g.addColorStop(1,"#000");
     scarPaint.globalCompositeOperation="lighter";scarPaint.fillStyle=g;scarPaint.fillRect(x-size,y-size,size*2,size*2);scarred=true;
   }
-  const common={time,map:{value:map},maps:{value:maps},noise:{value:noise},scars:{value:scars},show,rage,wound,flash,over,burn,origin,hits,fire,view,beat};
+  const common={time,map:{value:map},maps:{value:maps},noise:{value:noise},scars:{value:scars},show,rage,wound,flash,over,burn,origin,hits,fire,view,beat,status:kit.status};
   const material=(uniforms,vertexShader,fragmentShader,extra)=>new T.ShaderMaterial({uniforms:{...common,...uniforms},vertexShader,fragmentShader,transparent:true,depthTest:false,depthWrite:false,...extra});
 
   const skin=`
     varying vec2 st;varying vec2 at;varying vec3 spot;varying mat3 turn;
     uniform sampler2D map,maps,noise,scars;uniform vec2 origin;uniform vec3 view;uniform vec4 hits[${HITS}];
-    uniform float time,show,rage,wound,flash,over,burn,fire,thin,far,beat,kind;
+    uniform float time,show,rage,wound,flash,over,burn,fire,thin,far,beat,kind;uniform vec4 status;
     const vec2 texel=vec2(${(.5/1028).toFixed(7)},${(1/914).toFixed(7)});
     float height(vec2 o,float lod){return textureLod(maps,vec2(at.x*.5,at.y)+o*texel,lod).r;}
     ${burnShape}
@@ -207,6 +209,7 @@ window.SSEArbiter=async kit=>{
       k+=vec3(1.1,.2,.02)*torn*torn*(.12+.3*over);
       if(burn>0.){float e=exp(-ash*26.);k=mix(k*(1.-.85*smoothstep(.22,.02,ash)),vec3(0.),0.)+vec3(2.6,1.05,.25)*e+vec3(1.,.8,.5)*exp(-ash*90.);}
       k=mix(k,vec3(1.7,.72,.2),over*over*.12);
+      k=mix(k,status.rgb*(dot(k,vec3(.35,.45,.2))*2.+.02),status.a);
       k=1.-exp(-k*1.45);
       gl_FragColor=vec4(k,a);
     }`;

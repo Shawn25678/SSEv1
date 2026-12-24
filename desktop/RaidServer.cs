@@ -50,6 +50,8 @@ static class RaidServer
             var look = action is "boss" or "board";
             using var request = new HttpRequestMessage(look ? HttpMethod.Get : HttpMethod.Post, new Uri(Server, "/v1/" + action));
             request.Headers.Authorization = new("Bearer", await KeyAsync(folder));
+            // The bosses this version can show: RAID_BOSSES in unique-vault-logic.js.
+            request.Headers.Add("X-SSE-Bosses", "arbiter,atziri");
             if (!look)
             {
                 if (body is null || Encoding.UTF8.GetByteCount(body) > RaidLimit) return (413, "{\"error\":\"too_big\"}");

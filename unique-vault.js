@@ -4,9 +4,9 @@
 
   // Pure rules live in unique-vault-logic.js, which loads first.
   const {finishes,foils,FOIL_CHANCE,rollFinish,savedFinish,bands,tierWeights,UNKNOWN_WEIGHT,PRICE_LIFETIME,
-    exaltSteps,divineSteps,priceRanges,occupiedRanges,bestRollWeights,ratePercent,bountyDay,mixSeed,nextMonday,
+    exaltSteps,divineSteps,priceRanges,occupiedRanges,bestRollWeights,ratePercent,bountyDay,playDay,mixSeed,nextMonday,nextBox,
     collectionSets:setsFor,summarizePulls,VAAL_ODDS,vaalOutcome,
-    RAID_BOSSES,RAID_PAY,raidPay,raidPayOf,raidHit,raidLevel,raidRule,packHits,packEffects,takenIn,BONUS_PACKS,partyBonus,raidBonus,morePacks,RAID_TREES,TREE_LINKS,HUNTER,TREE_SOCKETS,socketOpen,JEWEL_WORDS,JEWEL_POWERS,readJewel,MAX_LEVEL,levelXp,levelOf,levelPoints,readTree}=window.SSECardLogic;
+    RAID_BOSSES,RAID_PAY,raidPay,raidPayOf,raidHit,raidLevel,raidRule,packHits,packEffects,fightOrder,barHits,playerHealth,takenIn,BONUS_PACKS,partyBonus,raidBonus,morePacks,RAID_TREES,GENERAL,generalIn,TREE_LINKS,HUNTER,TREE_SOCKETS,socketOpen,JEWEL_WORDS,JEWEL_POWERS,readJewel,MAX_LEVEL,levelXp,levelOf,levelPoints,readTree}=window.SSECardLogic;
 
   let dialog, pool, filter = "all", page = 0, snapshot;
   const find = name => dialog.querySelector("[data-v-" + name + "]");
@@ -254,6 +254,14 @@
     return Math.max(0,Math.min(Math.floor(stock.funds[from]/(pair.spend*SCALE)),
       Math.floor(room/(pair.receive*SCALE))));
   }
+  // The real time, from the raid server or the reward feed, then carried on by a
+  // timer that the Windows clock can't move. Unknown until SSE has been online.
+  let realClock=null;
+  const realNow=()=>realClock?realClock.at+Math.floor(performance.now()-realClock.mark):undefined;
+  function learnTime(at,firm=true){
+    if(Number.isSafeInteger(at) && at>0 && (firm || !realClock))realClock={at,mark:performance.now()};
+  }
+  const cardDay=(at=realNow())=>playDay(at,state.poe2Cards?.playDay);
   // Never exchange balances during checkout. Each product has one payment unit.
   const MAX_ORDER=99;
   // Only one pack in a paid order gets the daily price, even in a bulk order.
@@ -264,7 +272,7 @@
   function paymentFor(product,stock,quantity=1){
     const funds=stock.funds;
     if(!product || product===jesterPack || !safeAmount(quantity) || quantity>MAX_ORDER ||
-       (product===booster && (quantity!==1 || stock.boxReset>Date.now())) ||
+       (product===booster && (quantity!==1 || !realNow() || stock.boxReset>realNow())) ||
        !units.every(u=>Number.isSafeInteger(funds[u]??0)))return;
     // A reversal stays on its own ledger. Only the payment currency
     // needs to cover this order, including any shortfall in that unit.
@@ -559,9 +567,9 @@
     ]];
     const rule=mirror?p.minDiv+"+ Div base price":p.bestOf?"Best of "+p.bestOf+" on all "+p.items+" items":
       p.bestSlots?"Best of 2 on items 1–"+p.bestSlots.length+", then single rolls":
-      "First today "+amountText(p.unit,p.dailyPrice)+(stock?.standardBought?" (used)":"")+", then "+amountText(p.unit,p.price);
+      "First today "+amountText(p.unit,p.dailyPrice)+(stock && stock.bountyDay===undefined?" (needs internet)":stock?.standardBought?" (used)":"")+", then "+amountText(p.unit,p.price);
     const scope=mirror?"Per item slot (1–"+p.items+")":"Item "+p.items+" only · Once per pack";
-    const ruleText=mirror?"All four items are foils. The price minimum applies before foil bonuses.":p.foilSlot?
+    const ruleText=mirror?"All four items are different foils. The price minimum applies before foil bonuses.":p.foilSlot?
       "Items "+p.foilSlot+"–"+p.items+" guaranteed foils. Only item "+p.items+" can be Special.":
       "Items 1–"+(p.items-1)+" are Standard.";
     return [contents+" · "+rule,ruleText+" Any foil includes Special.",[
@@ -665,7 +673,11 @@
   // Only the final item can upgrade to Special in Standard, Exalt and Divine.
   // Divine also turns item 9 into a regular Holofoil without rerolling it.
   // Pack IDs also identify saved purchases and wrapper artwork.
-  const mirrorPack={id:"mirror",name:"Mirror Pack",orb:"mirror",unit:"divine",price:100,items:4,minDiv:5,holo:95.95,special:4.05};
+  const mirrorPack={id:"mirror",name:"Mirror Pack",orb:"mirror",unit:"divine",price:100,items:4,minDiv:3,holo:95.95,special:4.05};
+  // Mirror Packs handed out before December 2026 ended keep the rules they were
+  // bought with: items of 5 Div or more, and the same one can come twice.
+  const MIRROR_RULE=2,oldMirrorPack={...mirrorPack,minDiv:5,repeats:true};
+  const isMirror=p=>p===mirrorPack || p===oldMirrorPack;
   // Currency's first card uses slot 0. Its last two draws are cards 10 and 11.
   const currencyPack={id:"currency",name:"Currency Pack",orb:"chaos",unit:"divine",price:2,items:10,bestSlots:[9,10]};
   const jesterPack={id:"jester",name:"67 Pack",items:1,holo:100,special:0};
@@ -690,6 +702,74 @@
   // The retired 67 Pack only comes from a reward code. It keeps a normal pack
   // receipt, but is never on sale.
   const offers=[...packs.filter(p=>p!==jesterPack),booster];
+  // Pack prices follow the market. Once a day each one is set to what its cards
+  // are worth on average, divided by the part a pack gives back. A price moves
+  // at most 15% for each day since the last one. Without prices or a clock the
+  // last ones stay, and before the first ones the amounts above count.
+  const PACK_RETURN={standard:.7,cow:.7,celestial:.7,eclipse:.7,mirror:.7,currency:.85,booster:.85},DAILY_MOVE=1.15;
+  const roundPrice=(unit,n)=>unit==="exalted"?Math.max(5,Math.round(n/5)*5):n<10?Math.max(.1,Math.round(n*10)/10):n<20?Math.round(n*2)/2:Math.round(n);
+  function followPrice(product){
+    const {price:first,dailyPrice:deal,unit,id}=product;
+    const now=()=>{const n=state.poe2Cards?.packPrices?.at?.[id];return Number.isFinite(n) && n>0 && n<1e8?roundPrice(unit,n):first;};
+    Object.defineProperty(product,"price",{enumerable:true,get:now});
+    if(deal)Object.defineProperty(product,"dailyPrice",{enumerable:true,get:()=>{const n=now();return n===first?deal:roundPrice(unit,n*deal/first);}});
+  }
+  for(const p of [...packs,booster])if(p.price)followPrice(p);
+  // The chance that each item is in a pack of n different ones.
+  function anyOf(rows,n){
+    if(rows.length<=n)return rows.map(()=>1);
+    const total=rows.reduce((s,r)=>s+r.weight,0),chance=t=>rows.map(r=>1-Math.exp(-r.weight/total*t));
+    let low=0,high=1;
+    while(chance(high).reduce((a,b)=>a+b,0)<n && high<1e9)high*=2;
+    for(let i=0;i<60;i++){const mid=(low+high)/2;if(chance(mid).reduce((a,b)=>a+b,0)<n)low=mid;else high=mid;}
+    return chance(high);
+  }
+  // What the cards of one pack are worth on average, in Exalted Orbs.
+  function packWorth(p){
+    const rates=currencyRates(),rate=market.exaltedPerDivine;
+    const orbs=odds=>Object.entries(odds).reduce((n,[u,chance])=>n+chance*(rates[u] || 0)/SCALE,0);
+    if(p===booster)return boxContents.reduce((n,id)=>n+packWorth(packs.find(q=>q.id===id)),0);
+    const bonus=orbs(p===currencyPack?currencyPackOdds(rates):currencyOdds(rates));
+    if(p===currencyPack){
+      const odds=currencyPackOdds(rates);
+      return bonus+(p.items-p.bestSlots.length)*orbs(odds)+p.bestSlots.length*orbs(bestCurrencyOdds(odds,rates));
+    }
+    const mean=({items,total})=>[...items.values()].reduce((n,r)=>n+r.weight*(r.divine || 0),0)*rate/total;
+    // A foil pays more than the plain card. The Special Holofoils count as an
+    // ordinary one: they come once in thousands of packs, are worth hundreds of
+    // Divine Orbs, and would make every other pack dearer.
+    const last=(table,item)=>{
+      const part=rank=>finishPercent(p,rank,table.specials.size)/100;
+      return item*(part(0)*finishBonus[0]+(part(1)+part(2))*finishBonus[1]+(p===cowPack?part(VAMPIRE)*finishBonus[VAMPIRE]:0));
+    };
+    if(p===mirrorPack){
+      const rows=[...market.mirror.items.values()],got=anyOf(rows,p.items),each=rows.reduce((n,r,i)=>n+got[i]*r.divine,0)*rate/p.items;
+      return bonus+p.items*last(market.mirror,each);
+    }
+    let sum=bonus;
+    for(let i=1;i<p.items;i++)sum+=mean(itemTableFor(p,i))*(i===p.foilSlot?finishBonus[1]:1);
+    return sum+last(market,mean(itemTableFor(p,p.items)));
+  }
+  // Called whenever the collection refreshes. It saves new prices once a day.
+  function pricePacks(){
+    const day=cardDay();
+    if(day===undefined || activeGame()!=="poe2" || !cardCacheReady())return false;
+    const had=state.poe2Cards?.packPrices,known=had?.league===market.league && Number.isSafeInteger(had?.day);
+    if(known && had.day>=day)return false;
+    // Half a price list would make every pack look cheap.
+    if(!(market.exaltedPerDivine>0) || !market.items.size || market.priced+market.traded<market.items.size*.9 || !currencyPackOdds())return false;
+    const days=known?Math.min(60,Math.max(1,Math.round((day-had.day)/864e5))):0,at={};
+    for(const p of [...packs,booster]){
+      if(!PACK_RETURN[p.id])continue;
+      const before=had?.at?.[p.id],worth=(p===mirrorPack && packUnavailable(p)?NaN:packWorth(p))/PACK_RETURN[p.id]/(p.unit==="divine"?market.exaltedPerDivine:1);
+      if(!Number.isFinite(worth) || worth<=0){if(before>0)at[p.id]=before;continue;}
+      const next=known && before>0?Math.min(before*DAILY_MOVE**days,Math.max(before/DAILY_MOVE**days,worth)):worth;
+      at[p.id]=Math.round(next*1000)/1000;
+    }
+    try{saveBinder({packPrices:{day,league:market.league,at}});}
+    catch(error){console.warn("Pack prices:",error.message);return false;}
+    return true;
+  }
   const packPrice=p=>money(p.unit,orderAmount(p,snapshot));
   const orderTotal=bill=>money(bill.unit,bill.cost/SCALE);
   // Legacy boxes do not have an inner pack type. Their 18 Standard
@@ -703,7 +783,7 @@
   // Slot zero is the independent currency bonus, even in a boosted item pack.
   const rollsFor=(product,slot)=>slot===0?1:product.bestOf || (product.bestSlots?.includes(slot)?2:1);
   function itemTableFor(product,slot){
-    if(product===mirrorPack)return market.mirror;
+    if(isMirror(product))return product===mirrorPack?market.mirror:mirrorTable(market,product.minDiv);
     const rolls=rollsFor(product,slot);
     return rolls===3?market.bestOfThree:rolls===2?market.bestOfTwo:market;
   }
@@ -720,18 +800,26 @@
   }
   // Use the base market price at opening, before any foil bonus. A missing
   // quote never qualifies, even for a Special ticket or an old offline tier.
-  function mirrorTable(source) {
-    const eligible=([,row])=>Number.isFinite(row.divine) && row.divine>=mirrorPack.minDiv;
+  function mirrorTable(source,least=mirrorPack.minDiv) {
+    const eligible=([,row])=>Number.isFinite(row.divine) && row.divine>=least;
     const items=new Map([...source.items].filter(eligible));
     const specials=new Map([...source.specials].filter(eligible));
     let total=0;
     for(const row of items.values())total+=row.weight;
     return {items,specials,total};
   }
+  // A pack never holds the same item twice, as long as there are others.
+  function without(table,taken){
+    const items=new Map([...table.items].filter(([id])=>!taken.has(id))),specials=new Map([...table.specials].filter(([id])=>!taken.has(id)));
+    let total=0;
+    for(const row of items.values())total+=row.weight;
+    return total?{items,specials,total}:table;
+  }
   function packUnavailable(p,stock) {
-    if(p===booster && stock?.boxReset>Date.now())return "Resets "+new Date(stock.boxReset).toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"})+".";
+    if(p===booster && stock && !realNow())return "Connect to the internet to buy.";
+    if(p===booster && stock?.boxReset>realNow())return "Resets "+new Date(stock.boxReset).toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"})+".";
     if(p===currencyPack && !currencyPackOdds())return (window.sseStartup?.standalone?"Waiting for all ":"Refresh Economy for all ")+units.length+" currency prices.";
-    if(p===mirrorPack && (!market.mirror.total || !(market.exaltedPerDivine>0)))return "Waiting for prices of 5 Div or more.";
+    if(isMirror(p) && (!itemTableFor(p,1).total || !(market.exaltedPerDivine>0)))return "Waiting for prices of "+p.minDiv+" Div or more.";
     return "";
   }
   function finishPercent(p,rank,eligible=market?.specials?.size ?? specialOnly.length){
@@ -763,7 +851,7 @@
   }
   const packContents=p=>p===jesterPack?["The Double Resin","1 random item"]:p===currencyPack?["11 currency cards",units.length+" currencies"]:["1 currency card",p.items+" item cards"];
   const packOddsTitle=p=>p===jesterPack?"Random item":p===currencyPack?"Draw rules":p===mirrorPack?"Per item slot":"Final item odds";
-  const packDetail=p=>p===jesterPack?"One per collection.":p===currencyPack?"High values are rarer.":p===mirrorPack?"5 Div+ before foil":
+  const packDetail=p=>p===jesterPack?"One per collection.":p===currencyPack?"High values are rarer.":p===mirrorPack?p.minDiv+" Div+ before foil · No repeats":
     p.foilSlot?"All 10 best of 3 · 2 foils":p.bestSlots?"Items 1–7 · Best of 2":"Items 1–"+(p.items-1)+" are Standard.";
   function describeWrapper(wrap,p){
     wrap.setAttribute("aria-description",packContents(p).join(" + ")+". "+packOddsTitle(p)+". "+
@@ -986,7 +1074,8 @@
     return {owned,loose:owned-filed};
   }
   function dailyBounties(stock,book){
-    const board=state.poe2Cards?.bounties,day=bountyDay();
+    const board=state.poe2Cards?.bounties,day=cardDay();
+    if(day===undefined)return;
     if(board?.day===day && Array.isArray(board.ids) && board.ids.length===bountyCount &&
        new Set(board.ids).size===bountyCount && board.ids.every(id=>pool.has(id)))return board;
     if(activeGame()!=="poe2" || !cardCacheReady() || !(market.exaltedPerDivine>0))return;
@@ -1014,7 +1103,7 @@
     take(ids.length+1,c=>c.divine>=1);
     take(bountyCount,()=>true);
     const bounties={day,ids};
-    saveBinder({bounties});
+    saveBinder({bounties,playDay:day});
     return bounties;
   }
   function bountyReward(id,offer){
@@ -1029,7 +1118,7 @@
   }
   function quoteBounty(id,stock){
     const board=state.poe2Cards?.bounties;
-    if(board?.day!==bountyDay() || !Array.isArray(board.ids) || !board.ids.includes(id) || stock.claimedBounties.has(id))return;
+    if(!board || board.day!==cardDay() || !Array.isArray(board.ids) || !board.ids.includes(id) || stock.claimedBounties.has(id))return;
     const quote=quoteSale(new Map([[printKey(id,0),1]]),stock,"stash");
     if(!quote)return;
     const line=quote.lines[0],reward=bountyReward(id,line);
@@ -1139,7 +1228,7 @@
   const refundDivines=new Map([["eclipse",4],["celestial",2],["booster",13]]);
   const refundTicks=(id,count)=>Math.round(refundDivines.get(id)*SCALE*count/(id===booster.id?18:1));
   function newPurchase(type,fields){
-    return refundDivines.has(type)?{type,edition:2,...fields}:{type,...fields};
+    return refundDivines.has(type)?{type,edition:2,...fields}:{type,...(type===mirrorPack.id?{rule:MIRROR_RULE}:{}),...fields};
   }
   // Paid and reward boxes share the same sealed contents. Only a paid
   // order supplies a charge and a weekly reset on its first receipt.
@@ -1159,7 +1248,7 @@
     const product=offers.find(p=>p.id===id);
     syncMarket();
     if(!product || packUnavailable(product))return false;
-    const at=Date.now(),stock=inventory(collectionReceipts(),at);
+    const at=Date.now(),now=realNow(),day=cardDay(now),stock=inventory(collectionReceipts(),now);
     const live=paymentFor(product,stock,payment.quantity);
     if(!live || live.quantity!==payment.quantity || live.needed || live.unit!==payment.unit || live.cost!==payment.cost ||
        !payment.funds || !sameFunds(live.funds,payment.funds))return false;
@@ -1168,9 +1257,10 @@
     const charge={unit:live.unit,cost:live.cost};
     // Store the reset on the paid receipt. Opening, selling or trading
     // the contents cannot reset the limit. A failed save consumes nothing.
-    if(product===booster)charge.nextBoxAt=nextMonday(at);
+    if(product===booster)charge.nextBoxAt=nextBox(now,stock.boxReset);
+    if(product.dailyPrice)charge.dealDay=day??0;
     const rows=sealedOrder(product,at,live.quantity,charge);
-    return saveBinder({packs:[...rows,...timedCardPacks()]});
+    return saveBinder({packs:[...rows,...timedCardPacks()],...(day===undefined?{}:{playDay:day})});
   }
 
   // Sector widths, the payout draw and the odds list all use these same
@@ -1185,19 +1275,18 @@
   const wheelPrizes=packs.map(p=>({...p,chance:wheelSlices.reduce((n,s)=>n+(s.id===p.id?s.chance:0),0)}))
     .filter(p=>p.chance).sort((a,b)=>b.chance-a.chance);
   const spinIndex=roll=>wheelSlices.findIndex(s=>roll/4294967296*100<s.end);
-  function dailyPrize(at=Date.now()){
-    const day=bountyDay(at);
-    return timedCardPacks().find(row=>row?.uniqueBox?.purchase?.spinDay===day)?.uniqueBox.purchase;
+  function dailyPrize(day=cardDay()){
+    return day===undefined?undefined:timedCardPacks().find(row=>row?.uniqueBox?.purchase?.spinDay===day)?.uniqueBox.purchase;
   }
   function claimSpin(){
-    const at=Date.now();
-    if(!cardsEnabled() || dailyPrize(at))return;
+    const at=Date.now(),day=cardDay();
+    if(!cardsEnabled() || day===undefined || dailyPrize(day))return;
     // The pack seed is independent of the spin. Save the prize and the
     // daily limit together before any animation, even if the shop closes.
     const [roll,seed]=crypto.getRandomValues(new Uint32Array(2));
     const slice=spinIndex(roll);
-    const purchase=newPurchase(wheelSlices[slice].id,{spinDay:bountyDay(at),slice});
-    saveBinder({packs:[{at,uniqueBox:{seed,purchase}},...timedCardPacks()]});
+    const purchase=newPurchase(wheelSlices[slice].id,{spinDay:day,slice});
+    saveBinder({packs:[{at,uniqueBox:{seed,purchase}},...timedCardPacks()],playDay:day});
     return purchase;
   }
 
@@ -1302,9 +1391,9 @@
   }
 
   const validBox = box => box && Number.isInteger(box.seed) && box.seed>=0 && box.seed<4294967296;
-  function inventory(logs,now=Date.now()) {
+  function inventory(logs,now=realNow()) {
     const counts = new Map(), available = new Set(), trades = new Map();
-    const claimedBounties=new Map(),day=bountyDay(now);
+    const claimedBounties=new Map(),day=cardDay(now);
     // Keep the ordering independent of the sale ledger and pack queue.
     const acquired=new Map();
     // Held receipts still count towards the sealed collection. Only the
@@ -1328,7 +1417,9 @@
       funds[swap.from]-=swap.debit;
       funds[swap.to]+=swap.credit;
     }
-    let devVaalUsed = 0, sealed = 0, next, nextAt = Infinity, foils = 0, spares = 0, carton, boxReset=0, jesterClaimed=false, legacyPromo=false, standardBought=false;
+    // Jewels bought and sold on the market, one row for each.
+    for(const {ex} of gemTrades())funds.exalted+=ex*SCALE;
+    let devVaalUsed = 0, sealed = 0, next, nextAt = Infinity, foils = 0, spares = 0, carton, boxReset=0, jesterClaimed=false, legacyPromo=false, standardBought=day===undefined;
     for (const row of logs) {
       const box = row?.uniqueBox;
       if (!validBox(box)) continue;
@@ -1339,7 +1430,7 @@
       }
       // Replay the paid receipt, never a free pack, wheel prize or carton slot.
       if(!standardBought && box.purchase?.type===packs[0].id && safeAmount(box.purchase.cost) &&
-          row.at>=day && bountyDay(row.at)===day)standardBought=true;
+          (box.purchase.dealDay===undefined ? row.at>=day && bountyDay(row.at)===day : box.purchase.dealDay===day))standardBought=true;
       // Purchases keep their paid price when opened. A sale only pays while
       // its underlying receipt remains valid, including chained trade rewards.
       const {exalts:paid,debits,change}=box.purchase || {};
@@ -1354,7 +1445,8 @@
       const boxed=box.purchase?.type===booster.id;
       const returned=box.returned===true && !box.item && box.purchase?.edition==null && refundDivines.has(box.purchase?.type);
       if(boxed){
-        if(box.purchase.cost && safeAmount(box.purchase.nextBoxAt))boxReset=Math.max(boxReset,box.purchase.nextBoxAt);
+        // A date more than two weeks ahead came from a wrong Windows clock.
+        if(box.purchase.cost && safeAmount(box.purchase.nextBoxAt) && !(box.purchase.nextBoxAt-now>15*86400000))boxReset=Math.max(boxReset,box.purchase.nextBoxAt);
         if(!carton || box.purchase.cost || row.at!==carton.at || carton.size>=booster.size){
           const stage=box.purchase.carton;
           carton={receipt:box.purchase,at:row.at,size:0,remaining:0,contents:[],packets:[],
@@ -1674,7 +1766,7 @@
         return roll;
       });
     }
-    const mirror=product===mirrorPack;
+    const mirror=isMirror(product),taken=new Set();
     const vampire=product===cowPack && vampireRoll/4294967296<cowPack.vampire/100;
     const cards=[];
     for(let i=1;i<=product.items;i++){
@@ -1684,10 +1776,11 @@
       const roll=last || mirror;
       // Only upgrade normal item selection. Finish and Special tickets still
       // use the original roll, even for the last guaranteed Divine foil.
-      const table=itemTableFor(product,i);
+      const table=mirror && !product.repeats?without(itemTableFor(product,i),taken):itemTableFor(product,i);
       // A hit draws from the regular pool, never the reserved Special tickets.
       const upgrade=last && vampire;
       const {draw,...card}=reward(cardSeed,roll && !upgrade?FOIL_CHANCE:0,roll && product!==cowPack?product:packs[0],table);
+      taken.add(card.item);
       if(upgrade){
         card.finish=finishes[VAMPIRE].id;
         card.foil=true;
@@ -1724,7 +1817,7 @@
   // Draw a sealed receipt without saving it. The last card keeps the original
   // receipt shape, so old single-card rewards and trades need no migration.
   function drawPack(sealed,chances){
-    const product=packFor(sealed),promo=product===jesterPack;
+    const kind=packFor(sealed),promo=kind===jesterPack,product=kind===mirrorPack && sealed.purchase?.rule!==MIRROR_RULE?oldMirrorPack:kind;
     const odds=promo?null:product===currencyPack?currencyPackOdds():currencyOdds();
     if(!promo && !odds)return;
     const cards=packCards(sealed.seed,product,chances,odds,sealed.purchase?.vampireRoll);
@@ -2028,7 +2121,7 @@
     return toggle;
   }
 
-  function endPack() {
+  function endPack(onward=false) {
     const run=packRun;
     if(!run)return;
     if(run.phase==="summary")hideHint();
@@ -2044,10 +2137,17 @@
     press?.clear(scene);surface?.clear();
     scene.removeAttribute("data-from-box");
     scene.hidden=true;scene.replaceChildren();
+    // The next pack covers the binder again at once. Don't draw it for that.
+    if(onward===true)return;
+    showBinder();
+  }
+  function showBinder(){
     dialog.classList.remove("uv-showing");
     find("main").hidden=false;
     if(!dialog.isConnected)return;
+    if(binderLate)browse();
     printWaiting();
+    primePages();
     (find("packpile").querySelector("[data-stack-open]") || find("latch")).focus({preventScroll:true});
   }
 
@@ -2580,6 +2680,10 @@
     function ready(names){
       if(window.AudioBuffer && volume())names.forEach(prepare);
     }
+    // Starting the audio takes a moment, so do it before the pack tears.
+    function open(){
+      if(!context && wake() && !live.size)context.suspend().catch(()=>{});
+    }
     // The reward uses the same clip as the matching pull from a pack.
     async function alert(key){
       const cue=cueByKey.get(key);
@@ -2620,7 +2724,7 @@
         try{voice.node.stop(context.currentTime+.05);}catch{}
       }
     }
-    return {play,ready,record,say,hush,alert:key=>void alert(key).catch(()=>{}),level:()=>{
+    return {play,ready,open,record,say,hush,alert:key=>void alert(key).catch(()=>{}),level:()=>{
       if(output)output.gain.setTargetAtTime(volume()/100,context.currentTime,.014);
     }};
   })();
@@ -3337,8 +3441,9 @@
     paintNextPack();
     find("more").onclick=e=>{
       if(run!==packRun || view || shop || e.detail>1 || (run.phase==="cards" && performance.now()<run.ready))return;
-      endPack();
-      unseal(undefined,run);
+      endPack(true);
+      try{unseal(undefined,run);}
+      finally{if(!packRun){binderLate=true;showBinder();}}
     };
   }
   const packAudio=(skip,waiting)=>`<div class="uv-audio-tools">
@@ -3436,6 +3541,7 @@
     warmPulls(find("stackspace"));
     // Prepare the back of the first card before the player tears the seam.
     if(press===undefined)queuePrints();
+    setTimeout(()=>{if(run===packRun && run.phase==="sealed"){effects.ready(["tear","crackle"]);effects.open();}},420);
     let drag;
     const onSeam=(e,r)=>e.clientY<=r.top+r.height*.16;
     turnWrapper(wrap,run.sleeve,(e,r)=>run.phase==="sealed" && !drag && !onSeam(e,r));
@@ -3576,6 +3682,7 @@
       <span class="uv-pack-pips" aria-hidden="true">${run.cards.map((_,i)=>`<i class="${i<index?"past":i===index?"current":""}"></i>`).join("")}</span>`;
     slot.querySelector(".uv-pull-warm")?.remove();
     const earlier=slot.querySelector(".uv-pull:not(.departing)");
+    if(earlier && !run.table)run.sleeve.join(run.cards.length-index-1);
     if(earlier){
       earlier.disabled=true;
       earlier.setAttribute("aria-hidden","true");
@@ -3708,7 +3815,10 @@
       setTimeout(sound,strike*1000);
       jolt(slot,strike+strikeHold);
     }else sound();
-    solidPull(run,index,button,[340,380,500,900][impact]);
+    // Printing holds up the page for a moment on a slower computer, so it
+    // waits until the light has gone. A quick opening then never prints at all.
+    const glows=burstStrength(item,rank);
+    solidPull(run,index,button,glows?1000*strikes[impact]+1750:rank?1500:340);
     if(!effectsOff())packSpark(run,rank,slot,item,impact);
   }
 
@@ -3781,6 +3891,17 @@
     };
     requestAnimationFrame(more);
   }
+  // One pack's cards are dealt one after another. Lay each out as it arrives,
+  // instead of all of them before the first can move.
+  function dealTiles(body){
+    const tiles=[...body.querySelectorAll("[data-undrawn]")];
+    const next=()=>{
+      if(!body.isConnected)return;
+      tiles.shift()?.removeAttribute("data-undrawn");
+      if(tiles.length)requestAnimationFrame(next);
+    };
+    next();
+  }
   function packSummary(run) {
     if(!run.cards || run.phase==="summary" || run!==packRun)return;
     clearTimeout(run.timer);cancelAnimationFrame(run.frame);run.resumeSpark=null;
@@ -3812,7 +3933,7 @@
       if(!c.sale)checkCardPrice(item);
       return `<button type="button" class="uv-pack-pick" ${effectsOff()?"":`style="--deal:${i}"`} ${i===highlight && jackpot?"data-jackpot":""} data-pick="${i}" data-print="${finishes[rank].id}"
         aria-describedby="uv-pick-value-${i}" aria-label="${esc(item.name)} · ${faceName(item,rank)}${copies>1?" · "+copies+" copies":""} · Inspect">
-        <span class="uv-pack-thumb"${haul && !rank?" data-undrawn":""}>${card(item,rank,false,"")}${wantedBadge(item)}${copies>1?'<b class="uv-haul-copies">×'+copies+'</b>':""}</span>
+        <span class="uv-pack-thumb"${!rank && (haul || !effectsOff())?" data-undrawn":""}>${card(item,rank,false,"")}${wantedBadge(item)}${copies>1?'<b class="uv-haul-copies">×'+copies+'</b>':""}</span>
         ${i<(haul?.top || 0)?'<b class="uv-best-name">'+esc(item.name)+'</b>':""}<span class="uv-pack-stamp">${mirrorFoil(item)?"Mirror foil":item.bonus && run.product!==currencyPack?"Currency bonus":rank?faceName(item,rank):run.fresh[i]?"New":"Duplicate"}</span>
         <span class="uv-card-value" id="uv-pick-value-${i}" data-pull-price="${i}"></span>
       </button>`;
@@ -3833,6 +3954,7 @@
     paintPullPrices();
     applyPrints(scene);
     if(haul)showTiles(body);
+    else dealTiles(body);
     // The closed part draws when it is opened.
     if(find("haulmore"))find("haulmore").ontoggle=()=>showTiles(body);
     if(find("rebuy"))find("rebuy").onclick=()=>openShop({repeatPack:repeatProduct});
@@ -3964,10 +4086,11 @@
     find("wonlist").innerHTML=wonList(loot?[[loot]]:[],found);
     if(!find("won").open)find("won").showModal();
   }
-  // The Arbiter has one whole picture. The others are a figure over its room.
+  // The Arbiter and Atziri have one whole picture. The others are a figure over its room.
   function raidPicture(face,boss){
     face.dataset.boss=boss.id;
-    if(boss.id==="arbiter"){face.querySelector("b").style.backgroundImage='url("art/arbiter-of-ash.jpg")';return;}
+    const whole={arbiter:"arbiter-of-ash",atziri:"atziri"}[boss.id];
+    if(whole){face.querySelector("b").style.backgroundImage='url("art/'+whole+'.jpg")';return;}
     raidScripts().then(()=>{
       if(face.dataset.boss!==boss.id)return;
       const {back,figure}=window.SSERaidArt.bosses[boss.id];
@@ -3980,21 +4103,24 @@
     const {title,detail}=raidEnd(raid),{missed}=raid;
     return {title,detail:detail+(missed?.length?" "+missed.join(" and ")+" didn’t make it into this fight.":"")};
   }
+  // The boss by name, at the start of a sentence.
+  const bossFirst=boss=>boss.short[0].toUpperCase()+boss.short.slice(1);
   function raidEnd({boss,left,sent,killed,paid,live,blow,alone}){
-    if(live && killed)return {title:"Your party brought him down!",detail:(blow==="you"?"You landed the killing blow. ":blow?blow+" landed the killing blow. ":"")+
+    if(live && killed)return {title:"Your party beat "+boss.short+"!",detail:(blow==="you"?"You landed the killing blow. ":blow?blow+" landed the killing blow. ":"")+
       lootNames(boss.loot)+(paid?" added to your stash.":" are waiting in the raid area.")};
-    if(alone && left)return {title:"You fought alone this time",detail:"The rest of your party didn’t make it into this fight. Your damage still counts. "+numbers(left)+" of "+numbers(boss.health)+" health left."};
-    if(!sent)return {title:"Your raid is saved",detail:"The boss of the day didn’t answer. Your damage is sent again the next time you open Raid Boss."};
+    if(alone && left)return {title:"You fought alone this time",detail:"The rest of your party didn’t make it into this fight. Your damage still counts. "+bossFirst(boss)+" has "+numbers(left)+" of "+numbers(boss.health)+" health left."};
+    if(!sent)return {title:"Your raid is saved",detail:"The boss of the day didn’t answer. Your damage will be sent again the next time you open Raid Boss."};
     if(killed)return {title:"You landed the killing blow!",detail:lootNames(boss.loot)+(paid?" added to your stash.":" are waiting in the raid area.")+" A new boss comes in "+bossLeaves()+"."};
-    if(!left)return {title:"He had already fallen",detail:"Someone beat him before your cards landed. You keep every card and your Ex."};
-    return {title:boss.name+" still stands",detail:numbers(left)+" of "+numbers(boss.health)+" health left. If he falls, you get "+lootNames(boss.loot)+"."};
+    if(!left)return {title:bossFirst(boss)+" was already beaten",detail:"Someone else beat "+boss.short+" before your cards hit. You keep every card and your Ex."};
+    return {title:bossFirst(boss)+" is still alive",detail:numbers(left)+" of "+numbers(boss.health)+" health left. When "+boss.short+" is beaten, you get "+lootNames(boss.loot)+"."};
   }
   // three.js first: the stage reads it as it loads.
-  const raidScripts=()=>Promise.all([loadPoe2Script("rank-coins/three.js"),loadPoe2Script("rank-coins/raid-art.js"),loadPoe2Script("rank-coins/raid-arbiter.js"),loadPoe2Script("rank-coins/arbiter.js"),
-      loadPoe2Script("rank-coins/arbiter-model.js"),loadPoe2Script("rank-coins/raid-arbiter-model.js").catch(()=>{})])
+  // Of the large models only the one of this boss.
+  const raidScripts=(id=lobbyBoss().boss.id)=>Promise.all([loadPoe2Script("rank-coins/three.js"),loadPoe2Script("rank-coins/raid-art.js"),loadPoe2Script("rank-coins/raid-arbiter.js"),loadPoe2Script("rank-coins/arbiter.js"),
+      loadPoe2Script("rank-coins/boss-model.js"),...(id==="arbiter" || id==="atziri"?[loadPoe2Script("rank-coins/"+id+"-model.js"),loadPoe2Script("rank-coins/raid-"+id+"-model.js").catch(()=>{})]:[])])
     .then(()=>loadPoe2Script("rank-coins/raid.js"));
   // Everything a fight needs. Without 3D effects there is nothing to build.
-  const raidStage=()=>effectsOff()?Promise.resolve():raidScripts().then(()=>window.SSERaid.warm()).catch(()=>{});
+  const raidStage=()=>effectsOff()?Promise.resolve():raidScripts().then(()=>window.SSERaid.warm(lobbyBoss().boss.id)).catch(()=>{});
   let raidRest;
   // Give the graphics memory back once raids have been idle for a while.
   function restRaid(){
@@ -4050,6 +4176,7 @@
     const boss=RAID_BOSSES.find(b=>b.id===r.boss);
     if(!boss || !/^\d{4}-\d\d-\d\d$/.test(r.day) || ![r.health,r.left,r.now,r.ends,r.players,r.you?.damage,r.you?.packsLeft].every(wholeAmount) ||
        !r.health || r.left>r.health || !Array.isArray(r.rewards))throw Error("offline");
+    learnTime(r.now);
     return {...r,boss:{...boss,health:r.health,loot:readLoot(r.loot)},won:wonBosses(r,r.rewards),received:performance.now()};
   }
   // The raid that is saved but not counted yet. The server counts each raid
@@ -4063,11 +4190,12 @@
       if(!opened.length){settled();return null;}
       const cards=box=>openedCards(box).map(c=>[cardId(c.item),savedFinish(c),prizedCard(c)?1:0]);
       try{
-        const reply=await askServer("raid",{id:waiting.id,name:raidName(),packs:opened.map(box=>({product:packFor(box).id,cards:cards(box)})),...raidFeats(opened),...(waiting.tree?{tree:waiting.tree}:{}),...(waiting.jewels?{jewels:waiting.jewels}:{})});
+        const feats=raidFeats(opened),reply=await askServer("raid",{id:waiting.id,name:raidName(),packs:opened.map(box=>({product:packFor(box).id,cards:cards(box)})),strikes:1,...feats,...(waiting.tree?{tree:waiting.tree}:{}),...(waiting.jewels?{jewels:waiting.jewels}:{})});
         if(![reply.health,reply.before,reply.after,reply.counted].every(wholeAmount) || !reply.health || reply.before>reply.health || reply.after>reply.before)throw Error("offline");
         settled();
         foundJewels(reply);
-        return reply;
+        // The order the server counted in, for the fight to show.
+        return {...reply,sent:{boxes:opened,stars:feats.stars}};
       }catch(error){
         // A raid the server can never accept must not block the next one.
         if(/^(bad_|too_big|too_many)/.test(error.message))settled();
@@ -4078,18 +4206,18 @@
   // For the leaderboard: how many seconds the raid takes, and its dearest card
   // at the value it had when it was opened.
   function raidFeats(opened){
-    const pulls=opened.flatMap(box=>openedCards(box)).map(card=>{
+    const pulls=opened.flatMap((box,p)=>openedCards(box).map((card,i)=>({card,spot:[p,i]}))).map(({card,spot})=>{
       const item=collectible(cardId(card.item)),rank=item?faceRank(item,savedFinish(card)):0;
-      return {card,rank,worth:card.worth ?? 0,cue:item && pullCue(item,rank)};
+      return {card,spot,rank,worth:card.worth ?? 0,cue:item && pullCue(item,rank)};
     }).sort((a,b)=>b.worth-a.worth || b.rank-a.rank);
-    const [{card,worth}]=pulls,seconds=Math.round(hitLength(pulls)*1000)/1000;
-    return worth>0?{seconds,best:[cardId(card.item),savedFinish(card),worth]}:{seconds};
+    const [{card,worth}]=pulls,seconds=Math.round(hitLength(pulls)*1000)/1000,stars=pourPlan(pulls,RAID_CARDS,RAID_HITS).hits.map(p=>p.spot);
+    return worth>0?{seconds,stars,best:[cardId(card.item),savedFinish(card),worth]}:{seconds,stars};
   }
   // --- the leaderboard: what each player did in every raid so far. It has its
   // own window with one table, ranked by the column you click. The server only
   // lists chosen names.
   const boards=[
-    {id:"damage",name:"Damage",note:"All damage ever dealt to raid bosses."},
+    {id:"damage",name:"Damage",note:"All damage dealt to raid bosses since 23 December 2026."},
     {id:"dps",name:"DPS",note:"Best single raid: its damage for each second it took to throw the cards."},
     {id:"packs",name:"Packs",note:"Packs opened in raids. Packs opened anywhere else don’t count."},
     {id:"worth",name:"Best drop",note:"The dearest card pulled in a raid, at its value when it was opened."}
@@ -4099,6 +4227,8 @@
   function readBoard({top,you}){
     const good=row=>row && boards.every(({id})=>Number.isFinite(row[id]) && row[id]>=0);
     if(!good(you) || !boards.every(({id})=>Array.isArray(top?.[id]) && top[id].every(good) && wholeAmount(you.place?.[id])))throw Error("offline");
+    // Levels come from all damage ever. The leaderboard counts its own.
+    for(const row of [you,...boards.flatMap(({id})=>top[id])])if(!wholeAmount(row.xp))delete row.xp;
     return {top,you};
   }
   function openBoard(){
@@ -4121,9 +4251,9 @@
     const row=(place,name,one,mine)=>"<tr"+(mine?" data-you":"")+"><td>"+place+'</td><th scope="row">'+name+"</th>"+
       boards.map(({id})=>"<td"+(id===rank?" data-ranked":"")+">"+(id==="worth"?drop(one):one[id]?numbers(one[id]):"–")+"</td>").join("")+"</tr>";
     // Empty rows keep your own row in one place.
-    find("boardlist").innerHTML=top.map((one,i)=>row(i+1,(treeOffered()?levelTag(levelOf(one.damage)):"")+nameLink(String(one.name).slice(0,20),String(one.name).slice(0,20)+(one.you?" (you)":""),one.you),one,one.you)).join("")+
+    find("boardlist").innerHTML=top.map((one,i)=>row(i+1,(treeOffered()?levelTag(levelOf(one.xp ?? one.damage)):"")+nameLink(String(one.name).slice(0,20),String(one.name).slice(0,20)+(one.you?" (you)":""),one.you),one,one.you)).join("")+
       '<tr aria-hidden="true"><td colspan="6"></td></tr>'.repeat(BOARD_ROWS-top.length);
-    find("boardyou").innerHTML=you?row(you.place[rank]?numbers(you.place[rank]):"–",(treeOffered()?levelTag(levelOf(you.damage)):"")+"You",you,true):'<tr aria-hidden="true"><td colspan="6"></td></tr>';
+    find("boardyou").innerHTML=you?row(you.place[rank]?numbers(you.place[rank]):"–",(treeOffered()?levelTag(levelOf(you.xp ?? you.damage)):"")+"You",you,true):'<tr aria-hidden="true"><td colspan="6"></td></tr>';
     find("boardword").textContent=boardDown?"The leaderboard can’t be reached right now.":!boardData?"Loading…":top.length?"":"Nobody is listed yet.";
     find("boardnote").textContent=(nameless()?"Choose your name in the Raid Boss screen to be listed. ":"")+"Ranked by "+(rank==="dps"?ranked:ranked.toLowerCase())+". "+note;
   }
@@ -4194,12 +4324,31 @@
     Object.assign(raid,{boss,left,sent:!!reply,killed:reply?.killed===true,
       from:Math.max(0,health-before),to:health-left});
     if(raid.killed)raid.paid=await claimBosses(wonBosses(reply,[reply])).catch(()=>0);
-    if(reply){gainXp(raid,had,reply.xp);raid.found=reply.found;}
+    if(reply){gainXp(raid,had,reply.xp);raid.found=reply.found;raid.order=reply.sent;takeBars(raid,reply);}
     if(live && reply){await built;await joinParty(raid,live,id,had);}
     // The others don't have to wait for packs that never arrive.
     else if(live)tellParty({ready:false});
     if(reply)await payBonus(raid,id).catch(error=>console.warn("Raid bonus:",error.message));
     dailyNews="";
+  }
+  // The element bars as the server worked them out, and what your raid did with
+  // them. An older server doesn't send any.
+  function takeBars(raid,{bars,mine,foe}){
+    takeStrikes(raid,foe,mine);
+    const steps=Object.entries(bars?.steps || {}).filter(([kind,list])=>ELEMENTS[kind]?.bar && Array.isArray(list) && list.length>1 && list.every(Number.isFinite));
+    if(!steps.length || !Array.isArray(bars.effects) || !wholeAmount(mine?.damage) || !mine.damage || !Array.isArray(mine.kinds))return;
+    raid.bars={steps:Object.fromEntries(steps),effects:bars.effects.filter(e=>Array.isArray(e) && ELEMENTS[e[0]]?.bar && e[1]>=0 && e[2]>e[1]).slice(0,9)};
+    raid.damage=mine.damage;raid.kindDamage=new Map(mine.kinds);
+  }
+  // Her attacks on the players, and what they did to your health.
+  const readLife=life=>life && wholeAmount(life.most) && life.most && Array.isArray(life.left) && life.left.every(wholeAmount) && Array.isArray(life.downs)?
+    {most:life.most,left:life.left.slice(0,3),downs:life.downs.filter(d=>Array.isArray(d) && d[0]>0 && d[1]>d[0]).slice(0,3).map(([at,until,by])=>({at,until,...(by===undefined?{}:{by:String(by).slice(0,20)})}))}:null;
+  function takeStrikes(raid,foe,mine){
+    const you=readLife(foe?.you),strikes=(Array.isArray(foe?.strikes)?foe.strikes:[]).filter(s=>Array.isArray(s) && s[0]>=0 && s[1]>s[0] && s[1]<1 && ["hit","knock","ice"].includes(s[2])).slice(0,3);
+    const stun=foe?.stun,steps=(Array.isArray(stun?.steps)?stun.steps:[]).filter(n=>n>=0 && n<=100).slice(0,60),on=(Array.isArray(stun?.on)?stun.on:[]).filter(s=>Array.isArray(s) && s[0]>0 && s[1]>s[0]).slice(0,12);
+    if(!you || !strikes.length || you.left.length!==strikes.length || !wholeAmount(mine?.damage) || !mine.damage || !Array.isArray(mine.kinds)){raid.foe=null;return;}
+    raid.foe={you,strikes:strikes.map(([from,at,how])=>({from,at,how})),stun:{steps,on:on.map(([from,to,crush])=>({from,to,...(crush===1?{crush:true}:{})}))}};
+    raid.damage=mine.damage;raid.kindDamage=new Map(mine.kinds);
   }
   // Your raid is counted. Now wait for the rest of the party, and show all of
   // it as one fight that starts for everyone at the same moment.
@@ -4219,6 +4368,7 @@
       from:line.health-line.before,to:line.health-line.after,allies:raidParty(readAllies(line.allies)).filter(ally=>ally.damage),
       missed:(Array.isArray(line.missed)?line.missed:[]).slice(0,PARTY_SEATS-1).map(name=>String(name).slice(0,20)),
       length:Math.min(60,Math.max(raid.length,Number(line.length) || 0)),startAt:performance.now()+Math.min(5000,line.startsIn)});
+    takeBars(raid,line);
     gainXp(raid,had,line.xp);
     // The killing blow may have paid already. Every boss still pays only once.
     if(raid.killed)raid.paid=await claimBosses(line.won).catch(()=>0)+(raid.paid || 0);
@@ -4228,7 +4378,14 @@
   const packCounts=list=>list.reduce((all,p)=>{const id=p.id ?? p.product.id;return {...all,[id]:(all[id] || 0)+1};},{});
   const treeOffered=()=>wholeAmount(dailyBoss?.you?.xp);
   const myXp=()=>treeOffered()?dailyBoss.you.xp:0,myLevel=()=>levelOf(myXp()),myPoints=()=>levelPoints(myLevel());
-  const myTree=()=>readTree(state.poe2Cards?.raidTree?.nodes,myPoints());
+  // The elements count only once the raid server knows them too.
+  const elementsOffered=()=>dailyBoss?.elements===3;
+  const myTree=()=>{
+    const {nodes}=state.poe2Cards?.raidTree || {};
+    return readTree(elementsOffered() || !Array.isArray(nodes)?nodes:nodes.filter(id=>!newer(id)),myPoints());
+  };
+  // Elements and general passives came later than the rest of the tree.
+  const newer=id=>{const node=treeNode(id)?.node;return !!(node?.element || node?.general);};
   const freePoints=()=>myPoints()-myTree().length;
   // The level that gives the next point, if there is one.
   const nextPoint=level=>{for(let n=level+1;n<=MAX_LEVEL;n++)if(levelPoints(n)>levelPoints(level))return n;};
@@ -4237,6 +4394,9 @@
   const ownTag=()=>treeOffered()?levelTag(myLevel()):"";
   // A name that opens that player's profile. Someone without a chosen name has none.
   const nameLink=(name,text=name,you=false)=>you || name!=="Exile"?'<button type="button" class="uv-name" data-profile="'+(you?"":esc(name))+'" title="Show profile">'+esc(text)+'</button>':esc(text);
+  // Everyone has a portrait: one of the game's own icons, always the same for a name.
+  const PORTRAITS=["any5","any6","any8","any12","any14","any15","any16","celestial2","celestial3","celestial4","celestial7","cow1","cow3","cow4","cow6","currency6","eclipse1","eclipse2","eclipse5","eclipse6","eclipse7","mirror1","mirror3","mirror5","mirror7","standard3","standard6","standard7"];
+  const portrait=(name,level="")=>'<span class="uv-portrait">'+passivePicture(PORTRAITS[[...name].reduce((h,c)=>(h*31+c.codePointAt(0))>>>0,7)%PORTRAITS.length])+level+'</span>';
   // Rebuilding an unchanged list would lose a click or the focus.
   function fillChanged(name,html){
     const box=find(name);
@@ -4305,9 +4465,12 @@
     paintTree();
     find("tree").showModal();
     find("treemap").querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
+    void loadBag();
   }
-  const treeNodes=[...Object.entries(RAID_TREES).flatMap(([id,{nodes}])=>nodes.map(node=>({pack:packs.find(p=>p.id===id),node}))),{pack:{name:"Every pack"},node:HUNTER}];
+  const treeNodes=[...Object.entries(RAID_TREES).flatMap(([id,{nodes}])=>nodes.map(node=>({pack:packs.find(p=>p.id===id),node}))),...[HUNTER,...GENERAL].map(node=>({pack:{name:"Every pack"},node}))];
   const loadOrbs=orbs=>{for(const orb of new Set(orbs))if(!orbIcons.has(orb))currencyArt(currency(orb));};
+  // The game's own passive icons, one file for each passive here.
+  const passivePicture=id=>'<img class="uv-passive" src="art/passive-'+id+'.webp" alt="" draggable="false">';
   const treeNode=id=>treeNodes.find(row=>row.node.id===id);
   // Taking or giving back is free, but everything must stay joined to the start.
   function treeMove(id){
@@ -4317,6 +4480,7 @@
       const rest=nodes.filter(n=>n!==id);
       return readTree(rest).length<rest.length?{why:"Give back the ones behind it first."}:{label:"Give back",nodes:rest};
     }
+    if(newer(id) && !elementsOffered())return {why:"Not online yet. It opens with the next raid server update."};
     if(!readTree([...nodes,id]).includes(id))return {why:"Take one next to it first."};
     if(freePoints()<1)return {why:nextPoint(myLevel())?"Next point: level "+nextPoint(myLevel())+".":"All your points are used."};
     return {label:"Take",nodes:[...nodes,id]};
@@ -4341,7 +4505,7 @@
   function paintSockets(map,nodes,jewels,picked){
     for(const button of map.querySelectorAll("[data-socket]")){
       const i=Number(button.dataset.socket),open=socketOpen(i,nodes),jewel=open?jewels[i]:null,name=jewel?gemName(jewel):open?"Empty socket":"Locked socket";
-      button.dataset.state=jewel?"taken":open?"open":"far";button.title=name;button.setAttribute("aria-label",name);
+      button.dataset.state=jewel?"taken":open?"open":"far";button.setAttribute("aria-label",name);
       button.setAttribute("aria-pressed",picked==="socket"+i);
       const html=jewel?gemPicture(jewel.kind):"";
       if(button.dataset.shown!==html){button.innerHTML=html;button.dataset.shown=html;}
@@ -4356,9 +4520,12 @@
   // --- a player's profile: yours, or that of a name you clicked. The server
   // knows the numbers. Your own level and passives are known here.
   let profile=null;
+  const thrown=id=>[...giftProducts.values()].find(p=>p.id===id && p!==booster);
   function readProfile(p){
     if(!["damage","packs","dps","raids","bosses","crits","best"].every(key=>wholeAmount(p[key])) || !Number.isFinite(p.worth) || !p.place || typeof p.place!=="object")throw Error("offline");
-    return {...p,name:typeof p.name==="string"?p.name.slice(0,20):null,tree:readTree(p.tree),jewels:Object.fromEntries((Array.isArray(p.jewels)?p.jewels:[]).slice(0,6).flatMap(row=>{const jewel=readJewel(row?.[1]);return jewel?[[row[0],jewel]]:[];}))};
+    // Which packs were thrown. Servers count them by kind since this version.
+    const kinds=(Array.isArray(p.kinds)?p.kinds:[]).flatMap(row=>{const product=Array.isArray(row) && thrown(row[0]);return product && wholeAmount(row[1]) && row[1]?[{product,n:row[1]}]:[];}).sort((a,b)=>b.n-a.n);
+    return {...p,kinds,name:typeof p.name==="string"?p.name.slice(0,20):null,tree:readTree(p.tree),jewels:Object.fromEntries((Array.isArray(p.jewels)?p.jewels:[]).slice(0,6).flatMap(row=>{const jewel=readJewel(row?.[1]);return jewel?[[row[0],jewel]]:[];}))};
   }
   function openProfile(name){
     const mine=profile={own:!name,name:name || raidName(),data:null,word:"Loading…",pick:""};
@@ -4370,26 +4537,84 @@
       .finally(()=>{if(profile===mine)paintProfile();});
   }
   function paintProfile(){
-    const {own,name,data,word,pick}=profile,known=own?treeOffered():!!data,xp=own?myXp():data?.damage || 0,nodes=own?myTree():data?.tree || [];
-    const {level,text,bar}=xpFacts(xp),node=pick && treeNode(pick),jewels=own?mySockets():data?.jewels || {},slot=socketAt(pick),gem=slot>=0 && socketOpen(slot,nodes) && jewels[slot];
-    find("profilename").textContent=data?.name || (name==="Exile"?"Your profile":name)+"";
+    const {own,name,data,word}=profile,known=own?treeOffered():!!data,xp=own?myXp():data?.damage || 0,nodes=own?myTree():data?.tree || [];
+    const {level,text,bar}=xpFacts(xp),jewels=own?mySockets():data?.jewels || {},title=data?.name || (name==="Exile"?"Your profile":name)+"";
+    find("profilename").textContent=title;
+    fillChanged("profileface",portrait(own?dailyBoss?.profile?.name?raidName():"You":title));
     find("profilelevel").textContent=known?"Level "+level:"Level –";
     find("profilexp").textContent=known?text:"";
     find("profilebar").style.transform=known?bar:"scaleX(0)";
-    const place=kind=>data?.place[kind]?' <small>#'+numbers(data.place[kind])+'</small>':"",value=(n,after="")=>data && n?numbers(n)+after:"–";
+    loadOrbs(["divine","exalted"]);
+    const place=kind=>data?.place[kind]?'<small class="uv-place" title="Place on the leaderboard">#'+numbers(data.place[kind])+'</small>':"",value=n=>data && n?numbers(n):"–";
     const item=data?.item && collectible(data.item),face=item?faceRank(item,wholeAmount(data.finish) && data.finish<finishes.length?data.finish:0):0;
-    find("profilefacts").innerHTML=[["Damage",value(data?.damage,place("damage"))],["Best DPS",value(data?.dps,place("dps"))],["Best raid",value(data?.best)],["Crits",value(data?.crits)],
-      ["Raids",value(data?.raids)],["Bosses beaten",value(data?.bosses)],["Packs thrown",value(data?.packs,place("packs"))],
-      ["Best drop",data?.worth?worthMoney(data.worth)+place("worth"):"–"]].map(([label,text])=>"<div><dt>"+label+"</dt><dd>"+text+"</dd></div>").join("");
-    find("profiledrop").textContent=item?item.name+(face?" · "+faceName(item,face):""):"";
+    find("profilefacts").innerHTML=[["Damage",value(data?.damage),"damage"],["Best DPS",value(data?.dps),"dps"],["Best raid",value(data?.best)],["Crits",value(data?.crits)],
+      ["Raids",value(data?.raids)],["Bosses beaten",value(data?.bosses)]].map(([label,text,kind])=>"<div><dt>"+label+(kind?place(kind):"")+"</dt><dd>"+text+"</dd></div>").join("");
+    // The best drop is the card itself, with its foil. Point at it for a large one.
+    const drop=find("profiledrop"),shown=item?item.id+":"+face:data?"none":"";
+    if(drop.dataset.card!==shown){
+      drop.dataset.card=shown;
+      drop.innerHTML=(item?'<button type="button" class="uv-profile-card uv-pack-thumb" data-print="'+finishes[face].id+'" aria-label="'+esc(item.name)+'">'+card(item,face,false,"")+'</button>':'<span class="uv-profile-card uv-pack-thumb" data-none></span>')+
+        '<div><h4>Best drop</h4><b></b><span></span><strong></strong></div>';
+      if(item)applyPrints(drop);
+    }
+    const [,dropName,dropFoil,dropWorth]=drop.lastElementChild.children;
+    dropName.textContent=item?item.name:data?"No drop yet":"";dropFoil.textContent=item && face?faceName(item,face):"";
+    dropWorth.innerHTML=data?.worth?worthMoney(data.worth)+place("worth"):"";
+    // Every kind of pack thrown, with its picture and how many.
+    const kinds=data?.kinds || [],early=(data?.packs || 0)-kinds.reduce((n,k)=>n+k.n,0),pack=(id,title,text)=>'<li title="'+esc(title)+'"><img src="rank-coins/shop-'+id+'.png" alt="" draggable="false"><b>'+text+"</b></li>";
+    fillChanged("profilepacks",'<h4>Packs thrown <b>'+value(data?.packs)+"</b>"+place("packs")+"</h4>"+(kinds.length?"<ul>"+kinds.map(({product,n})=>pack(product.id,n+" × "+product.name,"×"+numbers(n))).join("")+"</ul>"+
+      (early>0?"<small>"+numbers(early)+" older ones were not counted by kind.</small>":""):data?.packs?'<ul data-all>'+pack("standard",plural(data.packs,"pack"),"×"+numbers(data.packs))+"</ul>":data?"<small>None yet.</small>":""));
     find("profileword").textContent=word;
-    paintMap(find("profilemap"),nodes,pick,()=>"far");
-    paintSockets(find("profilemap"),nodes,jewels,pick);
+    paintProfilePick(nodes,jewels);
     find("profiletrade").hidden=own || !data;
     find("profilemap").querySelector(".uv-tree-start").textContent=nodes.length;
-    find("profilenode").innerHTML=gem?gemWords(gem):slot>=0?"An empty socket.":node?"<b>"+esc(node.node.name)+"</b> "+kindTag(node.node)+" "+esc(node.node.text):word?"":!nodes.length?"No passives taken yet.":own?"Click a passive to read it.":"Passives from their last raid. Click one to read it.";
+    find("profilehint").textContent=!nodes.length?word?"":"No passives taken yet.":own?"Point at a passive to read it.":"Passives from their last raid. Point at one to read it.";
+  }
+  // The passive you point at, read right beside it.
+  // What a passive, a socket or a jewel says when you point at it.
+  function treeWords(id,nodes,jewels,own=true){
+    const slot=socketAt(id),open=slot>=0 && socketOpen(slot,nodes),gem=id.startsWith("jewel:")?bag?.jewels.find(j=>"jewel:"+j.id===id):open && jewels[slot];
+    if(gem)return "<b>"+esc(gemName(gem))+'</b><span class="uv-kind" data-kind="jewel">Jewel</span>'+gemStats(gem).map(esc).join("\n");
+    if(slot>=0)return "<b>"+(open?"Empty socket":"Locked socket")+"</b>"+(own?open?"Drag a jewel in here.":"Take a passive next to it to open it.":"");
+    const found=treeNode(id);
+    return found?"<b>"+esc(found.node.name)+"</b>"+kindTag(found.node)+esc(nodeText(found.node)):"";
+  }
+  // The words go right beside what you point at, never over it, inside the box.
+  function putBeside(note,button,html){
+    note.hidden=!html || !button;
+    if(note.hidden)return;
+    if(note.innerHTML!==html)note.innerHTML=html;
+    const box=note.offsetParent.getBoundingClientRect(),at=button.getBoundingClientRect(),scale=box.width/note.offsetParent.offsetWidth || 1,gap=12;
+    const width=box.width/scale,height=box.height/scale,left=(at.left-box.left)/scale,right=(at.right-box.left)/scale,middle=((at.top+at.bottom)/2-box.top)/scale;
+    note.style.left=((left+right)/2<width/2?right+gap:left-gap-note.offsetWidth)+"px";
+    note.style.top=Math.max(8,Math.min(height-note.offsetHeight-8,middle-note.offsetHeight/2))+"px";
+  }
+  // Your own tree and the sockets in the jewel window. Not while a jewel is dragged.
+  function pointToRead(root,note,what){
+    const read=e=>{
+      const button="dragging" in root.dataset?null:e.target.closest?.(what),{node,socket,jewel}=button?.dataset || {};
+      putBeside(note,button,button?treeWords(node || (socket===undefined?"jewel:"+jewel:"socket"+socket),myTree(),mySockets()):"");
+    },away=()=>{note.hidden=true;};
+    root.addEventListener("pointerover",read);root.addEventListener("click",e=>{if(e.target.isConnected)read(e);else away();});
+    root.addEventListener("focusin",e=>{if(e.target.matches(":focus-visible"))read(e);});
+    for(const kind of ["pointerleave","pointerdown","focusout","close"])root.addEventListener(kind,away);
+    root.addEventListener("pointermove",()=>{if("dragging" in root.dataset)away();});
+  }
+  function paintProfilePick(nodes=profile.own?myTree():profile.data?.tree || [],jewels=profile.own?mySockets():profile.data?.jewels || {}){
+    const {pick}=profile,map=find("profilemap"),note=find("profilenode");
+    paintMap(map,nodes,pick,()=>"far");
+    paintSockets(map,nodes,jewels,pick);
+    putBeside(note,map.querySelector('[aria-pressed="true"]'),pick?treeWords(pick,nodes,jewels,profile.own):"");
+  }
+  function pickProfile(id){if(profile && profile.pick!==id){profile.pick=id;paintProfilePick();}}
+  function paintJewelTray(){
+    const inside=savedSockets(),loose=(bag?.jewels || []).filter(j=>!inside.some(s=>s?.id===j.id));
+    find("treetray").hidden=!bag;
+    find("treejewels").innerHTML=loose.map(j=>'<button type="button" class="uv-tray-gem" data-jewel="'+j.id+'"'+(j.rare?" data-rare":"")+' aria-label="'+esc(gemName(j)+": "+gemStats(j).join(", "))+'" aria-pressed="'+(treePick==="jewel:"+j.id)+'">'+gemPicture(j.kind)+"</button>").join("") ||
+      "<p>"+(bag?.jewels.length?"All your jewels are in sockets.":"No jewels yet. The Jewel Hunter passive finds them.")+"</p>";
   }
   function paintTree(){
+    paintJewelTray();
     const nodes=myTree(),points=myPoints(),map=find("treemap");
     find("treepoints").innerHTML="<b>"+(points-nodes.length)+"</b> "+(points-nodes.length===1?"point":"points")+" to spend";
     map.querySelector(".uv-tree-start").textContent=points-nodes.length;
@@ -4398,19 +4623,28 @@
     paintLevel();
     find("treereset").disabled=!nodes.length;
     const slot=socketAt(treePick),out=find("treeout");
-    find("treeicon").hidden=slot>=0;find("treegem").hidden=slot<0;out.hidden=slot<0;
+    const loose=String(treePick).startsWith("jewel:")?bag?.jewels.find(j=>"jewel:"+j.id===treePick):null;
+    if(!loose && String(treePick).startsWith("jewel:"))treePick="hunter";
+    find("treeicon").hidden=slot>=0 || !!loose;find("treegem").hidden=slot<0 && !loose;out.hidden=slot<0;
+    if(loose){
+      const act=find("treeact"),free=freeSocket();
+      find("treegem").innerHTML=gemPicture(loose.kind);find("treename").textContent=gemName(loose);
+      find("treepath").innerHTML='<span class="uv-kind" data-kind="jewel">Jewel</span>';find("treetext").innerHTML=gemStats(loose).map(esc).join("<br>");
+      act.textContent="Put in a socket";act.disabled=free<0;find("treewhy").textContent=free<0?"No open socket is empty.":"";
+      return;
+    }
     if(slot>=0){
       const open=socketOpen(slot,nodes),jewel=mySockets()[slot],act=find("treeact");
       find("treegem").innerHTML=jewel?gemPicture(jewel.kind):"";
       find("treename").textContent=jewel?gemName(jewel):open?"Empty socket":"Locked socket";
       find("treepath").innerHTML='<span class="uv-kind" data-kind="jewel">Jewel socket</span>';
-      find("treetext").innerHTML=jewel?gemStats(jewel).map(esc).join("<br>"):open?"Put a jewel in here. It works for every pack.":"Take a passive next to it to open it.";
+      find("treetext").innerHTML=jewel?gemStats(jewel).map(esc).join("<br>"):open?"Drag a jewel in here. It works for every pack.":"Take a passive next to it to open it.";
       act.textContent=jewel?"Change":"Choose jewel";act.disabled=!open;out.disabled=!jewel;find("treewhy").textContent="";
       return;
     }
     const {node,pack}=treeNode(treePick),move=treeMove(treePick),act=find("treeact");
-    find("treename").textContent=node.name;find("treepath").innerHTML=kindTag(node)+" "+(node.mixed || node.hunter?"Every pack":esc(pack.name));find("treetext").textContent=node.text;
-    find("treeicon").dataset.orb=node.orb;
+    find("treename").textContent=node.name;find("treepath").innerHTML=kindTag(node)+" "+(node.mixed || node.element?"Every pack":esc(pack.name));find("treetext").textContent=nodeText(node);
+    fillChanged("treeicon",passivePicture(node.id));
     act.textContent=move.label || (nodes.includes(treePick)?"Give back":"Take");act.disabled=!move.label;
     find("treewhy").textContent=move.why || "";
   }
@@ -4422,35 +4656,53 @@
     find("treenext").textContent=top?"You reached the highest level.":more?"Next point: level "+more+".":"You have every point. The highest level is "+MAX_LEVEL+".";
   }
   // What a passive is good for, in one word.
-  const nodeKinds={damage:"Damage",reward:"Rewards",party:"Party"};
-  const nodeKind=node=>node.each?"party":["twice","ramp","swarm","echo","crit","mixed","multi","sure","lucky","shock","moon"].some(key=>node[key])?"damage":"reward";
-  const kindTag=node=>'<span class="uv-kind" data-kind="'+nodeKind(node)+'">'+nodeKinds[nodeKind(node)]+'</span>';
+  const nodeKinds={damage:"Damage",reward:"Rewards",party:"Party",defence:"Defence"};
+  // The elements: their name, what the boss is then, how long it shows in the
+  // fight, and how strongly the colour covers the boss.
+  const ELEMENTS={
+    poison:{name:"Poison",word:"Poisoned",stacks:true,hex:"#8ff04c",seconds:.8,power:.24},
+    cold:{name:"Cold",word:"Chilled",hex:"#8fdcff",seconds:.6,power:.24,bar:"Freeze",shout:"Frozen!"},
+    fire:{name:"Fire",word:"Ignited",hex:"#ff7a1f",seconds:.6,power:.26,bar:"Melt",shout:"Weak spot!"},
+    lightning:{name:"Lightning",word:"Shocked",hex:"#b9c8ff",seconds:.18,power:.6,bar:"Overcharge",shout:"Overcharge!"},
+    chaos:{name:"Chaos",word:"Withered",hex:"#c06bff",seconds:.45,power:.22},
+    bleed:{name:"Bleed",word:"Bleeding",hex:"#ff3030",seconds:.8,power:.26}};
+  const nodeKind=node=>node.element?"damage":node.each?"party":["life","armour","wind"].some(key=>node[key])?"defence":["stun","prime","focus","power","holo","big","opener","savage","twice","ramp","swarm","echo","crit","mixed","multi","sure","lucky","shock","moon"].some(key=>node[key])?"damage":"reward";
+  // An element with a bar also says what a full one does.
+  const nodeText=node=>node.text+(node.bar?"\n"+ELEMENTS[node.element].name+" cards also fill the "+node.bar+" bar. When it is full, "+node.full:"");
+  const kindTag=node=>node.element?'<span class="uv-kind" data-element="'+node.element+'">'+ELEMENTS[node.element].name+'</span>':'<span class="uv-kind" data-kind="'+nodeKind(node)+'">'+nodeKinds[nodeKind(node)]+'</span>';
   // Six branches around one start, drawn on an 800 by 600 sheet. Each pack's
   // picture is inside its own ring.
   function treeMap(){
     const spot=(branch,far,turn=0)=>{const a=(branch*60-120+turn)*Math.PI/180;return [400+Math.cos(a)*far*1.27,300+Math.sin(a)*far].map(Math.round);};
-    const rings=[[96],[162,-16],[226,-17],[162,16],[226,17],[284]],spots=new Map([["start",[400,300]]]);
-    treeNodes.forEach(({node},i)=>spots.set(node.id,node.hunter?[400,180]:spot(Math.floor(i/6),...rings[i%6])));
+    // The small ones: five around the start, then two in each gap.
+    const around=[[512,250],[512,350],[400,400],[288,350],[288,250],[300,44],[500,44],[655,96],[742,222],[742,378],[655,504],[500,556],[300,556],[145,504],[58,378],[58,222],[145,96]];
+    const rings=[[86],[144,-18],[204,-19],[144,18],[204,19],[227],[286]],spots=new Map([["start",[400,300]]]);
+    treeNodes.forEach(({node},i)=>spots.set(node.id,node.hunter?[400,200]:node.general?around[Number(node.id.slice(3))-1]:spot(Math.floor(i/rings.length),...rings[i%rings.length])));
     // A socket sits in each gap, beside the last side passives of two branches.
     TREE_SOCKETS.forEach((beside,i)=>{
       const [[ax,ay],[bx,by]]=beside.map(id=>spots.get(id)),x=(ax+bx)/2-400,y=(ay+by)/2-300,push=1+(i%3?60:42)/Math.hypot(x,y);
       spots.set("socket"+i,[Math.round(400+x*push),Math.round(300+y*push)]);
     });
+    // The clearest place for each pack's picture: no passive or its dot covers it.
+    const pictures=[[304,141],[496,141],[631,300],[491,439],[309,439],[169,300]];
     const at=([x,y])=>'style="left:'+x/8+"%;top:"+y/6+'%"';
-    loadOrbs(treeNodes.map(({node})=>node.orb));
     return '<svg viewBox="0 0 800 600" aria-hidden="true">'+[...TREE_LINKS,...TREE_SOCKETS.flatMap((beside,i)=>beside.map(id=>[id,"socket"+i]))].map(([from,to])=>{
       const [x1,y1]=spots.get(from),[x2,y2]=spots.get(to);
       return '<line x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" data-from="'+from+'" data-to="'+to+'"/>';
     }).join("")+'</svg><span class="uv-tree-start" '+at(spots.get("start"))+' aria-hidden="true"></span>'+
-    Object.keys(RAID_TREES).map((id,i)=>'<img '+at(spot(i,204))+' src="rank-coins/shop-'+id+'.png" alt="" draggable="false">').join("")+
-    treeNodes.map(({node,node:{id,name,orb},pack})=>'<button type="button" data-node="'+id+'" data-kind="'+nodeKind(node)+'" '+at(spots.get(id))+' aria-label="'+name+", "+pack.name+'" title="'+name+'"><span class="uv-money" data-orb="'+orb+'" aria-hidden="true"></span></button>').join("")+
+    Object.keys(RAID_TREES).map((id,i)=>'<img '+at(pictures[i])+' src="rank-coins/shop-'+id+'.png" alt="" draggable="false">').join("")+
+    treeNodes.map(({node,node:{id,name},pack})=>'<button type="button" data-node="'+id+'" data-kind="'+nodeKind(node)+'"'+(node.element?' data-element="'+node.element+'"':"")+(node.general?" data-small":"")+' '+at(spots.get(id))+' aria-label="'+name+", "+pack.name+'">'+passivePicture(id)+'</button>').join("")+
     TREE_SOCKETS.map((beside,i)=>'<button type="button" class="uv-socket" data-socket="'+i+'" '+at(spots.get("socket"+i))+'></button>').join("")+
     '<ul class="uv-tree-key">'+Object.entries(nodeKinds).map(([kind,text])=>'<li class="uv-kind" data-kind="'+kind+'">'+text+'</li>').join("")+'<li class="uv-kind" data-kind="jewel">Jewel socket</li></ul>'+
     '<ul class="uv-tree-key" data-states><li data-state="taken">Taken</li><li data-state="open">Can take</li><li data-state="far">Locked</li></ul>';
   }
+  // The most a jewel may cost on the market, in Exalted Orbs. The server's too.
+  const MOST_PRICE=1000000;
   // --- jewels: the server keeps them and all trades. This save only remembers
   // which ones are in your sockets, with their stats, so a fight never waits.
   let bag=null,bagLook=null,gemTab="mine",gemPick="",gemSlot=-1,gemSure="",gemWord="",gemBusy=false,trade=null;
+  // The market as it was last seen, how it is sorted, and the jewel you look at.
+  let stall=null,stallKind="",stallSort="new",stallPick="";
   const gemArt={ruby:"Grand_Spectrum_Ruby",emerald:"Grand_Spectrum_Emerald",sapphire:"Grand_Spectrum_Sapphire",diamond:"Prism_of_Belief"};
   const gemPicture=kind=>'<img class="uv-gem" data-gem="'+kind+'" src="'+esc(artFor(pool.get(gemArt[kind])).src)+'" alt="" draggable="false">';
   const gemPower=jewel=>Object.keys(jewel.stats).find(key=>JEWEL_POWERS[key]);
@@ -4459,7 +4711,9 @@
   const gemWords=jewel=>"<b>"+esc(gemName(jewel))+"</b> "+gemStats(jewel).map(esc).join(" · ");
   const gemNews={no_player:"No player has that name.",own_name:"That’s you.",no_name:"Choose your name in the raid menu first.",jewel_gone:"One of those jewels has changed hands.",
     trade_gone:"That offer is gone.",bag_full:"You have too many jewels. Discard some first.",their_bag_full:"They have too many jewels.",many_trades:"You have 10 open offers. Take one back first.",
-    not_found:"Jewels aren’t online yet.",slow_down:"Too many tries. Wait a minute."};
+    not_found:"Jewels aren’t online yet.",slow_down:"Too many tries. Wait a minute.",
+    sold:"Someone else was faster. You keep your Ex.",new_price:"The price has changed. You keep your Ex.",own_jewel:"That’s your own jewel.",many_listed:"You have 20 jewels for sale. Take one down first.",
+    bad_price:"The price is a whole number from 1 to "+numbers(MOST_PRICE)+" Ex.",bad_trade:"The market isn’t online yet."};
   // What is in your sockets now. A jewel in a closed socket waits there.
   const savedSockets=()=>Array.from({length:TREE_SOCKETS.length},(_,i)=>{const jewel=readJewel(state.poe2Cards?.raidTree?.sockets?.[i]);return jewel?.id?jewel:null;});
   function mySockets(){
@@ -4474,6 +4728,13 @@
     if(find("tree").open)paintTree();
     if(find("gems").open)paintGems();
   }
+  // A jewel dragged from one socket to another changes places with it.
+  function moveJewel(from,to){
+    const now=savedSockets();
+    [now[from],now[to]]=[now[to],now[from]];
+    saveSockets(now);
+  }
+  const freeSocket=()=>mySockets().findIndex((j,i)=>!j && socketOpen(i,myTree()));
   function putJewel(slot,jewel){
     if(slot<0)return;
     saveSockets(savedSockets().map((had,i)=>i===slot?jewel:jewel && had?.id===jewel.id?null:had));
@@ -4487,12 +4748,77 @@
     if(!Array.isArray(reply.jewels) || !Array.isArray(reply.trades))throw Error("offline");
     const list=rows=>(Array.isArray(rows)?rows:[]).map(readJewel).filter(jewel=>jewel?.id);
     const trades=reply.trades.filter(t=>typeof t?.id==="string").map(t=>({id:t.id,mine:t.mine===true,done:t.done===true,name:String(t.name).slice(0,20),level:t.level,give:list(t.give),get:list(t.get)}));
-    bag={jewels:list(reply.jewels),most:wholeAmount(reply.most)?reply.most:60,trades,waiting:trades.filter(t=>t.mine===t.done).length};
+    const sales=(Array.isArray(reply.sales)?reply.sales:[]).filter(s=>typeof s?.id==="string" && s.id.length<=36 && wholeAmount(s.price) && s.price>0 && s.price<=MOST_PRICE);
+    bag={selling:new Map((Array.isArray(reply.selling)?reply.selling:[]).filter(row=>wholeAmount(row?.[1]))),jewels:list(reply.jewels),most:wholeAmount(reply.most)?reply.most:60,trades,waiting:trades.filter(t=>t.mine===t.done).length};
     if(dailyBoss?.you)dailyBoss.you.trades=bag.waiting;
     // A jewel that was traded away or discarded leaves its socket.
     const saved=savedSockets(),kept=saved.map(jewel=>jewel && bag.jewels.find(j=>j.id===jewel.id) || null);
     if(kept.some((jewel,i)=>!jewel!==!saved[i]))saveSockets(kept);
-    if(lobby)paintBoss();
+    if(sales.length)takeSales(sales);
+    if(lobby){paintBoss();if(find("tree").open)paintTree();}
+  }
+  // --- the market. The server moves the jewels. The Ex are in this save: a
+  // buyer puts them aside before asking, and a seller gets each sale once.
+  function gemTrades(){
+    const seen=new Set(),rows=state.poe2Cards?.jewelTrades;
+    return Array.isArray(rows)?rows.filter(row=>typeof row?.id==="string" && Number.isSafeInteger(row.ex) && row.ex && Math.abs(row.ex)<=MOST_PRICE && !seen.has(row.id) && seen.add(row.id)):[];
+  }
+  const myEx=()=>inventory(collectionReceipts()).funds.exalted/SCALE;
+  function takeSales(sales){
+    const rows=gemTrades(),fresh=sales.filter(s=>!rows.some(row=>row.id===s.id));
+    if(fresh.length){
+      // Not told to the server unless it is saved, so nothing gets lost.
+      try{saveBinder({jewelTrades:[...rows,...fresh.map(({id,price})=>({id,ex:price}))]});}
+      catch(error){gemWord=saveWarning(error);return;}
+      const [one]=fresh,jewel=readJewel(one.jewel),sum=fresh.reduce((n,s)=>n+s.price,0);
+      gemWord=dailyNews=fresh.length===1?String(one.name).slice(0,20)+" bought your "+(jewel?gemName(jewel):"jewel")+" for "+numbers(sum)+" Ex.":"You sold "+fresh.length+" jewels for "+numbers(sum)+" Ex.";
+      refresh();
+      if(lobby)paintLobby();
+    }
+    void askServer("jewels",{do:"paid",sales:sales.map(s=>s.id)}).catch(error=>console.warn("Jewel sale:",error.message));
+  }
+  const refusals=new Set(["sold","new_price","own_jewel","bag_full","bad_trade","bad_price","not_found"]);
+  // Finish every purchase whose money is put aside. With no clear answer it
+  // stays and is asked again later, under the same id.
+  async function settleBuys(){
+    let word="";
+    for(const {id,ex,wait} of gemTrades()){
+      if(!wait)continue;
+      let error=null;
+      try{takeBag(await askServer("jewels",{do:"buy",id,jewel:wait,price:-ex}));}
+      catch(e){error=e;}
+      if(error && !refusals.has(error.message)){word="No answer yet. Your Ex are set aside, and SSE will ask again.";console.warn("Jewel market:",error.message);continue;}
+      try{saveBinder({jewelTrades:gemTrades().flatMap(row=>row.id!==id?[row]:error?[]:[{id,ex}])});}
+      catch(e){word=saveWarning(e);continue;}
+      word=error?gemNews[error.message]:"Done. The jewel is yours.";
+      refresh();
+    }
+    return word;
+  }
+  async function buyJewel(row){
+    if(gemBusy || myEx()<row.price)return;
+    gemBusy=true;gemWord="Buying…";
+    try{saveBinder({jewelTrades:[...gemTrades(),{id:crypto.randomUUID(),ex:-row.price,wait:row.jewel.id}]});}
+    catch(error){gemBusy=false;gemWord=saveWarning(error);return paintGems();}
+    refresh();paintGems();
+    let word="";
+    try{word=await settleBuys();}finally{gemBusy=false;}
+    gemWord=word;stallPick="";
+    await loadStall(true);
+  }
+  async function loadStall(quiet=false){
+    const kind=stallKind,sort=stallSort;
+    if(!quiet)gemWord="Loading…";
+    if(find("gems").open)paintGems();
+    let word=quiet?gemWord:"";
+    try{
+      const reply=await askServer("jewels",{do:"market",...(kind?{kind}:{}),sort});
+      if(!Array.isArray(reply.market))throw Error("offline");
+      if(kind!==stallKind || sort!==stallSort)return;
+      stall={total:reply.total,rows:reply.market.map(row=>({price:row?.price,name:String(row?.name).slice(0,20),level:row?.level,you:row?.you===true,jewel:readJewel(row?.jewel)})).filter(row=>row.jewel?.id && wholeAmount(row.price) && row.price>0 && row.price<=MOST_PRICE)};
+    }catch(error){word=gemNews[error.message] || "The market can’t be reached right now.";console.warn("Jewel market:",error.message);}
+    gemWord=word;
+    if(find("gems").open)paintGems();
   }
   async function askJewels(body={}){
     if(gemBusy)return false;
@@ -4505,13 +4831,22 @@
       return false;
     }finally{gemBusy=false;if(find("gems").open)paintGems();}
   }
-  function loadBag(){return bagLook??=askJewels().finally(()=>{bagLook=null;});}
+  function loadBag(){
+    return bagLook??=askJewels().then(async ok=>{
+      if(!ok || !gemTrades().some(row=>row.wait))return;
+      gemBusy=true;
+      try{gemWord=await settleBuys();}finally{gemBusy=false;}
+      if(find("gems").open)paintGems();
+    }).finally(()=>{bagLook=null;});
+  }
   function openGems(tab="mine",name="",slot=-1){
     if(!lobby || !treeOffered())return;
+    // Sent offers and the ones for you are under Trades until you pick a player.
+    if(tab==="offers"){tab="trade";trade=null;}
     gemTab=tab;gemSlot=slot;gemSure="";gemWord="";
     paintGems();
     if(!find("gems").open)find("gems").showModal();
-    void loadBag().then(()=>{if(name)return tradeWith(name);});
+    void loadBag().then(()=>name?tradeWith(name):tab==="market"?loadStall(!!gemWord):null);
   }
   const gemCard=(jewel,{on=false,note="",act="pick",off=false}={})=>'<button type="button" class="uv-gem-card" data-gem="'+jewel.kind+'"'+(jewel.rare?" data-rare":"")+' data-gemact="'+act+'" data-jewel="'+jewel.id+'" aria-pressed="'+on+'"'+(off?" disabled":"")+'>'+
     gemPicture(jewel.kind)+'<span><b>'+esc(gemName(jewel))+'</b>'+gemStats(jewel).map(text=>"<small>"+esc(text)+"</small>").join("")+(note?"<em>"+esc(note)+"</em>":"")+'</span></button>';
@@ -4519,41 +4854,64 @@
     const page=find("gempage"),jewels=bag?.jewels || [],inside=savedSockets(),socketed=id=>inside.some(j=>j?.id===id);
     for(const tab of find("gemtabs").children){
       tab.setAttribute("aria-pressed",tab.dataset.gemtab===gemTab);
-      if(tab.dataset.gemtab==="offers")tab.innerHTML="Offers"+(bag?.waiting?" <b>"+bag.waiting+"</b>":"");
+      if(tab.dataset.gemtab==="trade")tab.innerHTML="Trades"+(bag?.waiting?" <b>"+bag.waiting+"</b>":"");
     }
     find("gemword").textContent=gemWord || (!bag?"Loading…":gemSlot>=0?"Pick a jewel for this socket.":"");
-    page.dataset.tab=gemTab;
+    const swapping=gemTab==="trade" && !!trade?.name;
+    page.dataset.tab=gemTab==="trade" && !swapping?"offers":gemTab;
     const scrolled=[...page.querySelectorAll(".uv-gem-list")].map(list=>list.scrollTop),typed=page.querySelector("input")?.value || "";
-    page.innerHTML=(gemTab==="mine"?minePage:gemTab==="trade"?tradePage:offerPage)(jewels,socketed,typed);
+    page.innerHTML=(gemTab==="mine"?minePage:gemTab==="market"?marketPage:swapping?tradePage:offerPage)(jewels,socketed,typed);
+    if(gemTab==="mine")paintSockets(page,myTree(),mySockets(),"");
     page.querySelectorAll(".uv-gem-list").forEach((list,i)=>{list.scrollTop=scrolled[i] || 0;});
   }
-  function minePage(jewels,socketed){
-    const jewel=jewels.find(j=>j.id===gemPick),slot=jewel?savedSockets().findIndex(j=>j?.id===jewel.id):-1,free=mySockets().findIndex((j,i)=>!j && socketOpen(i,myTree()));
-    return '<div class="uv-gem-list">'+(jewels.map(j=>gemCard(j,{on:j.id===gemPick,note:socketed(j.id)?"In a socket":""})).join("") ||
+  const socketRow=()=>'<div class="uv-gem-sockets uv-tree" role="group" aria-label="Your sockets">'+TREE_SOCKETS.map((_,i)=>'<button type="button" class="uv-socket" data-socket="'+i+'" data-gemact="socket"></button>').join("")+"</div>";
+  const exPrice=n=>money("exalted",n);
+  function marketPage(){
+    const rows=stall?.rows || [],row=rows.find(r=>r.jewel.id===stallPick),have=myEx(),kinds=[["","All"],...Object.keys(gemArt).map(kind=>[kind,kind[0].toUpperCase()+kind.slice(1)])];
+    const short=row?Math.ceil(row.price-have):0;
+    return '<nav class="uv-gem-find"><span role="group" aria-label="Kind">'+kinds.map(([kind,text])=>'<button type="button" class="uv-tool" data-gemact="kind" data-kind="'+kind+'" aria-pressed="'+(kind===stallKind)+'">'+text+"</button>").join("")+
+        '</span><span role="group" aria-label="Sort">'+[["new","Newest"],["cheap","Cheapest"]].map(([sort,text])=>'<button type="button" class="uv-tool" data-gemact="sort" data-sort="'+sort+'" aria-pressed="'+(sort===stallSort)+'">'+text+"</button>").join("")+
+        "</span><b>You have "+money("exalted",have,"balance")+"</b></nav>"+
+      '<div class="uv-gem-list">'+(rows.map(r=>'<div class="uv-gem-sale">'+gemCard(r.jewel,{on:r===row,act:"look"})+"<p><span>"+(r.you?"Yours":levelTag(r.level)+nameLink(r.name))+"</span>"+exPrice(r.price)+"</p></div>").join("") || (stall?"<p>Nothing for sale here yet. Be the first: pick a jewel in <b>My jewels</b> and set a price.</p>":""))+"</div>"+
+      "<aside>"+(row?'<div class="uv-gem-pick" data-gem="'+row.jewel.kind+'">'+gemPicture(row.jewel.kind)+"<b>"+esc(gemName(row.jewel))+"</b></div><div>"+gemStats(row.jewel).map(esc).join("<br>")+"</div>"+
+        (row.you?'<button type="button" class="uv-button" data-gemact="unsell" data-jewel="'+row.jewel.id+'">Take down</button>':
+          '<button type="button" class="uv-button" data-gemact="buy"'+(short>0 || gemBusy?" disabled":"")+">Buy for "+exPrice(row.price)+"</button>"+(short>0?"<small>You need "+numbers(short)+" more Ex.</small>":"")+
+          (row.name==="Exile"?"":'<button type="button" class="uv-tool" data-gemact="with" data-name="'+esc(row.name)+'">Offer a jewel instead</button>')):
+        "<p>Pick a jewel to buy it.</p>")+
+      '<p class="uv-gem-tip">You have '+(bag?.selling.size || 0)+' for sale. A jewel stays up for 14 days.</p><button type="button" class="uv-tool" data-gemact="mine">Sell a jewel</button></aside>';
+  }
+  function minePage(jewels,socketed,typed){
+    const jewel=jewels.find(j=>j.id===gemPick),slot=jewel?savedSockets().findIndex(j=>j?.id===jewel.id):-1,free=freeSocket(),price=jewel && bag.selling.get(jewel.id);
+    return '<div class="uv-gem-list">'+(jewels.map(j=>gemCard(j,{on:j.id===gemPick,note:[socketed(j.id)?"In a socket":"",bag.selling.has(j.id)?"For sale: "+numbers(bag.selling.get(j.id))+" Ex":""].filter(Boolean).join(" · ")})).join("") ||
         '<p>'+(bag?"No jewels yet. Take the <b>Jewel Hunter</b> passive, then fight the boss.":"")+'</p>')+'</div>'+
-      '<aside><h4>'+numbers(jewels.length)+" / "+(bag?.most || 60)+'</h4>'+
+      '<aside><h4>'+numbers(jewels.length)+" / "+(bag?.most || 60)+'</h4>'+socketRow()+
       (jewel?'<div class="uv-gem-pick" data-gem="'+jewel.kind+'">'+gemPicture(jewel.kind)+"<b>"+esc(gemName(jewel))+"</b></div>"+
         (slot>=0?'<button type="button" class="uv-button" data-gemact="out">Take out</button>':
           '<button type="button" class="uv-button" data-gemact="in"'+(free<0?" disabled":"")+'>Put in a socket</button>'+(free<0?"<small>No open socket is empty.</small>":""))+
-        '<button type="button" class="uv-tool" data-gemact="totrade"'+(slot>=0?" disabled":"")+'>Trade</button>'+
+        (price?'<button type="button" class="uv-tool" data-gemact="unsell" data-jewel="'+jewel.id+'">Take off the market</button>':
+          '<form class="uv-gem-price" data-gemform="sell"><input name="price" inputmode="numeric" maxlength="9" autocomplete="off" placeholder="Price in Ex" aria-label="Price in Exalted Orbs" value="'+esc(typed)+'"'+(slot>=0?" disabled":"")+'><button class="uv-tool"'+(slot>=0?" disabled":"")+'>Sell</button></form>')+
+        '<button type="button" class="uv-tool" data-gemact="totrade"'+(slot>=0?" disabled":"")+'>Trade with a player</button>'+
         '<button type="button" class="uv-tool" data-gemact="discard"'+(slot>=0?" disabled":"")+'>'+(gemSure===jewel.id?"Really discard?":"Discard")+'</button>':
-        "<p>Pick a jewel to use it, trade it or discard it.</p>")+
-      '<p class="uv-gem-tip">Jewels go in the 6 sockets of your passive tree.</p></aside>';
+        "<p>Drag a jewel into a socket, or pick one to sell or trade it.</p>")+
+      '<p class="uv-gem-tip">'+(free<0 && !savedSockets().some(Boolean)?"A socket opens when you take a passive next to it.":"")+"</p></aside>";
+  }
+  function whoForm(typed){
+    const friends=(party?.view.members || []).filter(m=>!m.you && m.name!=="Exile").map(m=>m.name);
+    return '<form class="uv-gem-who" data-gemform="who">'+(trade?.name?'<button type="button" class="uv-tool" data-gemact="offers">‹ All offers</button>':"")+"<span>Trade with</span>"+friends.map(f=>'<button type="button" class="uv-tool" data-gemact="with" data-name="'+esc(f)+'">'+esc(f)+"</button>").join("")+
+      '<input name="player" maxlength="20" autocomplete="off" spellcheck="false" placeholder="Player name" aria-label="Player name" value="'+esc(typed || trade?.name || "")+'"><button class="uv-tool">Show jewels</button></form>';
   }
   function tradePage(jewels,socketed,typed){
-    const friends=(party?.view.members || []).filter(m=>!m.you && m.name!=="Exile").map(m=>m.name),{name="",level,theirs=[],give=new Set(),get=new Set(),sent}=trade || {};
+    const {name="",level,theirs=[],give=new Set(),get=new Set(),sent}=trade || {};
     const side=(title,list,chosen,act,empty)=>'<section><h4>'+title+" <small>"+chosen.size+" / 6</small></h4><div class=\"uv-gem-list\">"+(list.map(j=>gemCard(j,{on:chosen.has(j.id),act,off:act==="give" && socketed(j.id),note:act==="give" && socketed(j.id)?"In a socket":""})).join("") || "<p>"+empty+"</p>")+"</div></section>";
-    return '<form class="uv-gem-who"><span>Trade with</span>'+friends.map(f=>'<button type="button" class="uv-tool" data-gemact="with" data-name="'+esc(f)+'">'+esc(f)+"</button>").join("")+
-      '<input name="player" maxlength="20" autocomplete="off" spellcheck="false" placeholder="Player name" aria-label="Player name" value="'+esc(typed || name)+'"><button class="uv-tool">Show jewels</button></form>'+
-      side("You give",jewels,give,"give","You have no jewels yet.")+side(name?levelTag(level)+esc(name)+" gives":"You get",theirs,get,"get",name?"No jewels here. You can still give one as a gift.":"Choose a player to see their jewels.")+
+    return whoForm(typed)+side("You give",jewels,give,"give","You have no jewels yet.")+side(name?levelTag(level)+esc(name)+" gives":"You get",theirs,get,"get",name?"No jewels here. You can still give one as a gift.":"Choose a player to see their jewels.")+
       '<footer><span role="status">'+(sent?"Offer sent. "+esc(name)+" has 3 days to answer.":!name?"":!give.size?"Pick what you give.":!get.size?"This is a gift.":"")+'</span><button type="button" class="uv-button" data-gemact="send"'+(name && give.size && !sent?"":" disabled")+'>'+(give.size && !get.size?"Send gift":"Send offer")+"</button></footer>";
   }
-  function offerPage(){
+  function offerPage(jewels,socketed,typed){
     const trades=bag?.trades || [],small=list=>list.length?list.map(j=>gemCard(j,{act:"",off:true})).join(""):"<p>Nothing</p>";
-    return '<div class="uv-gem-list uv-gem-offers">'+(trades.map(t=>'<article data-trade="'+esc(t.id)+'"><header><b>'+(t.done?esc(t.name)+" took your offer":t.mine?"Your offer to "+esc(t.name):levelTag(t.level)+esc(t.name)+(t.give.length?" wants to trade":" has a gift for you"))+"</b>"+
+    return whoForm(typed)+'<div class="uv-gem-list uv-gem-offers">'+(trades.map(t=>'<article data-trade="'+esc(t.id)+'"><header><b>'+(t.done?esc(t.name)+" took your offer":t.mine?"Your offer to "+esc(t.name):levelTag(t.level)+esc(t.name)+(t.give.length?" wants to trade":" has a gift for you"))+"</b>"+
       (t.done?'<button type="button" class="uv-tool" data-gemact="close">OK</button>':t.mine?'<span>Waiting</span><button type="button" class="uv-tool" data-gemact="close">Take back</button>':
         '<button type="button" class="uv-button" data-gemact="accept">'+(t.give.length?"Accept":"Take gift")+'</button><button type="button" class="uv-tool" data-gemact="close">No thanks</button>')+"</header>"+
-      "<div><section><h4>"+(t.done?"You gave":"You give")+"</h4>"+small(t.give)+"</section><section><h4>"+(t.done?"You got":"You get")+"</h4>"+small(t.get)+"</section></div></article>").join("") || (bag?"<p>No offers right now.</p>":""))+"</div>";
+      "<div><section><h4>"+(t.done?"You gave":"You give")+"</h4>"+small(t.give)+"</section><section><h4>"+(t.done?"You got":"You get")+"</h4>"+small(t.get)+"</section></div></article>").join("") || (bag?"<p>No offers right now. Type a player’s name, or click a player anywhere and choose <b>Trade jewels</b>.</p>":""))+"</div>";
   }
   // Another player's jewels, to choose from.
   async function tradeWith(name){
@@ -4573,13 +4931,26 @@
     const {gemact:act,jewel:id,name}=button?.dataset || {},chosen=bag?.jewels.find(j=>j.id===gemPick);
     if(!act || gemBusy)return;
     if(act!=="discard")gemSure="";
-    if(act==="pick"){
+    if(act==="look")stallPick=id;
+    else if(act==="mine")gemTab="mine";
+    else if(act==="offers")trade=null;
+    else if(act==="kind" || act==="sort"){
+      if(act==="kind")stallKind=button.dataset.kind;else stallSort=button.dataset.sort;
+      stallPick="";return void loadStall();
+    }else if(act==="buy"){const row=stall?.rows.find(r=>r.jewel.id===stallPick);return row && void buyJewel(row);}
+    else if(act==="unsell")return void askJewels({do:"unsell",jewel:id}).then(ok=>{if(ok && gemTab==="market")return loadStall(true);});
+    else if(act==="socket"){
+      const slot=Number(button.dataset.socket),inside=mySockets()[slot];
+      if(inside)gemPick=inside.id;
+      else if(chosen && socketOpen(slot,myTree()))return putJewel(slot,chosen);
+      else gemWord=socketOpen(slot,myTree())?"Drag a jewel in here.":"Take a passive next to this socket to open it.";
+    }else if(act==="pick"){
       const jewel=bag?.jewels.find(j=>j.id===id);
       if(gemSlot>=0 && jewel){putJewel(gemSlot,jewel);return find("gems").close();}
       gemPick=id;
-    }else if(act==="in")return putJewel(mySockets().findIndex((j,i)=>!j && socketOpen(i,myTree())),chosen);
+    }else if(act==="in")return putJewel(freeSocket(),chosen);
     else if(act==="out")return saveSockets(savedSockets().map(j=>j?.id===gemPick?null:j));
-    else if(act==="totrade"){trade={...(trade?.sent?{}:trade),name:trade?.name || "",theirs:trade?.theirs || [],give:new Set([gemPick]),get:new Set()};gemTab="trade";}
+    else if(act==="totrade"){trade={...(trade?.sent?{}:trade),name:trade?.name || "",theirs:trade?.theirs || [],give:new Set([gemPick]),get:new Set()};gemTab="trade";if(!trade.name)gemWord="Who do you want to trade with?";}
     else if(act==="discard"){
       if(gemSure!==gemPick)gemSure=gemPick;
       else{gemSure="";return void askJewels({do:"discard",jewel:gemPick});}
@@ -4604,13 +4975,71 @@
     }
     paintGems();
   }
+  function sellJewel(typed){
+    const price=Number(String(typed).replace(/[\s,]/g,""));
+    if(!Number.isInteger(price) || price<1 || price>MOST_PRICE){gemWord=gemNews.bad_price;return paintGems();}
+    const jewel=gemPick;
+    void askJewels({do:"sell",jewel,price}).then(ok=>{if(ok){stall=null;gemWord="For sale for "+numbers(price)+" Ex.";paintGems();}});
+  }
+  // Drag a jewel into a socket, from one socket to another, or out of it. It
+  // works in the tree and in the jewel window, with a mouse, a pen or a finger.
+  function dragJewels(root){
+    let held=null,skip=false;
+    const over=e=>{const spot=document.elementFromPoint(e.clientX,e.clientY)?.closest("[data-socket]");return spot && root.contains(spot)?spot:null;};
+    function drop(){
+      if(!held)return;
+      held.ghost?.remove();delete root.dataset.dragging;
+      for(const spot of root.querySelectorAll("[data-over]"))spot.removeAttribute("data-over");
+      held=null;
+    }
+    root.addEventListener("pointerdown",e=>{
+      skip=false;
+      if(held || e.button || !e.isPrimary)return;
+      const from=e.target.closest("[data-socket],[data-jewel]");
+      if(!from || from.closest(".uv-gem-sale,.uv-profile"))return;
+      const slot=from.dataset.socket===undefined?-1:Number(from.dataset.socket),jewel=slot>=0?mySockets()[slot]:!["pick",undefined].includes(from.dataset.gemact)?null:bag?.jewels.find(j=>j.id===from.dataset.jewel);
+      if(jewel)held={jewel,slot,x:e.clientX,y:e.clientY,id:e.pointerId};
+    });
+    root.addEventListener("pointermove",e=>{
+      if(!held || e.pointerId!==held.id)return;
+      if(!held.ghost){
+        if(Math.hypot(e.clientX-held.x,e.clientY-held.y)<6)return;
+        held.ghost=document.createElement("span");held.ghost.className="uv-gem-ghost";held.ghost.innerHTML=gemPicture(held.jewel.kind);
+        root.append(held.ghost);root.dataset.dragging="";
+        // A dialog may be moved or scaled, so measure where its corner is.
+        const at=held.ghost.getBoundingClientRect();held.left=at.left+at.width/2;held.top=at.top+at.height/2;
+        try{root.setPointerCapture(e.pointerId);}catch{}
+      }
+      held.ghost.style.transform="translate("+(e.clientX-held.left)+"px,"+(e.clientY-held.top)+"px)";
+      const spot=over(e);
+      for(const s of root.querySelectorAll("[data-over]"))if(s!==spot)s.removeAttribute("data-over");
+      spot?.setAttribute("data-over",socketOpen(Number(spot.dataset.socket),myTree())?"yes":"no");
+    });
+    root.addEventListener("pointerup",e=>{
+      if(!held || e.pointerId!==held.id)return;
+      const {ghost,jewel,slot}=held,spot=ghost && over(e),to=spot?Number(spot.dataset.socket):-1;
+      drop();
+      if(!ghost)return;
+      skip=true;setTimeout(()=>{skip=false;});
+      if(to===slot && to>=0)return;
+      if(to>=0 && socketOpen(to,myTree())){
+        treePick="socket"+to;gemPick=jewel.id;
+        if(slot>=0)moveJewel(slot,to);else putJewel(to,jewel);
+        effects.play("place",{rate:1.1});
+      }else if(to<0 && slot>=0){if(treePick==="socket"+slot)treePick="jewel:"+jewel.id;putJewel(slot,null);}
+    });
+    root.addEventListener("pointercancel",drop);
+    root.addEventListener("close",drop);
+    // Letting go is not a click on what is under the pointer.
+    root.addEventListener("click",e=>{if(skip){skip=false;e.stopPropagation();e.preventDefault();}},true);
+  }
   // --- the live party: up to four players with a room code. The server keeps
   // the room. SSE asks it for news, and the answer waits until something changes.
   let party=null,partyWord="",partyBusy=false,rooms=null,roomsLook=null;
   const PARTY_SEATS=4;
-  const partyNews={no_party:"No party has that code. Check it with your friend.",party_full:"That party is full. Four players is the most.",
+  const partyNews={no_party:"That party has just ended.",party_full:"That party is full. Four players is the most.",
     party_busy:"That party is starting a fight. Try again in a few seconds.",parties_full:"There are too many parties right now. Try again later.",
-    bad_code:"A party code is five letters and numbers.",party_gone:"The party has ended.",not_ready:"Someone isn’t ready yet.",beaten:"He has already fallen.",
+    party_gone:"The party has ended.",not_ready:"Someone isn’t ready yet.",beaten:"This boss is already beaten.",
     not_found:"Live parties aren’t online yet.",slow_down:"Too many tries. Wait a minute."};
   const partyError=error=>partyNews[error.message] || "The party server can’t be reached right now.";
   const askParty=(body,wait=10000)=>webviewJson({type:"poe2-raid",action:"party",body},wait,"offline");
@@ -4658,7 +5087,7 @@
         if(lobby)paintLobby();
         await pause(1500*tries);
       }
-      partyWord="";find("partycode").value="";
+      partyWord="";
       void followParty(party);
     }catch(error){
       partyWord=partyError(error);
@@ -4798,16 +5227,16 @@
   }
   function paintRooms(){
     const box=find("rooms");
-    box.hidden=!!party || !rooms;
+    box.hidden=!!party || !raidOnline();
     if(box.hidden)return;
-    const html=rooms.map(room=>'<li><span'+(room.name==="Exile"?"":' data-profile="'+esc(room.name)+'" title="Show profile"')+'><b>'+levelTag(room.level)+nameLink(room.name)+'</b><small>'+room.players+" of "+PARTY_SEATS+' players</small></span><button type="button" class="uv-tool" data-room="'+room.code+'"'+
-      (partyBusy?" disabled":"")+' aria-label="Join '+esc(room.name)+'">Join</button></li>').join("") || "<li data-none>No open rooms right now.</li>";
+    const html=!rooms?"<li data-none>Looking for parties…</li>":rooms.map(room=>'<li><span'+(room.name==="Exile"?"":' data-profile="'+esc(room.name)+'" title="Show profile"')+'><b>'+levelTag(room.level)+nameLink(room.name)+'</b><small class="uv-pips" title="'+room.players+" of "+PARTY_SEATS+' players">'+"<i data-on></i>".repeat(room.players)+"<i></i>".repeat(Math.max(0,PARTY_SEATS-room.players))+room.players+" / "+PARTY_SEATS+'</small></span><button type="button" class="uv-tool" data-room="'+room.code+'"'+
+      (partyBusy?" disabled":"")+' aria-label="Join '+esc(room.name)+'">Join</button></li>').join("") || "<li data-none>No open parties right now. Create one and others can join you.</li>";
     // Rebuilding an unchanged list would take the focus off its button.
     if(box.dataset.shown!==html){find("roomlist").innerHTML=html;box.dataset.shown=html;}
   }
   // The latest raids of players who fought since your last one. The server
   // sends some of their cards and the damage it counted for them.
-  const readAllies=list=>list.map(({name,level,damage,kinds,packs:theirs,tree,jewels,counts,crits})=>({name,level,damage,kinds,tree:readTree(tree),jewels:(Array.isArray(jewels)?jewels:[]).slice(0,TREE_SOCKETS.length).map(readJewel).filter(Boolean),crits:wholeAmount(crits)?crits:0,counts:counts && typeof counts==="object"?counts:undefined,
+  const readAllies=list=>list.map(({name,level,damage,kinds,packs:theirs,tree,jewels,counts,crits,foe})=>({name,level,foe:readLife(foe),damage,kinds,tree:readTree(tree),jewels:(Array.isArray(jewels)?jewels:[]).slice(0,TREE_SOCKETS.length).map(readJewel).filter(Boolean),crits:wholeAmount(crits)?crits:0,counts:counts && typeof counts==="object"?counts:undefined,
     packs:(Array.isArray(theirs)?theirs:[]).map(({product,cards})=>({product,cards:(Array.isArray(cards)?cards:[]).map(([item,rank,dealt,crit])=>({item,foil:rank>0,finish:finishes[rank]?.id,...(wholeAmount(dealt)?{dealt,crit:crit===1}:{})}))}))}));
 
   // --- the raid lobby: the boss himself, the party and the packs to bring
@@ -4888,9 +5317,9 @@
   function bossAway(){
     if(!raidOnline() || dailyDown)return "The boss of the day can’t be reached right now.";
     if(!dailyBoss)return "";
-    return dailyBoss.beaten?"He has fallen. A new boss comes in "+bossLeaves()+".":
+    return dailyBoss.beaten?bossFirst(dailyBoss.boss)+" is beaten. A new boss comes in "+bossLeaves()+".":
       !dailyBoss.you.packsLeft?"You have thrown every pack you can today.":
-      state.poe2Cards?.dailyRaid?"Your last raid is still on its way to him.":"";
+      state.poe2Cards?.dailyRaid?"The damage from your last raid is still being sent to "+dailyBoss.boss.short+".":"";
   }
   function bossLeaves(){
     const minutes=Math.max(0,Math.ceil((dailyBoss.ends-dailyBoss.now-(performance.now()-dailyBoss.received))/60000));
@@ -4900,10 +5329,16 @@
   function paintBoss(){
     const {boss,left}=lobbyBoss(),down=!raidOnline() || dailyDown;
     find("lobbyname").textContent=boss.name;
+    find("lobbybeat").textContent="Beat "+boss.short+" for the loot";
     find("lobbyhealth").style.setProperty("--left",left/boss.health);
-    find("lobbyleft").textContent=down?"Can’t be reached right now":!dailyBoss?"Looking for him…":numbers(left)+" / "+numbers(boss.health)+" health";
+    find("lobbyleft").textContent=down?"Can’t be reached right now":!dailyBoss?"Looking for the boss…":numbers(left)+" / "+numbers(boss.health)+" health";
     const loot=find("lobbyloot"),names=lootNames(boss.loot);
-    if(loot.title!==names){loot.title="Beat him and everyone who hit him gets: "+names;loot.innerHTML="Loot "+lootPictures(boss.loot);}
+    if(loot.title!==names){loot.title="When "+boss.short+" is beaten, everyone who did damage gets: "+names;loot.innerHTML="Loot "+lootPictures(boss.loot);}
+    // Another boss has come while the raid area was open.
+    if(lobby.shown && lobby.shown!==boss.id){
+      cancelAnimationFrame(lobby.frame);lobby.scene?.close();lobby.scene=null;lobby.shown="";
+      find("lobbyboss").removeAttribute("data-live");void lobbyStage(lobby);
+    }
     lobby.scene?.health(left/boss.health);
     find("lobbytime").textContent=dailyBoss?(dailyBoss.beaten?"New boss in ":"Leaves in ")+bossLeaves():"";
     find("lobbyboss").toggleAttribute("data-beaten",!!dailyBoss?.beaten);
@@ -4946,8 +5381,6 @@
     fillChanged("lobbyalone",'<span>'+(others?"Party bonus":"Each friend adds")+'</span><small>'+(!words?"":left?"Left for "+plural(left,"pack"):extra?"Left for your extra packs":"Used up for this boss")+
       '</small><span class="uv-chips"><span><i class="uv-money" data-orb="exalted" aria-hidden="true"></i>+'+pay+'% Ex</span><span><img src="rank-coins/shop-standard.png" alt="">+'+luck+'% free packs</span></span>');
   }
-  // The box for a friend's code stays away until someone has one.
-  function showCode(on){find("codeopen").hidden=on;find("codebox").hidden=!on;}
   // What raid bonuses do for you now, and for how many more packs.
   function bonusWords(others){
     const {pay,luck}=raidBonus(others),tree=myTree(),left=bonusLeft(),extra=lobby && [...lobby.kinds.keys()].some(id=>extraLeft(id));
@@ -4968,7 +5401,7 @@
     const ready=cardCacheReady(),go=find("lobbygo"),away=bossAway(),looking=!away && !dailyBoss;
     let aside=lobby.aside;
     const limit=away || looking?Infinity:dailyBoss.you.packsLeft;
-    if(owned>limit)aside="Daily limit: you can throw "+plural(limit,"more pack")+" at him today. The rest stay sealed.";
+    if(owned>limit)aside="Daily limit: you can throw "+plural(limit,"more pack")+" at "+dailyBoss.boss.short+" today. The rest stay sealed.";
     go.disabled=!ready || !count || looking;
     // A plain button, so nobody takes it for a fight.
     go.dataset.away=!!away;
@@ -4977,7 +5410,7 @@
     find("lobbypay").textContent=away?"You can still open packs here. They do no damage and earn no Ex.":"";
     find("lobbyhow").hidden=!!away;
     find("lobbynote").textContent=ready?[dailyNews,looking?"Looking for the boss of the day…":away || partyNote || aside].filter(Boolean).join(" "):"The first price check must finish before you can open packs.";
-    find("lobbycount").textContent=plural(count,"pack")+" · "+plural(cards,"card");
+    find("lobbycount").textContent=plural(count,"pack")+" · "+plural(cards,"card")+(count && !away && dailyBoss?.strikes===1?" · "+numbers(playerHealth(count,elementsOffered()?myTree():[]))+" health":"");
     const all=find("lobbyall"),full=count===Math.min(owned,limit);
     all.hidden=!lobby.kinds.size;all.textContent=full?"Clear":"Bring all";all.dataset.full=full;
     syncPartyPacks();
@@ -4985,17 +5418,20 @@
   // The party panel, and the big button while you are in a party. Only real
   // players are shown. Returns what the button is waiting for.
   function paintParty(count,cant){
-    const own=ownTag()+nameLink("",dailyBoss?.profile?.name?raidName()+" (you)":"You",true);
+    const myName=dailyBoss?.profile?.name?raidName():"You",own=ownTag()+nameLink("",dailyBoss?.profile?.name?raidName()+" (you)":"You",true);
     // The whole row opens the profile. Its name is the button for the keyboard.
     const opens=name=>name==="Exile"?"":' data-profile="'+esc(name)+'" title="Show profile"';
-    const seat=(name,note,mark="")=>'<li class="uv-lobby-seat"'+mark+'><span class="uv-lobby-sleeve" aria-hidden="true">'+cardBack()+'</span><span><b>'+name+'</b><small>'+note+'</small></span></li>';
+    // Four seats, always.
+    const seat=(name,level,you,note,mark="",host=false)=>'<li class="uv-lobby-seat"'+mark+(you?" data-you":"")+'>'+(host?'<i class="uv-seat-crown" title="Party leader"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18h18l1.500-11-6 4.500L12 4 7.500 11.500 1.500 7z"/></svg></i>':"")+
+      portrait(name,you?ownTag():levelTag(level))+'<b>'+nameLink(you?"":name,name,you)+'</b><small>'+note+'</small></li>';
+    const emptySeats=n=>'<li class="uv-lobby-seat" data-empty><i aria-hidden="true"></i><b>Open seat</b></li>'.repeat(n);
     const go=find("lobbygo"),view=party?.view,me=partyMine();
     find("partyjoin").hidden=!!party || !raidOnline();
     find("partyroom").hidden=!party;
     find("partytitle").textContent=party?"Your party":"Team up";
     find("partymaybe").hidden=!!party;
-    if(party)showCode(false);
-    find("partyopen").disabled=find("partycreate").disabled=find("partyenter").disabled=partyBusy;
+    find("partycount").textContent=(view?view.members.length:1)+" / "+PARTY_SEATS;
+    find("partyopen").disabled=partyBusy;
     paintRooms();
     const skip=find("partyskip");
     skip.hidden=!view?.host;skip.style.visibility="hidden";
@@ -5006,19 +5442,15 @@
     fillChanged("lobbytop",hurt.map((m,i)=>'<li'+(m.you?" data-you":"")+opens(m.you?"":String(m.name).slice(0,20))+'><span>'+(i+1)+'</span><b>'+(m.you?own:levelTag(m.level)+nameLink(String(m.name).slice(0,20)))+'</b><span>'+numbers(m.damage)+'</span></li>').join(""));
     go.dataset.ready=false;
     if(!party){
-      fillChanged("lobbyseats",seat(own,count?plural(count,"pack"):"No packs yet",opens("")));
+      fillChanged("lobbyseats",seat(myName,0,true,count?plural(count,"pack"):"No packs yet",opens(""))+emptySeats(PARTY_SEATS-1));
       paintBonus(0);
       return "";
     }
-    find("partyroom").toggleAttribute("data-open",!!view.open);
-    find("partykind").textContent=view.open?"Open room":"Party code";
-    find("partyshown").textContent=view.open?"Anyone can join":view.code;
-    find("partycopy").hidden=!!view.open;
     const loading=view.phase==="loading",packsOf=m=>m.you?count:m.packs;
-    fillChanged("lobbyseats",view.members.map(m=>seat(m.you?own:levelTag(m.level)+nameLink(String(m.name).slice(0,20)),
-        m.host?"Leader · "+(m.away?"away":plural(packsOf(m),"pack")):m.away?"Away":m.ready?"✓ "+plural(packsOf(m),"pack"):'<span title="Brings '+plural(packsOf(m),"pack")+'">Not ready</span>',
-        opens(m.you?"":String(m.name).slice(0,20))+(m.ready || m.host?" data-ready":"")+(m.host?" data-host":""))).join("")+
-      '<li class="uv-lobby-seat" data-empty><span class="uv-lobby-sleeve" aria-hidden="true"></span><span><b>Open seat</b></span></li>'.repeat(PARTY_SEATS-view.members.length));
+    fillChanged("lobbyseats",view.members.map(m=>seat(m.you?myName:String(m.name).slice(0,20),m.level,m.you,
+        m.host?(m.away?"Away":plural(packsOf(m),"pack")):m.away?"Away":m.ready?"✓ "+plural(packsOf(m),"pack"):'<span title="Brings '+plural(packsOf(m),"pack")+'">Not ready</span>',
+        opens(m.you?"":String(m.name).slice(0,20))+(m.ready || m.host?" data-ready":"")+(m.away?" data-away":""),m.host)).join("")+
+      emptySeats(PARTY_SEATS-view.members.length));
     const others=view.members.length-1;
     paintBonus(others);
     // While he can't be fought, the packs can still be opened alone.
@@ -5031,7 +5463,7 @@
       // Someone who never gets ready can't hold up the rest.
       if(slow.length && !loading && !cant && count){skip.style.visibility="";skip.disabled=partyBusy;skip.textContent=slow.length>1?"Start without them":"Start without "+String(slow[0].name).slice(0,20);}
       return slow.length?"Waiting for "+slow.map(m=>String(m.name).slice(0,20)).join(", ")+" to be ready.":
-        friends.length?"Everyone is ready. All packs open at the same moment.":view.open?"Waiting for others to join. You can also start alone.":"Share the code, or start alone.";
+        friends.length?"Everyone is ready. All packs open at the same moment.":"Waiting for others to join. You can also start alone.";
     }
     go.textContent=loading?"Starting…":me.ready?"Ready ✓":"Ready with "+plural(count,"pack");
     go.disabled=cant || !count || loading;
@@ -5039,13 +5471,19 @@
   }
   // The boss waits behind the panel on the same 3D stage as the fight.
   async function lobbyStage(mine){
-    const host=find("lobbyboss"),{boss}=lobbyBoss();
-    raidPicture(host.querySelector(".uv-raid-face"),boss);
+    const host=find("lobbyboss"),shown=dailyBoss;
+    raidPicture(host.querySelector(".uv-raid-face"),lobbyBoss().boss);
+    // Ask who it is before the large model of the wrong boss is loaded.
+    if(!dailyBoss && raidOnline()){await Promise.race([visitBoss(),pause(2500)]);if(lobby!==mine)return;}
+    const {boss}=lobbyBoss();
+    if(!shown)raidPicture(host.querySelector(".uv-raid-face"),boss);
+    mine.shown=boss.id;
     if(effectsOff())return;
     try{
-      await raidScripts();
+      await raidScripts(boss.id);
       if(lobby!==mine)return;
-      const scene=await window.SSERaid.open(host);
+      const scene=await window.SSERaid.open(host,boss.id);
+      if(mine.shown!==boss.id){scene.close();return;}
       // Drawing him without a graphics card is too slow to leave running.
       if(lobby!==mine || scene.slow){scene.close();return;}
       mine.scene=scene;
@@ -5111,7 +5549,7 @@
   // The other players in a raid. The server says what their whole raid did, because only some of their cards are sent.
   function raidParty(list){
     const rates=currencyRates();
-    return list.slice(0,3).map(({name,level,packs:theirs,damage,kinds,tree,counts,crits})=>{
+    return list.slice(0,3).map(({name,level,packs:theirs,damage,kinds,tree,counts,crits,foe})=>{
       const opened=[],pulls=[];
       for(const {product:id,cards} of theirs || []){
         const product=packs.find(p=>p.id===id);
@@ -5134,7 +5572,7 @@
         const product=packs.find(p=>p.id===id);
         return product && [packCount,cardCount,dealt].every(wholeAmount)?[{product,packs:packCount,cards:cardCount,damage:dealt,pay:raidPay(wholeAmount(bare)?bare:dealt)}]:[];
       }).sort((a,b)=>b.damage-a.damage);
-      return {name:String(name || "Exile").slice(0,20),level,pulls,tree,counts,cards:sum("cards"),packs:sum("packs"),damage:wholeAmount(damage)?damage:sum("damage"),pay:sum("pay"),...score,crits};
+      return {name:String(name || "Exile").slice(0,20),level,foe,pulls,tree,counts,cards:sum("cards"),packs:sum("packs"),damage:wholeAmount(damage)?damage:sum("damage"),pay:sum("pay"),...score,crits};
     });
   }
   // One player's part in a raid: what each kind of pack did, and the
@@ -5218,6 +5656,8 @@
       // One loading screen, from here until the boss appears.
       find("packbody").innerHTML='<div class="uv-raid-wait" data-v-raidsoon><strong>'+esc(dailyBoss.boss.name)+'</strong><i></i><p role="status">'+(live?"Waiting for your party…":"Joining the raid…")+'</p></div>';
       await joinBoss(run.raid,live);
+      // Full bars add to what your packs did.
+      if(run.raid.kindDamage)for(const kind of run.haul.score.kinds)kind.damage=run.raid.kindDamage.get(kind.product.id) ?? kind.damage;
       if(packRun!==run || run.phase==="summary")return true;
       skip.hidden=false;
       // Nothing to fight when somebody else beat him a moment earlier.
@@ -5554,6 +5994,9 @@
   // Seconds the throwing takes, slow enough to read each hit. Cards that set off
   // a passive get a moment more. A party fights as long as its longest player.
   const CARD_GAP=.11,STAR_TIME=1.9,EFFECT_TIME=.14;
+  // Her attacks: how long she winds up at least, and how long a down can be seen
+  // at least. It never stops your cards: they only hit without passives.
+  const WARN_TIME=.5,DOWN_LEAST=1.2;
   const throwLength=(count,stars,effects=0)=>2.6+(count-stars)*CARD_GAP+stars*STAR_TIME+effects*EFFECT_TIME;
   function fightLength(pulls){
     const {hits,shown}=pourPlan(pulls,RAID_CARDS,RAID_HITS);
@@ -5569,10 +6012,10 @@
     const {hits,shown}=pourPlan(pulls,RAID_CARDS,RAID_HITS);
     return .95+(hits.length+shown.length)*.021+hits.length*1.15;
   }
-  // What one shown card did, and whether it was a critical hit.
+  // What one shown card did, whether it was a critical hit, and its element.
   const hitOf=t=>{
     const {pack,index}=t.pull.origin,hit=pack.hits?.[index];
-    t.crit=!!hit?.crit;
+    t.crit=!!hit?.crit;t.element=hit?.element || "";t.cast=hit?.cast?hit.element:"";
     return hit?.damage ?? cardHit(t.pull.card,pack.product);
   };
   // The passives a card sets off when it lands, by the name of their rule.
@@ -5584,6 +6027,10 @@
     if(rule.sure && level===3)on.push("sure");
     if(hit.twice){on.push("twice");if(rule.triple)on.push("triple");}
     if(hit.crit)on.push("golden");
+    if(hit.element)on.push(hit.element);
+    if(hit.crit && rule.savage)on.push("savage");
+    if(level===2 && rule.holo)on.push("holo");
+    if(level===3 && rule.big)on.push("big");
     if(rule.opener && !index)on.push("opener");
     if(rule.finisher && index===pack.hits.length-1)on.push("finisher");
     if(rule.chain && index && pack.hits[index-1].crit)on.push("chain");
@@ -5603,21 +6050,44 @@
     // The special stats of your jewels come first. The same one works once.
     const special=[...new Set(jewels.flatMap(j=>Object.keys(j.stats)).filter(key=>JEWEL_POWERS[key] && works(key)))]
       .map(key=>({node:{id:"jewel-"+key,name:JEWEL_POWERS[key][0],text:JEWEL_POWERS[key][1],gem:jewels.find(j=>j.stats[key]).kind,[key]:1}}));
-    return [...special,...Object.keys(RAID_TREES).flatMap(kind=>takenIn(kind,tree).filter(node=>node.mixed?mixed:opened[kind] && !node.more && !(node.swarm && opened[kind]<10) && !(node.each && !allies.length)).map(node=>({kind,node})))];
+    return [...special,...Object.keys(RAID_TREES).flatMap(kind=>takenIn(kind,tree).filter(node=>node.element?true:node.mixed?mixed:opened[kind] && !node.more && !(node.swarm && opened[kind]<10) && !(node.each && !allies.length)).map(node=>({kind,node}))),
+      // Of the general ones, those you can see do something.
+      ...generalIn(tree).filter(node=>["crit","twice","holo","big","savage","opener","pay","luck"].some(key=>node[key]) || node.each && allies.length).map(node=>({node}))];
+  }
+  // The throws in the order the server counted, each with its moment in the fight
+  // and what full bars made of it. Of a huge raid only an even sample is shown.
+  function orderedThrows(pulls,{order:sent,bars,foe}){
+    if(!sent?.stars)return null;
+    const places=new Map(sent.boxes.map((box,p)=>[box,p])),at=new Map(),packs=[];
+    for(const pull of pulls){
+      const {pack,index}=pull.origin,p=places.get(pack.opened);
+      if(p===undefined)return null;
+      packs[p]=pack;at.set(p*64+index,pull);
+    }
+    if(packs.length!==sent.boxes.length || at.size!==packs.reduce((n,p)=>n+(p?.cards.length || 0),0))return null;
+    const order=fightOrder(packs.map(p=>p.cards.length),sent.stars);
+    // While you are down your cards do plain damage.
+    const waits=(foe?.you.downs || []).filter(d=>d.by===undefined).map(d=>[d.at,d.until]);
+    const made=bars?.effects.length || waits.length?barHits(order.map(([p,i])=>{const bare=cardHit(packs[p].cards[i],packs[p].product),hit=packs[p].hits?.[i] ?? {damage:bare};return {damage:hit.damage,bare,crit:!!hit.crit,times:packs[p].rule?.times || 2};}),bars?.effects || [],waits):[];
+    const few=order.length-sent.stars.length;let seen=0;
+    const throws=order.map(([p,i,star],k)=>({pull:at.get(p*64+i),moment:(k+.5)/order.length,...(star?{star:true}:{}),...(made[k]?{bar:made[k]}:{})}))
+      .filter(t=>t.star || few<=RAID_CARDS || seen++*RAID_CARDS%few<RAID_CARDS);
+    throws.at(-1).final=true;
+    return throws;
   }
   function raidPlan(pulls,raid){
-    const {hits,shown}=pourPlan(pulls,RAID_CARDS,RAID_HITS),throws=[];
+    const {hits,shown}=pourPlan(pulls,RAID_CARDS,RAID_HITS),throws=orderedThrows(pulls,raid) || [];
     // Spread the big pulls through the fight and end on the best.
     let used=0;
-    hits.forEach((pull,n)=>{
+    if(!throws.length)hits.forEach((pull,n)=>{
       const stop=Math.round(shown.length*(n+1)/hits.length);
       while(used<stop)throws.push({pull:shown[used++]});
       throws.push({pull,star:true,final:n===hits.length-1});
     });
-    while(used<shown.length)throws.push({pull:shown[used++]});
+    if(!throws.some(t=>t.star))while(used<shown.length)throws.push({pull:shown[used++]});
     // Each throw shows its part of what this raid did. When every card is on
     // screen, that is exactly the card's own damage.
-    const heavy=throws.map(hitOf),mass=heavy.reduce((a,b)=>a+b,0);
+    const heavy=throws.map(t=>{const own=hitOf(t);if(!t.bar)return own;if(t.bar.wait){t.wait=true;t.crit=false;t.element=t.cast="";return t.bar.damage;}if(t.bar.charge){t.crit=true;t.charge=true;}t.melt=t.bar.melt;return t.bar.damage;}),mass=heavy.reduce((a,b)=>a+b,0);
     let run=0,given=0;
     throws.forEach((t,n)=>{
       run+=heavy[n];
@@ -5665,15 +6135,21 @@
         <div class="uv-raid-shade" data-v-raidshade></div>
         <div class="uv-raid-numbers" data-v-raidnumbers>${"<b></b>".repeat(20)}</div>
         <div class="uv-raid-top" data-v-raidtop><strong data-v-raidtitle></strong>
-          <span class="uv-raid-bar"><u data-v-raidghost></u><i data-v-raidfill></i></span>
-          <span class="uv-raid-facts"><span data-v-raidnow></span><span class="uv-raid-loot" data-v-raidprize></span></span></div>
+          <div class="uv-raid-life"><span class="uv-raid-bar"><u data-v-raidghost></u><i data-v-raidfill></i>${boss.turns?`<s data-v-raidmark style="--turns:${boss.turns}"></s>`:""}<b data-v-raidnow></b></span><span class="uv-raid-loot" data-v-raidprize></span></div>
+          <span class="uv-gauge uv-raid-stun" data-v-raidstun hidden><i><u></u><s></s></i><small>Stun</small><b></b></span>
+          <div class="uv-raid-bars" data-v-raidbars></div>
+          <ul class="uv-raid-debuffs" data-v-raiddebuffs></ul></div>
+        <strong class="uv-raid-shout" data-v-raidshout></strong>
         <div class="uv-raid-side"><div class="uv-pour-count"><b data-v-pourcount></b><span data-v-pourworth></span><em data-v-raidpay></em></div>
         <div class="uv-dps">
           <div class="uv-dps-head"><span>${raid.allies.length?"Your DPS":"DPS"}</span></div>
           <b data-v-dpsnow></b><canvas data-v-dpsgraph></canvas>
           <div class="uv-dps-head"><span data-v-dpsmean></span><span data-v-dpspeak></span></div>
           <ol data-v-dpsrows></ol></div></div>
-        <ul class="uv-raid-passives" data-v-raidpassives></ul>
+        <div class="uv-raid-wound" data-v-raidwound></div>
+        <div class="uv-raid-down" data-v-raiddown role="status"><strong></strong><span></span></div>
+        <div class="uv-raid-foot"><div class="uv-raid-lives" data-v-raidlives></div>
+          <ul class="uv-raid-passives" data-v-raidpassives></ul></div>
         <div class="uv-pour-cards" data-v-pourstars></div>
         <div class="uv-raid-banner" data-v-raidbanner><strong></strong><span></span><div></div></div>
       </div>`);
@@ -5682,12 +6158,13 @@
     // Too faint to see, not hidden: a hidden stage is only drawn once it shows.
     host.style.opacity=.004;
     const soon=find("raidsoon");
-    if(soon)soon.querySelector("p").textContent=(raid.live?"Everyone is in. ":"")+"Here he comes…";
-    const scene=await window.SSERaid.open(host);
+    if(soon)soon.querySelector("p").textContent=(raid.live?"Everyone is in. ":"")+bossFirst(dailyBoss.boss)+" is coming…";
+    const scene=await window.SSERaid.open(host,boss.id);
     if(packRun!==run || run.phase==="summary" || !host.isConnected){scene.close();return;}
     scene.resize();
     const events=new AbortController(),size=stageSize(host,events.signal),H=()=>size.h,W=()=>size.w;
-    let frameId=0,last=null,clock=0,began=0,chasing=false,freeze=0,wait=0,stopped=false,hush=0,nextFlick=0,nextThud=0;
+    let frameId=0,last=null,clock=0,began=0,chasing=false,freeze=0,wait=0,idle=0,stopped=false,hush=0,nextFlick=0,nextThud=0;
+    const strikes=throws[0]?.moment===undefined?[]:(raid.foe?.strikes || []).map((s,n)=>({...s,n,begun:0,shown:false,over:false}));
 
     // --- the big pulls are the app's own prints, over the 3D stage
     const stars=throws.filter(t=>t.star);
@@ -5700,7 +6177,9 @@
       const heavy=cards.map(hitOf),mass=heavy.reduce((a,b)=>a+b,0);
       let run=0,given=0;
       cards.forEach((t,i)=>{run+=heavy[i];const upto=Math.round(ally.damage*run/mass);t.damage=upto-given;given=upto;});
-      return {name:ally.name,seat:n+1,cards,at:0,next:1.1+n*.17,landed:0,held:0,shown:0};
+      // The elements on this player's tree, by the packs that carry them.
+      const elements=["",...(ally.tree || []).map(treeNode).filter(row=>row?.node.element).map(({node})=>node.element)];
+      return {name:ally.name,level:ally.level,life:ally.foe,elements,seat:n+1,cards,at:0,next:1.1+n*.17,charge:0,landed:0,held:0,shown:0};
     });
     // Everyone shares the health this raid takes, so the bar ends in the right place.
     const partShare=(raid.to-raid.from)/raid.allies.reduce((n,ally)=>n+ally.damage,raid.damage);
@@ -5764,29 +6243,31 @@
       }
     }
     const boom=(rate,gain)=>{if(clock>=hush)effects.play("boom",{group:"pour",rate,gain});};
-    // The Arbiter's own grunts, in a build that has them. He stays quiet while a
-    // big pull plays its filter sound.
-    const voice=window.SSEArbiterVoice;
-    if(voice)for(const name in voice)void effects.record(name,voice[name]);
+    // The boss's own voice from the game, in a build that has it. It stays quiet
+    // while a big pull plays its filter sound.
+    const voice={arbiter:window.SSEArbiterVoice,atziri:window.SSEAtziriVoice}[boss.id],recording=name=>boss.id+" "+name;
+    if(voice)for(const name in voice)void effects.record(recording(name),voice[name]);
     let nextCry=0,speaks=0;
     function cry(name,aim,options){
-      if(!voice || boss.id!=="arbiter" || clock+(options.delay || 0)<hush || (name!=="death" && clock<speaks) || (name==="light" && clock<nextCry))return;
-      nextCry=clock+(name==="light"?.4+.35*Math.random():.9);
+      // Atziri sounds different in her second shape.
+      if(scene.form===2 && voice?.[name+"2"])name+="2";
+      if(!voice?.[name] || clock+(options.delay || 0)<hush || (name!=="death" && clock<speaks) || (name.startsWith("light") && clock<nextCry))return;
+      nextCry=clock+(name.startsWith("light")?.4+.35*Math.random():.9);
       const pan=aim?Math.max(-.4,Math.min(.4,(scene.project(aim.at)[0]/W()-.5))):0;
-      effects.say(name,{group:"cry",pan,rate:.97+.06*Math.random(),...options});
+      effects.say(recording(name),{group:"cry",pan,rate:.97+.06*Math.random(),...options});
     }
 
     // --- your passives: each one lights up when it does something, with how
     // often it did. Of a huge haul only some cards are shown, so the count of
     // those stands for all of them.
     const passives=raidPassives(raid).map(({kind,node})=>{
-      const sets=pull=>(node.gem || node.mixed || pull.origin.pack.product.id===kind) && effectsOf(pull).some(key=>node[key]);
-      return {kind,node,sets,all:pulls.filter(sets).length,shown:throws.filter(t=>sets(t.pull)).length,done:0,count:0};
+      const sets=pull=>(node.gem || node.mixed || node.element || node.general || pull.origin.pack.product.id===kind) && effectsOf(pull).some(key=>node[key]);
+      const all=pulls.filter(sets).length,seen=throws.filter(t=>sets(t.pull)),shown=seen.filter(t=>!t.wait).length;
+      return {kind,node,sets,all:shown===seen.length?all:Math.round(all*shown/seen.length),shown,done:0,count:0};
     });
     const passiveRow=find("raidpassives");
-    loadOrbs(passives.filter(p=>p.node.orb).map(p=>p.node.orb));
     passiveRow.dataset.many=passives.length>8;
-    passiveRow.innerHTML=passives.map(({node})=>'<li title="'+esc(node.name+" · "+(node.gem?"Jewel":treeNode(node.id).pack.name)+": "+node.text)+'">'+(node.gem?gemPicture(node.gem):'<i class="uv-money" data-orb="'+node.orb+'" aria-hidden="true"></i>')+'<span>'+esc(node.name)+'</span><b></b></li>').join("");
+    passiveRow.innerHTML=passives.map(({node})=>'<li title="'+esc(node.name+" · "+(node.gem?"Jewel":treeNode(node.id).pack.name)+": "+nodeText(node))+'">'+(node.gem?gemPicture(node.gem):passivePicture(node.id))+'<span>'+esc(node.name)+'</span><b></b></li>').join("");
     passives.forEach((p,i)=>{p.row=passiveRow.children[i];p.badge=p.row.lastElementChild;});
     function light(p,count){
       p.count=count;p.badge.textContent=count?"×"+numbers(count):"";p.row.dataset.on="";
@@ -5797,13 +6278,21 @@
       for(const p of passives)if(p.sets(pull)){p.done++;light(p,p.done===p.shown?p.all:Math.max(1,Math.round(p.all*p.done/p.shown)));}
     }
     // The words on a hit. What a whole pack does is said once for that pack.
-    const said=new WeakSet();
-    function words(pull){
+    const said=new WeakSet(),struck=new WeakMap();
+    function words(pull,t){
+      // A card that had to wait does its plain damage.
+      if(t.wait)return "";
       const on=effectsOf(pull),pack=pull.origin.pack,times=pack.rule?.times,list=[];
-      if(on.includes("crit"))list.push(times>2?"Crit ×"+times:"Crit");
+      if(on.includes("crit") || t.charge)list.push(times>2?"Crit ×"+times:"Crit");
+      if(t.melt && !list.length && clock-spotAt>.4){spotAt=clock;list.push("Weak spot");}
       if(on.includes("twice"))list.push(on.includes("triple")?"Triple hit":"Double hit");
       const whole=[["echo","Whole pack hits twice"],["moon","Blood Moon"],["shock","Shocked"]].filter(([key])=>on.includes(key)).map(([,text])=>text);
       if(whole.length && !said.has(pack)){said.add(pack);list.push(...whole);}
+      // An element says its word once for each pack, lightning every time.
+      const {cast,element}=pack.hits[pull.origin.index];
+      if(!struck.has(pack))struck.set(pack,new Set());
+      const told=struck.get(pack);
+      if(cast && (element==="lightning" || !told.has(element))){told.add(element);list.push(ELEMENTS[element].word);}
       return list.join(" · ");
     }
 
@@ -5824,15 +6313,18 @@
       payText.textContent="+"+numbers(Math.floor(raid.pay*sumDealt/raid.damage))+" Ex";
       scene.health(left/boss.health);
     }
-    function number(aim,amount,star,name="",crit=false,note=""){
+    function number(aim,amount,star,name="",crit=false,note="",element=""){
       // Critical hits stand on their own, everything else adds up in between.
       if(!name && !((crit || note) && !star && clock-critAt>=.09)){
         held+=amount;
         if(!star && clock-numberAt<.075)return;
         numberAt=clock;amount=held;held=0;crit&&=star;
       }else if(!name)critAt=clock;
-      const node=pool[poolAt++%pool.length],[x,y]=scene.project(aim.at),drift=(Math.random()-.5)*90;
+      const node=pool[poolAt++%pool.length],[left,y]=scene.project(aim.at),open=bursts.some(e=>e.kind==="fire" && e.begun && !e.over),drift=(Math.random()-.5)*(open?150:90);
+      // Every card goes for the weak spot, so their numbers need more room.
+      const x=open && !star?left+(Math.random()-.5)*W()*.17:left;
       node.textContent=numbers(amount)+(crit?"!":"");node.dataset.who=name;node.dataset.note=note;node.toggleAttribute("data-crit",crit);
+      if(element)node.dataset.element=element;else delete node.dataset.element;
       node.toggleAttribute("data-big",!!star);
       // Asking the page for it would measure the whole page on every hit.
       node.flight?.cancel();
@@ -5844,13 +6336,17 @@
       // The killing blow stays with the fight's own script.
       dealt=Math.max(dealt,Math.min(dealt+t.damage*partShare,boss.health-1));ally.landed++;ally.held+=t.damage;
       meter.hit(meterClock(),t.damage,ally.seat);
+      const element=ally.elements[Math.floor(Math.random()*ally.elements.length)];
+      if(element)afflict(element);
       health();
+      if(ally.charge){ally.charge--;t.crit=true;}
       // A name now and then, or the names would bury the boss.
       if(!t.big && clock-ally.shown<.7)return;
       ally.shown=clock;
       number(aim,ally.held,false,ally.name+(t.big?" · "+t.pull.item.name:""),t.crit);ally.held=0;
     }
-    function throwAllies(){
+    function throwAllies(dt){
+      if(scene.changing){for(const ally of allies)ally.next+=dt;return;}
       for(const ally of allies){
         while(ally.at<ally.cards.length && clock>=ally.next){
           const t=ally.cards[ally.at++];
@@ -5864,17 +6360,267 @@
         }
       }
     }
+    // --- the element bars under his health, and what they do when full
+    // Everyone's health, yours first.
+    const lives=strikes.length?[{name:dailyBoss?.profile?.name?raidName():"You",level:ownTag(),life:raid.foe.you},...allies.filter(a=>a.life).map(a=>({name:a.name,level:levelTag(a.level),life:a.life,ally:a}))]:[];
+    find("raidlives").innerHTML=lives.map(({name,level,life},i)=>'<div class="uv-hp"'+(i?"":" data-you")+' data-life="'+life.most+'">'+portrait(name,level)+'<small>'+esc(name)+'</small><i><s></s><u></u><b>'+numbers(life.most)+" / "+numbers(life.most)+'</b></i><em aria-hidden="true"></em></div>').join("");
+    lives.forEach((l,i)=>{l.node=find("raidlives").children[i];l.fill=l.node.querySelector("u");l.trail=l.node.querySelector("s");l.lost=l.node.querySelector("em");l.text=l.node.querySelector("b");l.up=0;l.until=0;});
+    function life(l,left,state=""){
+      // What a hit took stays lit for a moment, then drains after it.
+      l.fill.style.transform=l.trail.style.transform="scaleX("+(left/l.life.most).toFixed(3)+")";
+      l.text.textContent=state || numbers(left)+" / "+numbers(l.life.most);
+      l.node.toggleAttribute("data-low",left>0 && left<l.life.most*.45);l.node.toggleAttribute("data-down",!left);
+    }
+    const wound=find("raidwound"),downBox=find("raiddown");
+    function shout(text,kind){
+      const node=find("raidshout");
+      node.textContent=text;node.dataset.element=kind;
+      node.getAnimations().forEach(a=>a.cancel());
+      node.animate([{opacity:0,transform:"translate(-50%,-50%) scale(1.9)"},{opacity:1,transform:"translate(-50%,-50%) scale(1)",offset:.14},{opacity:1,transform:"translate(-50%,-50%) scale(1)",offset:.72},{opacity:0,transform:"translate(-50%,-62%) scale(.96)"}],{duration:1500,easing:"ease-out"});
+    }
+    // Each of her attacks: a warning, her own move, and the blow at the moment
+    // that move reaches you. A stun or the ice takes the attack away from her.
+    function windUp(s){
+      if(s.begun)return;
+      s.begun=clock;s.shown=true;find("raidlives").dataset.danger="";
+      scene.roar();
+      shout(bossFirst(boss)+" attacks!","strike");boom(.42,.7);cry("scream",null,{gain:.55});
+    }
+    // Everyone in a party sees the same move.
+    const pickOf=s=>Math.floor(s.at*1e5)+s.n;
+    function calledOff(s){
+      if(s.over)return;
+      s.over=true;delete find("raidlives").dataset.danger;
+      shout(s.how==="ice"?"Frozen: no attack!":"Too stunned to attack!",s.how==="ice"?"cold":"guard");
+    }
+    // A bar with its name on it and how full it is. Only what changed is drawn.
+    function gaugeOf(node){return {node,fill:node.querySelector("u"),name:node.querySelector("small"),text:node.querySelector("b"),was:""};}
+    function gaugeTo(g,share,name,on=false){
+      share=Math.max(0,Math.min(1,share));
+      g.fill.style.transform="scaleX("+share.toFixed(3)+")";
+      const percent=on?"":Math.floor(share*100+1e-6)+"%",now=name+percent;
+      if(g.was===now)return;
+      g.was=now;g.name.textContent=name;g.text.textContent=percent;
+    }
+    // --- the stun bar. Full, it throws her back and she can do nothing.
+    const stuns=(raid.foe?.stun.on || []).map(e=>({...e,begun:0,over:false})),stunSteps=strikes.length?raid.foe.stun.steps:[],stunBar=find("raidstun"),stunGauge=gaugeOf(stunBar);
+    stunBar.hidden=!stunSteps.length;
+    // A unique is primed from 70% on, where the bar has its mark.
+    function stunTo(share,on=false){
+      const primed=!on && share>=.7;
+      stunBar.toggleAttribute("data-primed",primed);
+      gaugeTo(stunGauge,share,on?"Stunned":primed?"Primed for Stun":"Stun",on);
+    }
+    function stunned(e){
+      const s=strikes.find(s=>s.how!=="hit" && s.shown && !s.over);
+      e.begun=clock;stunBar.dataset.on="";stunTo(1,true);
+      if(s){s.over=true;delete find("raidlives").dataset.danger;}
+      scene.stagger();boom(1.3,.75);freeze=Math.max(freeze,.08);cry("hard",null,{gain:.6});
+      shout(s?"Attack stopped!":e.crush?"Crushing Blow!":"Stunned!","guard");
+      debuff("stun",true);
+    }
+    // --- what is on her now, with the game's own icons. Poison stacks.
+    const HOLD=5,debuffs=new Map(),debuffRow=find("raiddebuffs");
+    const DEBUFFS={stun:["Stunned","guard"],frozen:["Frozen","cold"],broken:["Weak spot","fire"],fire:["Ignited"],cold:["Chilled"],lightning:["Shocked"],poison:["Poisoned"],bleed:["Bleeding"],chaos:["Withered"]};
+    function debuff(kind,on,until=Infinity){
+      let d=debuffs.get(kind);
+      if(!on){if(d){d.node.remove();debuffs.delete(kind);if(ELEMENTS[kind])scene.afflict(kind,"",false);}return;}
+      if(!d){
+        const [name,colour=kind]=DEBUFFS[kind],node=document.createElement("li");
+        node.dataset.element=colour;node.title=name;
+        node.innerHTML='<span><img src="art/debuff-'+kind+'.webp" alt="" width="36" height="36"><u></u><b></b></span><small>'+name+'</small>';
+        node.querySelector("img").onerror=e=>e.target.remove();
+        d={node,shade:node.querySelector("u"),badge:node.querySelector("b"),count:0,until:0};debuffs.set(kind,d);
+        // Always in the same order, so they don't jump about.
+        const order=Object.keys(DEBUFFS),next=[...debuffs.keys()].filter(k=>order.indexOf(k)>order.indexOf(kind)).sort((a,b)=>order.indexOf(a)-order.indexOf(b))[0];
+        debuffRow.insertBefore(node,next?debuffs.get(next).node:null);
+        node.animate([{opacity:0,transform:"scale(1.5)"},{opacity:1,transform:"none"}],{duration:200,easing:"ease-out"});
+        if(ELEMENTS[kind])scene.afflict(kind,ELEMENTS[kind].hex,true);
+      }
+      d.until=until;d.count++;
+      if(ELEMENTS[kind]?.stacks)d.badge.textContent=numbers(d.count);
+    }
+    const afflict=kind=>debuff(kind,true,clock+HOLD);
+    function debuffTime(){
+      for(const [kind,d] of debuffs){
+        if(d.until===Infinity)continue;
+        if(clock>=d.until)debuff(kind,false);
+        else d.shade.style.transform="scaleY("+(1-(d.until-clock)/HOLD).toFixed(2)+")";
+      }
+    }
+    // Every blow lands on everyone at once.
+    function strikeLands(s){
+      s.over=true;delete find("raidlives").dataset.danger;
+      scene.blow();jolt(host);boom(.55,1);effects.play("tear",{group:"pour",gain:.8,rate:.55});freeze=Math.max(freeze,.1);
+      for(const l of lives){
+        // In a party every blow misses somebody.
+        const left=l.life.left[s.n],had=l.now ?? l.life.most;
+        l.now=left || l.life.most;
+        if(left===had){
+          life(l,left,"Missed");l.up=clock+1.2;
+          if(!l.ally)shout(bossFirst(boss)+" missed you!","guard");
+          continue;
+        }
+        const down=!left && l.life.downs.find(d=>Math.abs(d.at-s.at)<1e-6);
+        if(!l.ally){wound.getAnimations().forEach(a=>a.cancel());wound.animate([{opacity:0},{opacity:1,offset:.1},{opacity:0}],{duration:900,easing:"ease-out"});}
+        l.lost.textContent="−"+numbers(had-left);
+        l.lost.getAnimations().forEach(a=>a.cancel());
+        l.lost.animate([{opacity:0,transform:"translateY(8px) scale(1.5)"},{opacity:1,transform:"none",offset:.12},{opacity:1,transform:"none",offset:.7},{opacity:0,transform:"translateY(-10px)"}],{duration:1600,easing:"ease-out"});
+        l.node.animate([{transform:"translateX(-7px)"},{transform:"translateX(6px)"},{transform:"translateX(-3px)"},{transform:"none"}],{duration:340});
+        life(l,left,left?"":"Down");
+        if(!down)continue;
+        l.up=clock+DOWN_LEAST;l.until=down.until;
+        if(!l.ally)knockedDown(down);
+      }
+      // A stun or the ice that came right after this blow has waited for it.
+      barsTo(moment);
+    }
+    // Nobody stops throwing while she attacks, so a stun can still take her out of
+    // it. She begins early enough for the blow to land when the server counted it:
+    // `planned` is when each card is thrown, in seconds.
+    let planned=[],throwing=-1,thrownAt=0;
+    const placeOf=new Map(throws.map((t,k)=>[t,k]));
+    const FLIGHT=.55;
+    function timeTo(at){
+      if(throwing<0)return Infinity;
+      const k=throws.findIndex(t=>t.moment>at);
+      return planned[k<0?throws.length:k]-planned[throwing]-(clock-thrownAt);
+    }
+    const attacking=()=>strikes.some(s=>s.shown && !s.over);
+    // The stun or the ice that will stop this attack, if it is still to come.
+    const stopper=s=>(s.how==="ice"?bursts.filter(e=>e.kind==="cold"):stuns).find(e=>!e.begun && e.from>=s.from && e.from<=s.at);
+    function attackTime(){
+      const s=strikes.find(s=>!s.over);
+      if(!s)return;
+      // A new shape has to begin her attack again.
+      if(scene.changing){s.swung=0;s.free=false;return;}
+      const end=s.how==="hit"?null:stopper(s),busy=scene.frozen || stuns.some(e=>e.begun && !e.over);
+      if(!s.begun){
+        // Already stunned or frozen: this attack never starts.
+        if(s.how!=="hit" && !end){if(moment>=s.from)s.begun=clock;return;}
+        // A stun or the ice that comes before this blow has its turn first.
+        if(!end && [...stuns,...bursts].some(e=>!e.begun && e.from<=s.at && (!e.kind || e.kind==="cold")))return;
+        if(busy || stageBusy() || (end?timeTo(end.from)+FLIGHT+.15:timeTo(s.at))>scene.lead(pickOf(s))+WARN_TIME)return;
+        windUp(s);
+      }
+      if(!s.shown || busy)return;
+      const rest=end?timeTo(end.from)+FLIGHT+.15:timeTo(s.at);
+      if(!s.swung){
+        if(clock-s.begun<WARN_TIME || stageBusy() || rest>scene.lead(pickOf(s)))return;
+        s.lead=scene.swing(pickOf(s),true);s.swung=clock;
+        return;
+      }
+      if(s.how!=="hit")return;
+      // Held back right before the hit until it is time.
+      if(!s.free && rest<=.3){s.free=true;scene.release();}
+      if(s.free && (s.lead?!scene.swinging:clock-s.swung>WARN_TIME) || clock-s.swung>s.lead+3)strikeLands(s);
+    }
+    // You are down for the cards the server counted without passives, or until
+    // somebody gets you up. Your cards fly on all the while.
+    function knockedDown({by}){
+      const [title,note]=downBox.children;
+      title.textContent="You’re down";cry("laugh",null,{gain:.6,delay:.2});
+      note.textContent=by!==undefined?"":"Your cards still hit, but without your passives.";
+      downBox.getAnimations().forEach(a=>a.cancel());
+      downBox.animate([{opacity:0},{opacity:1}],{duration:160,fill:"forwards"});
+      fallenBy=by;
+    }
+    function backUp(){
+      const [title,note]=downBox.children,helped=fallenBy!==undefined;
+      title.textContent=helped?(fallenBy?fallenBy+" got you up!":"Overcharge got you up!"):"Back up!";note.textContent=helped?"You lose nothing.":"";
+      effects.play("tear",{group:"pour",gain:.6,rate:1.6});
+      downBox.animate([{opacity:1},{opacity:1,offset:.5},{opacity:0}],{duration:1000,fill:"forwards"});
+    }
+    let fallenBy;
+    // The last card waits for her last blow, so nobody hits after the end.
+    function* inOrder(t){
+      if(!t.final)return;
+      const from=clock;
+      while(strikes.some(s=>!s.over && s.how==="hit"))yield .02;
+      due+=clock-from;
+    }
+    function everyoneUp(){
+      for(const l of lives){
+        if(!l.up || clock<l.up || moment<l.until && !throws.every(t=>t.landed))continue;
+        if(l.until && !l.ally)backUp();
+        l.up=l.until=0;life(l,l.now ?? l.life.most);
+      }
+    }
+    const gauges=Object.entries(raid.bars?.steps || {}).map(([kind,steps])=>({kind,steps,node:null,on:null,did:0}));
+    const bursts=(raid.bars?.effects || []).map(([kind,from,to])=>({kind,from,to,begun:0,over:false}));
+    find("raidbars").innerHTML=gauges.map(({kind})=>'<span class="uv-gauge" data-element="'+kind+'"><i><u></u></i><img src="art/debuff-'+{cold:"frozen",fire:"broken",lightning:"lightning"}[kind]+'.webp" alt=""><small></small><b></b></span>').join("");
+    gauges.forEach((g,i)=>{Object.assign(g,gaugeOf(find("raidbars").children[i]));g.node.querySelector("img").onerror=e=>e.target.remove();gaugeTo(g,0,ELEMENTS[g.kind].bar);});
+    let moment=0,spotAt=-9;
+    function barsTo(at){
+      moment=Math.max(moment,at);
+      // A blow that came first has to land before a stun or the ice can show.
+      const late=e=>e.kind!=="fire" && e.kind!=="lightning" && strikes.some(s=>s.how==="hit" && !s.over && s.at<e.from);
+      for(const e of bursts)if(!e.begun && moment>=e.from && !late(e))begin(e);
+      for(const e of stuns){
+        if(e.begun || late(e))continue;
+        if(moment>=e.from)stunned(e);
+      }
+      for(const s of strikes)if(s.how!=="hit" && !s.over && moment>=s.at)calledOff(s);
+      if(stunSteps.length && !stuns.some(e=>e.begun && !e.over)){
+        const k=moment*(stunSteps.length-1),n=Math.min(stunSteps.length-1,Math.floor(k)),next=stunSteps[n+1] ?? stunSteps[n];
+        // Between two steps it only ever rises: it empties by a stun.
+        stunTo((stunSteps[n]+Math.max(0,next-stunSteps[n])*(k-n))/100);
+      }
+      for(const g of gauges){
+        if(g.on)continue;
+        const full=g.steps[Math.min(g.steps.length-1,Math.floor(moment*(g.steps.length-1)))];
+        gaugeTo(g,full/100,ELEMENTS[g.kind].bar);
+      }
+    }
+    function begin(e){
+      const {shout:text,hex}=ELEMENTS[e.kind],g=gauges.find(g=>g.kind===e.kind);
+      e.begun=clock;
+      const s=e.kind==="cold" && strikes.find(s=>s.how!=="hit" && s.shown && !s.over);
+      if(s){s.over=true;delete find("raidlives").dataset.danger;scene.drop();}
+      if(g){g.on=e;g.did++;g.node.dataset.on="";gaugeTo(g,1,text.replace("!",""),true);}
+      shout(s?"Frozen: attack stopped!":text,e.kind);
+      freeze=Math.max(freeze,.07);
+      scene.bar(e.kind,hex,true);
+      if(e.kind!=="lightning")debuff(e.kind==="cold"?"frozen":"broken",true);
+      if(e.kind==="cold")boom(1.5,.55);else if(e.kind==="fire")boom(.7,.7);else{for(const ally of allies)ally.charge=3;effects.play("tear",{group:"pour",gain:.7,rate:1.5});}
+    }
+    // Shown for as long as the server counted it, but never too short to see.
+    function barTime(){
+      debuffTime();
+      for(const e of stuns){
+        if(!e.begun || e.over)continue;
+        // Shorter when her next blow is already due.
+        const least=strikes.some(s=>s.how==="hit" && !s.over && timeTo(s.at)<2)?1:2,run=clock-e.begun,left=1-Math.min(run/least,moment>=1?1:(moment-e.from)/(e.to-e.from));
+        stunTo(left,true);
+        if(run<least || moment<e.to && !throws.every(t=>t.landed))continue;
+        e.over=true;delete stunBar.dataset.on;debuff("stun",false);barsTo(moment);
+      }
+      for(const e of bursts){
+        if(!e.begun || e.over)continue;
+        const least=e.kind==="lightning"?1.1:2.4,run=clock-e.begun,g=gauges.find(g=>g.kind===e.kind);
+        const left=1-Math.min(run/least,moment>=1?1:(moment-e.from)/(e.to-e.from));
+        if(g?.on===e)gaugeTo(g,left,ELEMENTS[e.kind].shout.replace("!",""),true);
+        if(run<least || moment<e.to && !throws.every(t=>t.landed) && e.kind!=="lightning")continue;
+        e.over=true;scene.bar(e.kind,ELEMENTS[e.kind].hex,false);
+        if(e.kind!=="lightning")debuff(e.kind==="cold"?"frozen":"broken",false);
+        if(e.kind==="cold" && !(plan.kill && throws.every(t=>t.landed))){boom(1.9,.5);effects.play("tear",{group:"pour",gain:.6,rate:1.8});}
+        if(g?.on===e){g.on=null;delete g.node.dataset.on;g.node.toggleAttribute("data-spent",g.did>2);barsTo(moment);}
+      }
+    }
     function hurt(t,aim){
+      if(t.moment)barsTo(t.moment);
       dealt=Math.min(dealt+t.damage*partShare,boss.health);sumDealt+=t.damage;seen++;t.landed=true;
       meter.hit(meterClock(),t.damage);
-      number(aim,t.damage,t.star,"",t.crit,words(t.pull));lightFor(t.pull);health(t.star || t===throws.at(-1));
+      const spell=ELEMENTS[t.cast];
+      if(spell){scene.element(aim,t.cast,spell.hex,spell.seconds,spell.power);afflict(t.cast);}
+      number(aim,t.damage,t.star,"",t.crit,words(t.pull,t),t.charge?"lightning":t.melt?"fire":t.element || t.cast);if(!t.wait)lightFor(t.pull);health(t.star || t===throws.at(-1));
     }
 
     // --- the damage meter: DPS over the last two seconds of the fight, its
     // average and peak, and a row for each player
     // The fight is shown slower than DPS is counted, so new and old records
     // still compare.
-    const meter=damageMeter(raidSides(raid,run.haul),hitLength(pulls)),counted=Math.min(1,hitLength(pulls)/Math.max(1,own-1.4)),meterClock=()=>clock*counted;
+    const meter=damageMeter(raidSides(raid,run.haul),hitLength(pulls)),counted=Math.min(1,hitLength(pulls)/Math.max(1,own-1.4)),meterClock=()=>(clock-idle)*counted;
 
     // --- short moves, run by the same clock as the 3D stage
     const moves=new Set();
@@ -5888,13 +6634,30 @@
       (front?star.node:bigBack).style.transform=posture(x,y,scale,turn,face);
     }
 
+    // A boss who changes shape has the stage for it: nobody throws until she is
+    // done, and the damage meter stands still meanwhile.
+    function* turning(){
+      if(!scene.changing)return;
+      effects.hush("cry");
+      boom(.5,.8);cry("scream",null,{delay:.18,gain:.8});
+      cry("bones",null,{delay:1.5,gain:.6});cry("rise",null,{delay:2.05,gain:.75,rate:1});cry("fall",null,{delay:2.3,gain:.45});
+      const quiet=speaks,from=clock;speaks=Infinity;
+      let burst=false;
+      while(scene.changing){
+        if(!burst && scene.form===2){burst=true;boom(.72,1);effects.play("tear",{group:"pour",gain:.7,rate:.62});find("raidmark")?.setAttribute("data-past","");}
+        yield .03;
+      }
+      speaks=quiet;due+=clock-from;cry("laugh",null,{gain:.6});
+    }
+
     // --- the script. Each yield waits that many seconds.
+    let due=0;
     function* story(){
       host.style.opacity="";
       // Only the loading screen fades. Fading the stage draws all of it again, and
       // so does taking something off the page.
       soon?.animate([{opacity:0}],{duration:300}).finished.finally(()=>{soon.style.visibility="hidden";}).catch(()=>{});
-      scene.face(boss.id);
+      scene.face(boss.id);scene.duel(strikes.length>0);
       find("raidtitle").textContent=boss.name;
       find("raidprize").innerHTML="Loot "+lootPictures(boss.loot);
       ghostAt=1-dealt/boss.health;health(true);
@@ -5903,24 +6666,38 @@
       move(.95,k=>scene.appear(k));
       yield .42;
       scene.roar();boom(.62,.75);
+      find("raidmark")?.toggleAttribute("data-past",scene.form===2);
       yield .62;
       for(let i=0;i<3;i++)effects.play("tear",{group:"pour",delay:i*.035,gain:.75,rate:.8+.17*i+.05*Math.random(),pan:[-.45,.45,0][i]});
       const few=throws.length-stars.length,gap=(1.2+few*CARD_GAP)/Math.max(1,few);
-      for(const t of throws){
+      due=clock;
+      planned=[0];for(const t of throws)planned.push(planned.at(-1)+(t.star?STAR_TIME:Math.min(.4,gap)+(loud(t.pull)?EFFECT_TIME:0))+spare);
+      for(const queue=[...throws];queue.length;){
+        yield* turning();
+        // A big pull would hide her attack, so ordinary cards go first.
+        let n=0;
+        if(queue[0].star && attacking()){n=queue.findIndex(t=>!t.star);n=Math.max(0,n);}
+        const [t]=queue.splice(n,1);
+        yield* inOrder(t);
+        throwing=Math.max(throwing,placeOf.get(t));thrownAt=clock;
+        due+=(t.star?STAR_TIME:Math.min(.4,gap)+(loud(t.pull)?EFFECT_TIME:0))+spare;
         if(t.star)yield* bigPull(t);
         else{
-          reached=Math.max(reached,place.get(faceKey(t.pull)));
+          reached=Math.max(reached,place.get(faceKey(t.pull)));t.flying=true;
           scene.throwCard(cellsFor(t.pull),.5+.12*Math.random(),aim=>{
             if(stopped)return;
             scene.strike(aim,(t.crit?.85:.55)+Math.min(1,t.damage/200));hear("place",aim);hurt(t,aim);cry("light",aim,{gain:.42});
-          });
+          },0,ELEMENTS[t.charge?"lightning":t.melt?"fire":t.cast]?.hex);
           hear("flick");
           yield Math.min(.4,gap)*(.6+.8*Math.random())+(loud(t.pull)?EFFECT_TIME:0);
         }
         // Someone with fewer packs throws slower, so everyone ends together.
-        if(spare>0)yield spare;
+        if(raid.live && spare>0 && clock<due)yield due-clock;
       }
-      while(throws.some(t=>!t.landed) || allies.some(a=>a.landed<a.cards.length))yield .02;
+      while(throws.some(t=>!t.landed) || allies.some(a=>a.landed<a.cards.length) || strikes.some(s=>s.how==="hit" && !s.over)){yield .02;yield* turning();}
+      // What the last cards did shows once he is out of the ice.
+      while(scene.frozen)yield .02;
+      yield* turning();
       dealt=plan.to;
       health(true);
       // The passives that pay you light up last.
@@ -5954,6 +6731,8 @@
       while(stageBusy())yield .02;
       move(.32,k=>{const e=ease(k);show(t,cx,from+(slot-from)*e,.3+.7*e,0,Math.cos((1-e)*tau*1.75));shade.style.opacity=.9*e;});
       shade.style.setProperty("--hit",t.colour);
+      // The card needs the room of what is on her.
+      debuffRow.dataset.away="";
       yield .32;
       hush=clock+hold+.25;
       effects.hush("cry");
@@ -5968,7 +6747,7 @@
         show(t,cx+(x-cx)*e,slot+(y-slot)*e+back*H()*.12,(1+back)*(1-e)+.16*e,e*2.2*(x<cx?-1:1));
         shade.style.opacity=.9*(1-e);
       },()=>{
-        t.node.style.opacity=bigBack.style.opacity=0;
+        t.node.style.opacity=bigBack.style.opacity=0;delete debuffRow.dataset.away;
         freeze=.09;
         const floored=scene.critical(aim);
         hurt(t,aim);boom(1.1,.8);
@@ -6014,7 +6793,8 @@
         if(over){raid.meter=meter.result();stop();return done();}
         wait+=value;
       }
-      throwAllies();
+      if(scene.changing)idle+=dt;
+      attackTime();throwAllies(dt);barTime();everyoneUp();
       meter.tick(meterClock(),sumDealt);
       // The pale bar follows the real one, so each blow leaves a mark.
       const left=1-dealt/boss.health;
@@ -7250,6 +8030,10 @@ void main(){
       gl.uniform2f(turn,a,b);gl.uniform3f(tear,lift,side,release);
       gl.drawElements(gl.TRIANGLES,faces.length,gl.UNSIGNED_SHORT,0);
     }
+    // The driver builds the shaders at the first drawing. Have that over with
+    // before anything on the page has to wait for it.
+    draw(-.17,.054,0,1,0,64);
+    await window.SSETable?.settled?.(gl);
     return {canvas,gl,sources,print,draw};
   }
 
@@ -7289,13 +8073,16 @@ void main(){
   }
   function prepareFilm(){
     if(loadingFilm)return loadingFilm;
-    const pending=loadingFilm=foilSleeve(document.createElement("canvas")).then(next=>{
+    // Two scenes built at the same time wait for each other, and the page waits
+    // with them. Right after the start, the table goes first.
+    const first=Promise.race([tableWarming,new Promise(done=>setTimeout(done,2500))]);
+    const pending=loadingFilm=first.then(()=>foilSleeve(document.createElement("canvas"))).then(next=>{
       if(loadingFilm!==pending){
         next?.gl.getExtension("WEBGL_lose_context")?.loseContext();
         return;
       }
       spareFilm=next;
-      if(next)filmTimer=setTimeout(discardFilm,12000);
+      if(next)filmTimer=setTimeout(discardFilm,90000);
     }).finally(()=>{if(loadingFilm===pending)loadingFilm=null;});
     return pending;
   }
@@ -7343,7 +8130,7 @@ void main(){
       if(!gl.isContextLost()){
         discardFilm();
         spareFilm=film;
-        filmTimer=setTimeout(discardFilm,12000);
+        filmTimer=setTimeout(discardFilm,90000);
       }
       film=draw=null;
     }
@@ -7375,6 +8162,13 @@ void main(){
       }));
       try{
         if(exited || !wrap.isConnected || run.phase!=="sealed" || wrap.matches(".tearing,[data-turning]"))return dispose();
+        // One picture a frame. All of them at once held up the opening stash.
+        for(let i=1;i<ready.length;i++){
+          if(sources[i-1]===images[i-1])continue;
+          film.print(ready.slice(0,i),run.product,images);
+          await new Promise(requestAnimationFrame);
+          if(exited || !wrap.isConnected || run.phase!=="sealed" || wrap.matches(".tearing,[data-turning]"))return dispose();
+        }
         film.print(ready,run.product,images);
         draw=film.draw;
         wrap.appendChild(canvas);
@@ -7403,13 +8197,13 @@ void main(){
 
   // --- the 3D table: wrappers, cards and light for every opening. The flat
   // wrapper and the fountain stay for computers without 3D graphics.
-  let tableRest,tableFaults=0;
+  let tableRest,tableFaults=0,tableWarming=null;
   function warmTable(everything){
     if(effectsOff() || tableFaults>1)return Promise.resolve(false);
     clearTimeout(tableRest);
-    return Promise.all([loadPoe2Script("rank-coins/three.js"),loadPoe2Script("rank-coins/table-art.js")])
+    return tableWarming=Promise.all([loadPoe2Script("rank-coins/three.js"),loadPoe2Script("rank-coins/table-art.js")])
       .then(()=>loadPoe2Script("rank-coins/table.js"))
-      .then(()=>window.SSETable.warm({film:foilFilm(),mesh:sleeveMesh,unpack:unpackPicture},everything))
+      .then(()=>window.SSETable.warm({film:foilFilm(),mesh:(...size)=>size.length?sleeveMesh(...size):packMesh??=sleeveMesh(),unpack:unpackPicture},everything))
       .then(()=>window.SSETable.ready,error=>{tableFaults++;console.warn(error);return false;}).finally(restTable);
   }
   // --- real 3D cards. The flat card stays in the page underneath: it takes the
@@ -7504,8 +8298,9 @@ void main(){
   }
   const bookSize=spread=>{const l=spread.querySelector(".uv-leaf");return l?[l.offsetWidth,l.offsetHeight].join("x"):"";};
   const printDepth=()=>Math.min(2.5,pocketDensity()*Math.max(1,devicePixelRatio||1));
-  const calm=()=>!closedBook && !turn && !view && !shop && !dragging && !pageGrip && !opening && !packRun && !cardHidden() &&
+  const calm=()=>!closedBook && !turn && !view && !shop && !dragging && !pageGrip && !opening && !packRun && !find("packpicker")?.open && !cardHidden() &&
     !find("main").hidden && !effectsOff() && !find("list").querySelector(".uv-lid") && !!find("list").querySelector(".uv-spread .uv-leaf");
+  let tableFirst=false;
   function primePages(){
     clearTimeout(primeTimer);
     primeTimer=setTimeout(async()=>{
@@ -7513,6 +8308,13 @@ void main(){
       if(!dialog || !calm())return;
       priming=true;
       try{
+        // The table comes before the pages. A pack that finds it missing builds
+        // it on the spot, which held up everything for half a second.
+        if(!tableFirst){
+          tableFirst=true;
+          await warmTable();if(!calm())return;
+          if(!spareFilm)await prepareFilm();if(!calm())return;
+        }
         if(!await warmBook() || !calm())return;
         const at=spreadIndex(),spreads=binder.spreads;
         const want=[[at,4],[at+1,0],[at,0],[at-1,4],[at+1,4],[at+2,0],[at-1,0],[at-2,4]]
@@ -7525,8 +8327,8 @@ void main(){
         }
         if(calm())await printCover();
         // The first pack would otherwise wait for these while it moves.
-        if(calm() && !pullsWarm){warmPulls(dialog);await new Promise(done=>setTimeout(done,1700));if(calm())await warmTable();}
-      }catch(error){console.warn("Binder prints",error);}
+        if(calm() && !pullsWarm){warmPulls(dialog);await new Promise(done=>setTimeout(done,1700));}
+      }catch(error){if(calm())console.warn("Binder prints",error);}
       finally{priming=false;if(primeAgain){primeAgain=false;primePages();}}
     },220);
   }
@@ -7567,7 +8369,7 @@ void main(){
       const spine=spread.querySelector(".uv-spine");
       if(spine)threadPage(node,spine,{inner:node.classList.contains("uv-right")?"left":"right",wide:spine.offsetWidth,top:spine.offsetTop-model.offsetTop-model.clientTop,over:PAGE_PAD});
       spread.append(node);
-      const job=window.SSEPrint.print(node,{root:dialog,art:printArt,density:printDepth(),pad:PAGE_PAD});
+      const job=window.SSEPrint.print(node,{root:dialog,art:printArt,density:printDepth(),pad:PAGE_PAD,calm:true,gone:()=>!calm()});
       node.remove();
       const sheet=await job;
       if(sheet)leafPrints.set(sign,sheet);
@@ -7587,10 +8389,11 @@ void main(){
     if(a && b)bookShell={size,inside:a,outside:b};
   }
   const pageLayers=cards=>cards.flatMap(c=>[...c.querySelectorAll(".uv-engrave canvas")]);
-  // Give the graphics memory back once no pack has been opened for a while.
+  // Give the pictures' graphics memory back once no pack has been opened for a
+  // while. The table itself stays, so the next pack never waits for it.
   function restTable(){
     clearTimeout(tableRest);
-    tableRest=setTimeout(()=>{if(packRun || find("packpicker").open)restTable();else window.SSETable?.release();},90000);
+    tableRest=setTimeout(()=>{if(packRun || find("packpicker").open)restTable();else window.SSETable?.rest();},90000);
   }
   // Print this kind of pack for the table. True once it can be shown.
   async function tableSkin(product,wrap=dialog){
@@ -7615,7 +8418,6 @@ void main(){
   function warmPulls(slot){
     if(pullsWarm || effectsOff())return;
     pullsWarm=true;
-    warmBook();
     const layer=document.createElement("span"),unique=[...pool.values()][0],coin=[...currencies.values()][0];
     layer.className="uv-pull-warm";layer.setAttribute("aria-hidden","true");
     layer.innerHTML=[[coin,0],[unique,0],[unique,1],[unique,2]].map(([item,rank])=>
@@ -7628,10 +8430,7 @@ void main(){
   function fitTable(wrap,run){
     const scene=find("pack"),slot=find("stackspace"),{product}=run;
     let table=null,hand=null,x=0,y=0,over=false,watcher,ready=false;
-    const follow=()=>table?.face((hand??Number(wrap.classList.contains("show-back")))*Math.PI-.17+.48*x,.054-.226*y,hand!==null);
-    function start(){
-      ready=true;
-      if(over || table || run.phase!=="sealed" || !wrap.isConnected || wrap.matches(".tearing,[data-turning]"))return;
+    function seat(){
       run.table=table=window.SSETable.single(scene);
       table.options.hidden=cardHidden;
       table.options.lost=()=>{
@@ -7639,13 +8438,22 @@ void main(){
         run.table=table=null;
         wrap.classList.remove("has-sleeve");
       };
+    }
+    function watch(){
+      watcher=new ResizeObserver(()=>requestAnimationFrame(()=>{if(slot.isConnected)table?.place(slot);}));
+      watcher.observe(slot);watcher.observe(scene);
+    }
+    const follow=()=>table?.face((hand??Number(wrap.classList.contains("show-back")))*Math.PI-.17+.48*x,.054-.226*y,hand!==null);
+    function start(){
+      ready=true;
+      if(over || table || run.phase!=="sealed" || !wrap.isConnected || wrap.matches(".tearing,[data-turning]"))return;
+      seat();
       table.pack(product.id,product===jesterPack?2:product.items+1,product===jesterPack);
       table.place(slot);
       table.face((hand??Number(wrap.classList.contains("show-back")))*Math.PI-.17+.48*x,.054-.226*y,true);
       table.draw();
       wrap.classList.add("has-sleeve");
-      watcher=new ResizeObserver(()=>requestAnimationFrame(()=>{if(slot.isConnected)table?.place(slot);}));
-      watcher.observe(slot);watcher.observe(scene);
+      watch();
     }
     let starting=null;
     if(!effectsOff() && window.SSETable?.ready && preparePlate(product).onTable && window.SSETable.has(product.id))start();
@@ -7658,6 +8466,16 @@ void main(){
     }).catch(error=>{console.warn(error);return false;});
     const flat=fitWrapper(wrap,run,starting || Promise.resolve(true));
     return {starting,
+      // This pack was torn before the table was ready. Move its cards there.
+      join(left){
+        if(table || effectsOff() || !window.SSETable?.ready || !window.SSETable.warmed)return;
+        over=false;
+        seat();
+        table.join(left,product===jesterPack);
+        table.place(slot);
+        table.draw();
+        watch();
+      },
       wake(){follow();flat.wake();},
       dispose(){
         if(over)return;
@@ -9443,6 +10261,22 @@ void main(){
       return {a,dx,dy,angle,edge,b:rand(),z:rand(),h:rand(),j:rand(),k:rand()};
     });
     const sprites=new Map();
+    // One soft beam, drawn once and stretched. Making a gradient for each of a
+    // hundred beams in every frame was most of the work.
+    function ray(stops){
+      const sprite=document.createElement("canvas");
+      sprite.width=256;sprite.height=64;
+      const ctx=sprite.getContext("2d"),f=ctx.createLinearGradient(0,0,256,0);
+      for(const [n,col] of stops)f.addColorStop(n,col);
+      ctx.fillStyle=f;
+      ctx.beginPath();ctx.moveTo(0,32-.45*32);ctx.lineTo(256,0);ctx.lineTo(256,64);ctx.lineTo(0,32+.45*32);ctx.fill();
+      return sprite;
+    }
+    const beam=ray([[0,bright],[.12,ink+"e0"],[.42,ink+"77"],[.86,ink+"14"],[1,ink+"00"]]);
+    const kx=canvas.width/720,ky=canvas.height/640,ox=canvas.width/2,oy=canvas.height/2;
+    // Lay the drawing along a direction, and back again.
+    const along=(dx,dy,x,y)=>g.setTransform(kx*dx,ky*dy,-kx*dy,ky*dx,ox+kx*x,oy+ky*y);
+    const level=()=>g.setTransform(kx,0,0,ky,ox,oy);
     function glow(x,y,w,h,col,alpha){
       if(alpha<.004)return;
       let sprite=sprites.get(col);
@@ -9465,24 +10299,19 @@ void main(){
       g.quadraticCurveTo(x-.09*r,y-.05*r,x,y-r);g.fill();
     }
     function shaft(s,t){
-      const {angle,dx,dy,edge,b,z,h,j,k}=s;
+      const {dx,dy,edge,b,z,h,j,k}=s;
       const v=clamp01((t-.145*h)/(.69+z*.61));
       const power=smooth(0,.19,v)*(1-smooth(.19,1,v))*strength;
       if(power<.006)return;
       const distance=Math.min(300/Math.abs(dy)-edge,336/Math.abs(dx)-edge,
         strength*(78+b*b*195)*(.10+.90*(1-(1-v)**4)));
       if(distance<3)return;
-      g.save();g.translate(edge*dx,edge*dy);g.rotate(angle);
-      const beam=g.createLinearGradient(0,0,distance,0);
-      beam.addColorStop(0,bright);beam.addColorStop(.12,ink+"e0");
-      beam.addColorStop(.42,ink+"77");beam.addColorStop(.86,ink+"14");beam.addColorStop(1,ink+"00");
-      g.fillStyle=beam;
+      along(dx,dy,edge*dx,edge*dy);
       for(const [w,opacity] of [[6+19*k,.066],[2+4*k,.105],[.28+.83*j,.28]]){
         g.globalAlpha=power*opacity*(.45+j*.75);
-        g.beginPath();g.moveTo(-1,-w*.45);g.lineTo(distance,-w);
-        g.lineTo(distance,w);g.lineTo(-1,w*.45);g.fill();
+        g.drawImage(beam,-1,-w,distance+1,2*w);
       }
-      g.restore();
+      level();
     }
     function spark(s,i,t){
       const {a,b,z,h,j,k,dx,dy,edge}=s;
@@ -10799,7 +11628,7 @@ void main(){
   function packDescription(p){
     if(p===booster)return boxMix+'<span data-box-offer></span>. Resets Monday at midnight.';
     if(p===cowPack)return `1 currency + 10 items. One ${p.vampire}% roll per pack for a Vampire Foil on the final item (4.5× base value). Otherwise, Standard Pack rates.`;
-    if(p===mirrorPack)return "1 currency + 4 Holofoil or better. Each item starts at 5 Div before foil bonuses.";
+    if(p===mirrorPack)return "1 currency + 4 Holofoil or better. Each item starts at "+p.minDiv+" Div before foil bonuses, and none comes twice.";
     if(p===currencyPack)return "11 currency cards. The last 2 draws each keep the higher-value currency from two rolls.";
     if(p.foilSlot)return "1 currency + 10 items. Each item takes the best of three rolls. The last two are guaranteed foils. Only the last can be Special.";
     if(p.bestSlots)return "1 currency + 10 items. The first 7 items each get the better of two rolls. The last item has a "+chanceText((p.holo+p.special)/100)+" foil chance.";
@@ -10817,7 +11646,7 @@ void main(){
           caption.textContent=first?deal:packCaption(product);
         }
         unit.innerHTML=first?"First today "+packPrice(product)+" · Then "+regular+" each":
-          packPrice(product)+" each · "+amountText(product.unit,product.dailyPrice)+" deal resets at midnight";
+          packPrice(product)+" each · "+amountText(product.unit,product.dailyPrice)+" deal "+(snapshot.bountyDay===undefined?"needs internet":"resets at midnight");
       }
       if(savings)savings.textContent=boxOffer();
       const bill=n?paymentFor(product,snapshot,n):null;
@@ -10910,7 +11739,7 @@ void main(){
     const buy=find("productbuy");
     shop.product.update=bindOrder(host,p,(bill,note)=>{
       buy.disabled=!!note;
-      buy.innerHTML=bill?"Buy · "+orderTotal(bill):p===booster && snapshot.boxReset>Date.now()?"Sold out":"Buy";
+      buy.innerHTML=bill?"Buy · "+orderTotal(bill):p===booster && snapshot.boxReset>realNow()?"Sold out":"Buy";
       orderHint(find("orderhint"),bill,note);
       buy.onclick=()=>reviewShop(p.id,bill?.quantity);
     });
@@ -10933,12 +11762,13 @@ void main(){
     const stop=wheelSlices[prize?.slice];
     disc.style.transform="rotate("+(stop?-stop.angle:-27)+"deg)";
     for(const row of find("prizeodds").children)row.classList.toggle("uv-won",row.dataset.prize===selected?.id);
-    status.textContent=selected?selected.name+" won · Sent to your stash":"One free spin per day. Every spin wins a sealed pack.";
+    const offline=cardDay()===undefined;
+    status.textContent=selected?selected.name+" won · Sent to your stash":offline?"Connect to the internet for your daily spin.":"One free spin per day. Every spin wins a sealed pack.";
     status.title="Daily spins reset at local midnight.";
-    button.disabled=!!prize;
-    button.textContent=prize?"Spin used today":"Spin for free";
-    find("wheeltoggle").textContent=prize?"Daily spin ✓":"Daily spin · Free";
-    find("wheeltoggle").classList.toggle("uv-open",!prize);
+    button.disabled=!!prize || offline;
+    button.textContent=prize?"Spin used today":offline?"Needs internet":"Spin for free";
+    find("wheeltoggle").textContent=prize?"Daily spin ✓":offline?"Daily spin":"Daily spin · Free";
+    find("wheeltoggle").classList.toggle("uv-open",!prize && !offline);
   }
   // The disc follows this curve, so the clicks can be placed ahead of time.
   const wheelTime=3400,wheelCurve=[.14,.56,.09,1],wheelPeg=9;
@@ -11019,14 +11849,20 @@ void main(){
   }
 
   function bountyClock(){
+    if(snapshot.bountyDay===undefined)return find("bountytime").textContent="";
     const midnight=new Date(snapshot.bountyDay).setHours(24,0,0,0);
-    find("bountytime").textContent="Resets in "+hoursLabel(Math.max(1,Math.ceil((midnight-Date.now())/60000)));
+    find("bountytime").textContent="Resets in "+hoursLabel(Math.max(1,Math.ceil((midnight-realNow())/60000)));
   }
   function paintBounties(){
-    if(snapshot.bountyDay!==bountyDay())return refresh(true);
+    if(snapshot.bountyDay!==cardDay())return refresh(true);
     bountyClock();
     const list=find("wanted"),book=readBinder(snapshot.counts);
     shopNote();
+    if(snapshot.bountyDay===undefined){
+      find("bountycount").textContent="";
+      find("wanted").textContent="Connect to the internet to see today’s bounties.";
+      return;
+    }
     let board;
     try {board=dailyBounties(snapshot,book);}
     catch {
@@ -11098,7 +11934,7 @@ void main(){
       const buy=tile.querySelector("[data-buy]"),hint=tile.querySelector("[data-cost-note]");
       bindOrder(tile,p,(bill,note)=>{
         buy.disabled=!!note;
-        buy.innerHTML=bill?"Buy · "+orderTotal(bill):p===booster && snapshot.boxReset>Date.now()?"Sold out":"Buy";
+        buy.innerHTML=bill?"Buy · "+orderTotal(bill):p===booster && snapshot.boxReset>realNow()?"Sold out":"Buy";
         // Totals in the thousands need smaller type beside the amount buttons.
         buy.toggleAttribute("data-long",buy.textContent.trim().length>13);
         orderHint(hint,bill,note);
@@ -12175,7 +13011,7 @@ void main(){
       if(performance.now()>=nextRewardCheck)checkRewards();
       if(rewardFeed && rewardNow(rewardFeed)>=rewardBoundary)paintGiveaways();
     }
-    if(snapshot.bountyDay!==bountyDay())return refresh(true);
+    if(snapshot.bountyDay!==cardDay())return refresh(true);
     updatePackLock();
     if(displayedMarket!==market)refresh(false,true);
     if(shop?.mode==="bountymode" && !shop.confirm){
@@ -12184,7 +13020,7 @@ void main(){
     }
     if(view && !view.comparing && !opening && market.gaps.has(view.item))paintInspectPrice();
     if(packRun?.cards?.some(c=>market.gaps.has(collectible(c.item))))paintPullPrices();
-    if(snapshot.boxReset && snapshot.boxReset<=Date.now()){
+    if(snapshot.boxReset && snapshot.boxReset<=realNow()){
       snapshot.boxReset=0;
       if(shop?.mode==="buymode" && !shop.confirm)paintShop();
     }
@@ -12978,6 +13814,7 @@ void main(){
     rewardRequest=(async()=>{
       try{
         const reply=await webviewJson({type:"poe2-card-rewards"},8000,"Rewards unavailable");
+        if(reply.real)learnTime(reply.now,false);
         const feed=parseRewards(reply);
         const key="sse-card-rewards-revision",prior=Number(localStorage.getItem(key));
         if(feed.revision<prior)throw Error("Outdated rewards");
@@ -13620,7 +14457,10 @@ void main(){
     find("priorcard").onclick=()=>showBox(-1);
     find("boxnext").onclick=()=>showBox(1);
     find("stashopen").onclick=find("deck").onclick=()=>openStash();
-    find("stashopen").onpointerenter=()=>void warmTable();
+    find("stashopen").onpointerenter=()=>{
+      void warmTable();
+      if(!effectsOff() && (!spareFilm || spareFilm.gl.isContextLost()))void prepareFilm();
+    };
     find("deck").onwheel=e=>{
       if(!e.deltaY || loose.length<2)return;
       e.preventDefault();
@@ -14295,9 +15135,10 @@ void main(){
         <div class="uv-tree-body">
           <div class="uv-tree" data-v-treemap role="group" aria-label="Passives"></div>
           <div class="uv-tree-side">
-            <div class="uv-tree-node"><div><span class="uv-money" data-v-treeicon aria-hidden="true"></span><span class="uv-tree-gem" data-v-treegem hidden></span><span><small data-v-treepath></small><h4 data-v-treename></h4></span></div>
+            <div class="uv-tree-node"><div><span class="uv-tree-icon" data-v-treeicon aria-hidden="true"></span><span class="uv-tree-gem" data-v-treegem hidden></span><span><small data-v-treepath></small><h4 data-v-treename></h4></span></div>
               <p data-v-treetext></p>
               <span class="uv-tree-acts"><button type="button" class="uv-button" data-v-treeact></button><button type="button" class="uv-tool" data-v-treeout hidden>Take out</button></span><span data-v-treewhy role="status"></span></div>
+            <div class="uv-tree-tray" data-v-treetray hidden><h4>Your jewels</h4><div data-v-treejewels></div></div>
             <div class="uv-tree-earn"><h4 data-v-treelevel></h4>
               <span class="uv-tree-bar" aria-hidden="true"><i data-v-treebar></i></span>
               <span data-v-treexp></span><p data-v-treenext></p>
@@ -14305,33 +15146,38 @@ void main(){
             <button type="button" class="uv-tool" data-v-treereset>Reset tree</button><span data-v-treeword role="alert"></span>
           </div>
         </div>
+        <div class="uv-read-note" data-v-treenote hidden></div>
       </dialog>
       <dialog class="uv-sound-panel uv-raid-tree uv-gems" data-v-gems aria-labelledby="uv-gems-title">
+        <div class="uv-read-note" data-v-gemsnote hidden></div>
         ${cardFrame}
         <header><h3 id="uv-gems-title">Jewels</h3>
-          <div class="uv-tabs" data-v-gemtabs role="group" aria-label="Jewels"><button type="button" data-gemtab="mine">My jewels</button><button type="button" data-gemtab="trade">Trade</button><button type="button" data-gemtab="offers">Offers</button></div>
+          <div class="uv-tabs" data-v-gemtabs role="group" aria-label="Jewels"><button type="button" data-gemtab="mine">My jewels</button><button type="button" data-gemtab="market">Market</button><button type="button" data-gemtab="trade">Trades</button></div>
           <span data-v-gemword role="status"></span>
           <button class="uv-shopclose" type="button" data-v-gemsclose aria-label="Close jewels" autofocus>×</button></header>
         <div class="uv-gem-page" data-v-gempage></div>
       </dialog>
       <dialog class="uv-sound-panel uv-won-panel" data-v-won aria-labelledby="uv-won-title">
         ${cardFrame}
-        <h3 id="uv-won-title">You won!</h3><p>The boss fell, and you helped.</p>
+        <h3 id="uv-won-title">You won!</h3><p>You helped beat the boss. Here is your loot.</p>
         <div class="uv-won" data-v-wonlist></div>
         <button type="button" class="uv-button" data-v-wonclose autofocus>Got it</button>
       </dialog>
       <dialog class="uv-sound-panel uv-raid-tree uv-profile" data-v-profile aria-labelledby="uv-profile-title">
         ${cardFrame}
-        <header><h3 id="uv-profile-title" data-v-profilename></h3><span data-v-profileword role="status"></span>
+        <header><span data-v-profileface></span><div class="uv-tree-earn"><h3 id="uv-profile-title" data-v-profilename></h3><h4 data-v-profilelevel></h4>
+            <span class="uv-tree-bar" aria-hidden="true"><i data-v-profilebar></i></span><span data-v-profilexp></span></div><span data-v-profileword role="status"></span>
           <button class="uv-shopclose" type="button" data-v-profileclose aria-label="Close profile" autofocus>×</button></header>
         <div class="uv-tree-body">
-          <div class="uv-tree" data-v-profilemap role="group" aria-label="Passives"></div>
+          <div class="uv-profile-map"><div class="uv-tree" data-v-profilemap role="group" aria-label="Passives"></div>
+            <div class="uv-read-note" data-v-profilenode aria-live="polite" hidden></div>
+            <div class="uv-pack-peek" data-v-profilepeek aria-hidden="true" hidden></div></div>
           <div class="uv-tree-side">
-            <div class="uv-tree-earn"><h4 data-v-profilelevel></h4>
-              <span class="uv-tree-bar" aria-hidden="true"><i data-v-profilebar></i></span><span data-v-profilexp></span></div>
-            <dl data-v-profilefacts></dl><small data-v-profiledrop></small>
-            <div class="uv-profile-node" data-v-profilenode aria-live="polite"></div>
-            <button type="button" class="uv-tool" data-v-profiletrade hidden>Trade jewels</button>
+            <section class="uv-profile-drop" data-v-profiledrop></section>
+            <section class="uv-profile-packs" data-v-profilepacks></section>
+            <dl data-v-profilefacts></dl>
+            <button type="button" class="uv-button uv-open" data-v-profiletrade hidden>Trade jewels</button>
+            <p data-v-profilehint></p>
           </div>
         </div>
       </dialog>
@@ -14396,19 +15242,14 @@ void main(){
             <span class="uv-raid-bar" data-v-lobbyhealth aria-hidden="true"><i></i></span>
             <span class="uv-raid-facts"><span data-v-lobbyleft></span><span class="uv-raid-time" data-v-lobbytime></span><span class="uv-raid-loot" role="img" data-v-lobbyloot></span></span></section>
           <div class="uv-lobby-panels">
-            <section class="uv-lobby-party" aria-labelledby="uv-lobby-party"><h4 id="uv-lobby-party"><i class="uv-step" aria-hidden="true">1</i><span data-v-partytitle>Team up</span> <small data-v-partymaybe>optional</small></h4>
-              <div class="uv-party-room" data-v-partyroom hidden><span><small data-v-partykind>Party code</small><output data-v-partyshown></output></span>
-                <button type="button" class="uv-tool" data-v-partycopy>Copy</button><button type="button" class="uv-tool" data-v-partyleave>Leave</button></div>
+            <section class="uv-lobby-party" aria-labelledby="uv-lobby-party"><h4 id="uv-lobby-party"><i class="uv-step" aria-hidden="true">1</i><span data-v-partytitle>Team up</span> <small data-v-partymaybe>optional</small><em data-v-partycount></em></h4>
+              <div class="uv-party-room" data-v-partyroom hidden><span>Anyone can join.</span><button type="button" class="uv-tool" data-v-partyleave>Leave</button></div>
               <ul data-v-lobbyseats></ul>
               <button type="button" class="uv-tool uv-party-skip" data-v-partyskip hidden>Start without them</button>
               <div class="uv-bonus" data-v-lobbyalone></div>
-              <form class="uv-party-join" data-v-partyjoin><span class="uv-party-new"><button type="button" class="uv-button" data-v-partycreate><b>Open room</b><small>Anyone can join</small></button>
-                  <button type="button" class="uv-button" data-v-partyopen><b>Private party</b><small>Friends with a code</small></button></span>
-                <button type="button" class="uv-tool uv-code-open" data-v-codeopen>I have a code</button>
-                <span data-v-codebox hidden><input data-v-partycode maxlength="7" autocomplete="off" spellcheck="false" placeholder="Code" aria-label="Party code">
-                <button type="submit" class="uv-button" data-v-partyenter>Join</button></span></form>
+              <div class="uv-party-join" data-v-partyjoin><button type="button" class="uv-button uv-open" data-v-partyopen>Create a party</button></div>
               <p class="uv-party-word" data-v-partyword role="status"></p>
-              <div class="uv-rooms" data-v-rooms hidden><h4>Open rooms</h4><ul data-v-roomlist></ul></div>
+              <div class="uv-rooms" data-v-rooms hidden><h4>Open parties</h4><ul data-v-roomlist></ul></div>
               <div class="uv-lobby-day" data-v-lobbyday>
                 <form class="uv-raid-name" data-v-namebox hidden><label for="uv-raid-name">Choose your name</label>
                   <span><input id="uv-raid-name" data-v-raidname maxlength="20" autocomplete="off" spellcheck="false" placeholder="Exile" aria-describedby="uv-name-hint">
@@ -14419,7 +15260,7 @@ void main(){
               <button type="button" class="uv-button uv-raid-go" data-v-lobbygo></button>
               <ul class="uv-how" data-v-lobbyhow aria-label="How it works"><li><img src="rank-coins/shop-standard.png" alt=""><span>Every card is a hit</span></li>
                 <li><i class="uv-money" data-orb="exalted" aria-hidden="true"></i><span>${RAID_PAY} damage pays 1 Ex</span></li>
-                <li><img src="rank-coins/shop-eclipse.png" alt=""><span>Beat him for the loot</span></li></ul>
+                <li><img src="rank-coins/shop-eclipse.png" alt=""><span data-v-lobbybeat>Beat the boss for the loot</span></li></ul>
               <small data-v-lobbypay></small>
               <small data-v-lobbynote role="status"></small></div>
             <section class="uv-lobby-bring" aria-labelledby="uv-lobby-bring">
@@ -14599,7 +15440,7 @@ void main(){
           </div>
           <div data-v-reviewshop class="uv-reviewshop" hidden></div>
         </div>
-        <footer><div data-v-shopnote role="status"></div><small>Collection only · No in-game currency or trades</small></footer>
+        <footer><div data-v-shopnote role="status"></div><small>Pack prices follow the market and change once a day · Collection only · No in-game currency or trades</small></footer>
         ${cardFrame}
       </dialog>
       <dialog class="uv-shop uv-wallet" data-v-walletpanel aria-labelledby="uv-wallet-heading">
@@ -14677,14 +15518,29 @@ void main(){
     find("profileopen").hidden=!raidOnline();
     find("profileopen").onclick=find("lobbyxp").onclick=()=>openProfile();
     find("profileclose").onclick=()=>find("profile").close();
-    find("profilemap").onclick=e=>{const b=e.target.closest("[data-node],[data-socket]");if(b){profile.pick=b.dataset.node || "socket"+b.dataset.socket;paintProfile();}};
+    const profileMap=find("profilemap"),profileDrop=find("profiledrop"),pointed=e=>{const b=e.target.closest?.("[data-node],[data-socket]");return b?b.dataset.node || "socket"+b.dataset.socket:"";};
+    for(const kind of ["click","pointerover","focusin"])profileMap.addEventListener(kind,e=>pickProfile(pointed(e)));
+    for(const kind of ["pointerleave","focusout"])profileMap.addEventListener(kind,()=>pickProfile(""));
+    const largeDrop=e=>{
+      const item=e.target.closest?.("button") && profile?.data?.item && collectible(profile.data.item);
+      if(item)showPrintPreview(find("profilepeek"),item,Math.max(0,finishes.findIndex(f=>f.id===profileDrop.firstElementChild.dataset.print)));
+    };
+    profileDrop.onpointerover=e=>{if(find("profilepeek").hidden)largeDrop(e);};profileDrop.onclick=largeDrop;
+    profileDrop.onpointerout=e=>{if(!e.relatedTarget?.closest?.(".uv-profile-card"))hideHint();};
+    profileDrop.addEventListener("focusin",e=>{if(e.target.matches(":focus-visible"))largeDrop(e);});
+    profileDrop.addEventListener("focusout",hideHint);
+    find("profile").addEventListener("close",hideHint);
     find("profiletrade").onclick=()=>{const name=profile.data.name;find("profile").close();if(find("board").open)find("board").close();openGems("trade",name);};
     find("gemsopen").onclick=()=>openGems(dailyBoss?.you.trades>0?"offers":"mine");
     find("gemsclose").onclick=()=>find("gems").close();
     find("gems").onclose=()=>{gemSlot=-1;};
     find("gemtabs").onclick=e=>{const {gemtab}=e.target.dataset;if(gemtab)openGems(gemtab);};
     find("gempage").onclick=e=>gemClick(e.target.closest("button"));
-    find("gempage").onsubmit=e=>{e.preventDefault();void tradeWith(e.target.elements.player.value);};
+    find("gempage").onsubmit=e=>{e.preventDefault();const {price,player}=e.target.elements;if(price)sellJewel(price.value);else void tradeWith(player.value);};
+    for(const name of ["tree","gems"])dragJewels(find(name));
+    pointToRead(find("tree"),find("treenote"),"[data-node],[data-socket],.uv-tray-gem");
+    pointToRead(find("gems"),find("gemsnote"),"[data-socket]");
+    find("treejewels").onclick=e=>{const b=e.target.closest("[data-jewel]");if(b){treePick="jewel:"+b.dataset.jewel;paintTree();}};
     find("treeout").onclick=()=>putJewel(socketAt(treePick),null);
     dialog.addEventListener("click",e=>{
       const link=e.target.closest?.("[data-profile]");
@@ -14695,6 +15551,8 @@ void main(){
     find("treemap").onclick=e=>{const b=e.target.closest("[data-node],[data-socket]");if(b){treePick=b.dataset.node || "socket"+b.dataset.socket;paintTree();}};
     find("treeact").onclick=()=>{
       if(socketAt(treePick)>=0)return openGems("mine","",socketAt(treePick));
+      const loose=bag?.jewels.find(j=>"jewel:"+j.id===treePick),free=freeSocket();
+      if(loose){if(free<0)return;treePick="socket"+free;return putJewel(free,loose);}
       const {nodes}=treeMove(treePick);if(nodes)saveTree(nodes);};
     find("treereset").onclick=()=>saveTree([]);
     find("boardopen").hidden=!raidOnline();
@@ -14713,27 +15571,13 @@ void main(){
       party.ready=!partyMine().ready;
       tellParty({ready:party.ready,packs:partyPacks(),away:false});
     };
-    find("partyopen").onclick=()=>enterParty({do:"open"});
-    find("partycreate").onclick=()=>enterParty({do:"open",open:true});
+    find("partyopen").onclick=()=>enterParty({do:"open",open:true});
     find("partyskip").onclick=()=>startParty(true);
     find("roomlist").onclick=e=>{
       const code=e.target.closest("[data-room]")?.dataset.room;
       if(code)void enterParty({do:"join",code});
     };
-    find("partyjoin").onsubmit=e=>{
-      e.preventDefault();
-      const code=find("partycode").value.toUpperCase().replace(/[^A-Z0-9]/g,"");
-      if(code.length!==5){partyWord=partyNews.bad_code;return paintLobby();}
-      void enterParty({do:"join",code});
-    };
     find("partyleave").onclick=leaveParty;
-    find("codeopen").onclick=()=>{showCode(true);find("partycode").focus();};
-    find("partycopy").onclick=async()=>{
-      const button=find("partycopy");
-      try{await navigator.clipboard.writeText(party.view.code);button.textContent="Copied";}
-      catch{button.textContent="Can’t copy";}
-      setTimeout(()=>{button.textContent="Copy";},1600);
-    };
     find("packinspect").onclick=()=>zoomStash(picker,true);
     find("stashback").onclick=()=>zoomStash(picker,false);
     find("stackback").onclick=()=>viewStack(picker,null);
@@ -14743,7 +15587,7 @@ void main(){
     picker.onclose=()=>{
       if(picker.open)return;
       clearStashPreview(picker);
-      if(!packRun && dialog?.isConnected)press?.wake();
+      if(!packRun && dialog?.isConnected){press?.wake();primePages();}
     };
     find("shelfprev").onclick=()=>paintStash(picker,picker.page-1);
     find("shelfnext").onclick=()=>paintStash(picker,picker.page+1);
@@ -14779,9 +15623,14 @@ void main(){
         find("packfeedback").textContent="";
         inspectSavedPack(picker,entry);
       }else if(entry && event.target.closest("[data-choose-owned]") && !entry.locked){
-        picker.close();
-        clearStashPreview(picker);
-        unseal(entry.product.id,null,entry.receipt);
+        // Closing lays out everything in view. Take the binder away first.
+        const main=find("main");
+        main.hidden=true;
+        try{
+          picker.close();
+          clearStashPreview(picker);
+          unseal(entry.product.id,null,entry.receipt);
+        }finally{if(!packRun && !opening)main.hidden=false;}
       }else if(event.target===picker){
         const r=picker.getBoundingClientRect();
         if(event.clientX<r.left || event.clientX>r.right || event.clientY<r.top || event.clientY>r.bottom)backStash(picker);
@@ -15053,7 +15902,7 @@ void main(){
     press?.dispose();
     press=pendingPrints=undefined;
     discardFilm();
-    clearTimeout(tableRest);window.SSETable?.release();
+    clearTimeout(tableRest);window.SSETable?.release();tableFirst=false;
     wrapperImages=cowSheet=null;
     for(const plate of wrapperPlates.values())plate.label=null;
     packMesh=null;
@@ -15068,7 +15917,12 @@ void main(){
     document.dispatchEvent(new Event("sse-vault-visibility"));
   }
 
+  // The binder is out of sight while a pack is open. It is drawn once, after
+  // the last pack, instead of while each one tears.
+  let binderLate=false;
   function browse() {
+    binderLate=!!packRun && packRun.phase!=="sealed" && find("main").hidden;
+    if(binderLate)return;
     hideHint();
     packPile();
     drawBinder();
@@ -15080,17 +15934,19 @@ void main(){
       if(cardsEnabled() && window.SSEUniqueCatalog && window.SSECardEdition){
         if(!pool)loadCatalog();
         else syncMarket();
+        pricePacks();
         packPriceStatus();
       }
       return;
     }
     find("main").classList.toggle("uv-december",new Date().getMonth()===11);
     syncMarket();
+    force=pricePacks() || force;
     // Another consumer (e.g. a pack draw) may have rebuilt the table first.
     const changed=displayedMarket!==market;
     displayedMarket=market;
     if(changed || quoteOnly || packRun?.phase==="sealed")updatePackLock();
-    if(changed && !find("rates").hidden && snapshot?.bountyDay===bountyDay())tierOdds();
+    if(changed && !find("rates").hidden && snapshot?.bountyDay===cardDay())tierOdds();
     if(changed && tooltipTarget && !find("tip").hidden){
       const item=collectible(tooltipTarget.dataset.uvId);
       if(item)find("dropinfo").textContent=dropInfo(item);
@@ -15100,7 +15956,7 @@ void main(){
     if(view && !view.comparing && !opening)paintInspectPrice();
     // Keep Inspect, its open stats and the binder intact during both hourly
     // updates and individual trade replies. Only re-sort visible lists.
-    const current=quoteOnly && snapshot?.bountyDay===bountyDay()?snapshot:inventory(collectionReceipts());
+    const current=quoteOnly && snapshot?.bountyDay===cardDay()?snapshot:inventory(collectionReceipts());
     if(current===snapshot || (!force && snapshot && current.bountyDay===snapshot.bountyDay && current.standardBought===snapshot.standardBought && sameFunds(current.funds,snapshot.funds) && current.sealed===snapshot.sealed && current.next===snapshot.next &&
         current.counts.size===snapshot.counts.size && current.foils===snapshot.foils && current.spares===snapshot.spares &&
         [...current.counts].every(([id,c])=>c.copies===snapshot.counts.get(id)?.copies && c.foil===snapshot.counts.get(id)?.foil && c.versions===snapshot.counts.get(id)?.versions))){

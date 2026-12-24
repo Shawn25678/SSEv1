@@ -25,14 +25,31 @@ foreach ($name in 'index.html','overlay.html','overlay.css','styles.css','shared
 foreach ($name in 'Inter-Bold.ttf','Inter-Regular.ttf','LICENSE.txt') {
     $embedded.Add("www.fonts.$name","$root/fonts/$name")
 }
-# The game's own Arbiter model stays outside the source. A release holds it only
-# when -GameModel names the approved file.
-if (Test-Path "$root/rank-coins/raid-arbiter-model.js") { throw 'Keep the game model out of the source folder.' }
+# The game's own models and icons stay outside the source. A release holds them only
+# when -GameModel names the folder with the approved files.
+if (Test-Path "$root/rank-coins/raid-*-model.js") { throw 'Keep the game models out of the source folder.' }
+$approved = @{
+    'atziri.jpg' = 'adcf7ab1dd826a24017b196133085457170e976b934d284ae03951b15431e6de'
+    'debuff-bleed.webp' = 'b2ee26a43909c45692f6239460394e2b88db1bd7a4f2cc98d3d42b4f14d46df7'
+    'debuff-broken.webp' = '242f0c0644b521265a9826f22307debe2f384b89e5d10052aa1cacada8987d9c'
+    'debuff-chaos.webp' = '372a77c7fc17018a7b9757d0b0841eb0569c44f2e142a2a975945926ec63a79a'
+    'debuff-cold.webp' = '037ecd286a559bb4afb2a00249ab72110cf087789c575bdc00fb2ae6ce5a670e'
+    'debuff-fire.webp' = 'a5a3c85dca4ab9ff6cf72d9c40127863b6e2b1f762b2eb0cb24cc8c199990312'
+    'debuff-frozen.webp' = 'fc1aad1d318f2c1a7c648757994179c77c5ad24d34493aa1aff32540b800676b'
+    'debuff-lightning.webp' = '25a84fc1d16750c8adcc41d366e0690d1b15630f6a1f45337226258f665f9b41'
+    'debuff-poison.webp' = 'f9bab0945dcfd76d575a8f522378d02cbc989bd479612ec0caae32682e8c0ac6'
+    'debuff-stun.webp' = 'ad5d94a7c610254b73cbe5c330ad6d8472edea6fe096bce3a594d5b9fbf310e9'
+    'raid-arbiter-model.js' = 'f2b91c3526be8687ba29dacb9cefcbf8c561cdaf850f2d36b4557c8945093664'
+    'raid-atziri-model.js' = '0e5a3345c1062df018f9b55cb2377f68d009e68d9c9d694601bfdd51e53ed74d'
+}
 $extra = 0
 if ($GameModel) {
-    if ((Get-FileHash -LiteralPath $GameModel).Hash -ne 'f2b91c3526be8687ba29dacb9cefcbf8c561cdaf850f2d36b4557c8945093664') { throw 'This is not the approved game model.' }
-    $embedded.Add('www.rank-coins.raid-arbiter-model.js',(Get-Item -LiteralPath $GameModel).FullName)
-    $extra = 1
+    foreach ($name in $approved.Keys) {
+        $file = Get-Item -LiteralPath (Join-Path $GameModel $name)
+        if ((Get-FileHash -LiteralPath $file).Hash -ne $approved[$name]) { throw "This is not the approved game file: $name" }
+        $embedded.Add($(if ($name -like '*.js') { "www.rank-coins.$name" } else { "www.art.$name" }),$file.FullName)
+    }
+    $extra = $approved.Count
 }
 foreach ($file in Get-ChildItem "$root/rank-coins" -Filter '*.js' -File) {
     if ($file.Name -ne 'die.js') { $embedded.Add("www.rank-coins.$($file.Name)",$file.FullName) }
@@ -58,7 +75,7 @@ foreach ($file in Get-ChildItem "$root/art" -File) {
         $embedded.Add("www.art.$name",$file.FullName)
     }
 }
-if ($external.Count -ne 74 -or $embedded.Count -ne 626 + $extra) { throw 'Review changed resource inventory against the release inputs.' }
+if ($external.Count -ne 134 -or $embedded.Count -ne 628 + $extra) { throw 'Review changed resource inventory against the release inputs.' }
 if ($Unpacked) {
     foreach ($file in Get-ChildItem -LiteralPath $payload -File -Recurse -Force) {
         $relative = [IO.Path]::GetRelativePath($payload,$file.FullName).Replace('\','/')
@@ -76,13 +93,13 @@ foreach ($path in $external.Keys) {
 $assembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes((Get-Item "$BuildDirectory/StillSaneExile.dll").FullName))
 # A release preserves the complete embedded backup as well as installed artwork.
 # Local -p:ExcludeArt=true test builds have only the essential subset.
-if ($assembly.GetManifestResourceNames().Length -ne 626 + $extra -or !$Unpacked) {
+if ($assembly.GetManifestResourceNames().Length -ne 628 + $extra -or !$Unpacked) {
     foreach ($path in $external.Keys) {
         $embedded['www.art.'+$path.Substring(4)]=$external[$path]
     }
-    if ($embedded.Count -ne 684 + $extra) { throw 'Review the full artwork backup inventory.' }
+    if ($embedded.Count -ne 746 + $extra) { throw 'Review the full artwork backup inventory.' }
 }
-if (!$GameModel -and $assembly.GetManifestResourceNames() -match 'raid-arbiter-model') { throw 'This build holds the game model, but the release was not approved for it.' }
+if (!$GameModel -and $assembly.GetManifestResourceNames() -match 'raid-(arbiter|atziri)-model') { throw 'This build holds the game model, but the release was not approved for it.' }
 if ($assembly.GetManifestResourceNames().Length -ne $embedded.Count) { throw 'Unexpected embedded resource count.' }
 foreach ($name in $embedded.Keys) {
     $stream = $assembly.GetManifestResourceStream($name)

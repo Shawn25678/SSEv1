@@ -1,6 +1,6 @@
 // Run from SSE with node tools/test-poe2-raid.cjs. No profile, network or game needed.
 const assert=require("node:assert/strict");
-const fs=require("node:fs"),vm=require("node:vm"),{randomInt}=require("node:crypto");
+const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm"),{randomInt}=require("node:crypto");
 const read=file=>fs.readFileSync(file,"utf8");
 const {sse:app,vaultRules}=require("./page-source.cjs"),vault=read("unique-vault-logic.js")+"\n"+read("unique-vault.js");
 let ahead=0,saved,fail=false,saves=0,ask=async()=>{throw Error("offline");};
@@ -23,10 +23,10 @@ for(const name of ["function esc(value)","function activeGame()"]){
   vm.runInContext(app.slice(at,app.indexOf("\n}",at)+2),ctx);
 }
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
-  "loadCatalog();syncMarket();window.t={orbKnown:orb=>!!currency(orb),goingIn,bringPacks,setLobby(v){lobby=v},dayLimit(n){const had=dailyBoss.you.packsLeft;dailyBoss.you.packsLeft=n;return had},payBonus,countingPacks,bonusLeft,extraLeft,myTree,mySockets,savedSockets,saveSockets,putJewel,takeBag,gemName,gemStats,raidPassives,effectsOf,freePoints,packCounts,treeMove,readAllies,keepName,nameless,packs,packFor,packUnavailable,inventory,collectionReceipts,collectPack,collectPacks,openedCards,bossAway,readBoss,sendRaid,joinBoss,claimBosses,visitBoss,raidParty,raidPlan,cardHit,raidOutcome,lobbyBoss,cleanRaidName,refundOffers,currencyPack,savedFinish};"),ctx);
+  "loadCatalog();syncMarket();window.t={takeStrikes,orbKnown:orb=>!!currency(orb),goingIn,bringPacks,setLobby(v){lobby=v},dayLimit(n){const had=dailyBoss.you.packsLeft;dailyBoss.you.packsLeft=n;return had},payBonus,countingPacks,bonusLeft,extraLeft,myTree,mySockets,savedSockets,saveSockets,putJewel,takeBag,gemName,gemStats,raidPassives,effectsOf,freePoints,packCounts,treeMove,readAllies,keepName,nameless,packs,packFor,packUnavailable,inventory,collectionReceipts,collectPack,collectPacks,openedCards,bossAway,readBoss,sendRaid,joinBoss,claimBosses,visitBoss,raidParty,raidPlan,cardHit,raidOutcome,lobbyBoss,cleanRaidName,refundOffers,currencyPack,savedFinish};"),ctx);
 const t=ctx.window.t,L=ctx.window.SSECardLogic;
 
-assert.deepEqual(plain(L.RAID_BOSSES.map(b=>[b.id,b.loot])),[["arbiter",{divine:2}]]);
+assert.deepEqual(plain(L.RAID_BOSSES.map(b=>[b.id,b.loot])),[["arbiter",{divine:2}],["atziri",{divine:2}]]);
 
 // --- hits: foils count more, dearer packs hit harder
 assert.deepEqual([0,1,2,3,4].map(rank=>L.raidHit(rank,"standard")),[5,15,50,50,50]);
@@ -71,7 +71,7 @@ for(const p of t.packs){
 // --- the boss of the day. This stands in for the server and counts like it.
 (async()=>{
   const day="2026-12-22",server={health:20000,left:9000,seen:new Map(),party:[],rewards:[],lose:0,calls:[]};
-  const look=()=>({...(server.profile?{profile:server.profile}:{}),day,boss:"arbiter",health:server.health,left:server.left,beaten:!server.left,now:1,ends:9e6,players:2,you:{damage:0,packsLeft:400,...("xp" in server?{xp:server.xp}:{})},top:[],party:server.party,rewards:server.rewards,...(server.won?{won:server.won,loot:server.loot}:{})});
+  const look=()=>({...(server.profile?{profile:server.profile}:{}),...(server.elements?{elements:3}:{}),day,boss:"arbiter",health:server.health,left:server.left,beaten:!server.left,now:1,ends:9e6,players:2,you:{damage:0,packsLeft:400,...("xp" in server?{xp:server.xp}:{})},top:[],party:server.party,rewards:server.rewards,...(server.won?{won:server.won,loot:server.loot}:{})});
   ask=async({type,action,body})=>{
     assert.equal(type,"poe2-raid");
     server.calls.push({action,body});
@@ -123,7 +123,7 @@ for(const p of t.packs){
   // A lost answer: nothing is claimed as won, and the next visit settles it once.
   server.lose=1;await t.joinBoss(raid);
   assert.equal(raid.sent,false);assert.equal(raid.killed,false);assert.match(t.raidOutcome(raid).title,/saved/);
-  assert.match(t.bossAway(),/on its way/);
+  assert.match(t.bossAway(),/still being sent/);
   assert(ctx.state.poe2Cards.dailyRaid);
   assert.equal(server.left,9000-raid.damage,"The server's sum and the game's agree");
   await t.visitBoss();
@@ -131,7 +131,7 @@ for(const p of t.packs){
   assert(!ctx.state.poe2Cards.dailyRaid);
   const sent=server.calls.filter(c=>c.action==="raid").map(c=>c.body);
   assert.deepEqual(sent[0],sent[1]);
-  assert.deepEqual(Object.keys(sent[0]).sort(),["best","id","name","packs","seconds"],"Nothing else leaves the PC");
+  assert.deepEqual(Object.keys(sent[0]).sort(),["best","id","name","packs","seconds","stars","strikes"],"Nothing else leaves the PC");
   {
     // For the leaderboard: the dearest card as it was opened, and the throw's length.
     const pulled=opened.flatMap(p=>p.cards),[item,finish,worth]=sent[0].best;
@@ -154,6 +154,34 @@ for(const p of t.packs){
   const pulls=more.flatMap(p=>p.cards.map((card,index)=>({card,item:ctx.window.SSEUniqueCatalog[0],rank:0,worth:0,origin:{pack:p,index}})));
   const plan=t.raidPlan(pulls,next);
   assert.equal(plan.kill,false);assert(plan.throws.at(-1).final);assert.equal(plan.throws.reduce((n,x)=>n+x.damage,0),next.damage);
+  // Full element bars: the fight shows the cards in the order the server
+  // counted, and what the bars made of each one.
+  {
+    const {boxes,stars}=next.order;
+    assert.deepEqual(plain(server.calls.filter(c=>c.action==="raid").at(-1).body.stars),plain(stars));
+    const size=boxes.map(box=>t.openedCards(box).length),order=plain(L.fightOrder(size,stars)),effects=[["lightning",.2,.2+1/6],["fire",.5,.5+1/6],["cold",.7,.7+1/6]];
+    const hits=order.map(([p,i])=>{const pack=more.find(m=>m.opened===boxes[p]);return {damage:pack.hits[i].damage,crit:!!pack.hits[i].crit,times:pack.rule?.times || 2};});
+    const made=plain(L.barHits(hits,effects)),damage=made.reduce((n,h)=>n+h.damage,0);
+    const {throws}=t.raidPlan(pulls,{...next,damage,bars:{steps:{},effects}});
+    assert(damage>next.damage && throws.length<=124);assert.equal(throws.reduce((n,x)=>n+x.damage,0),damage);
+    assert(throws.every((x,k)=>x.moment>(throws[k-1]?.moment ?? 0)),"In order");
+    assert.equal(throws.filter(x=>x.star).length,stars.length);assert(throws.at(-1).final && throws.at(-1).star);
+    const melted=throws.filter(x=>x.melt);assert(melted.length && melted.every(x=>x.moment>.5 && x.moment<=.5+1/6));
+    assert(throws.some(x=>x.charge) && throws.filter(x=>x.charge).every(x=>x.crit && x.moment>.2));
+    // Down for a while: those cards do plain damage, unless a friend helped.
+    const bare=order.map(([p,i])=>{const pack=more.find(m=>m.opened===boxes[p]);return t.cardHit(pack.cards[i],pack.product);});
+    const waits=[[.4,.525]],late=plain(L.barHits(hits.map((h,k)=>({...h,bare:bare[k]})),effects,waits)),total=late.reduce((n,h)=>n+h.damage,0);
+    const foe={stun:{steps:[0,50,"x",130,20],on:[[.2,.27,1],[.6,.67],["a"],[.9,.8]]},strikes:[[.3,.4,"hit"],[.6,.7,"hit"],[.8,.9,"knock"]],you:{most:189,left:[0,0,189],downs:[[.4,.525],[.7,.75,"Bex"]]}};
+    const again={...next,bars:{steps:{},effects}};
+    t.takeStrikes(again,foe,{damage:total,kinds:[["standard",total]]});
+    assert.deepEqual(plain(again.foe.you.downs),[{at:.4,until:.525},{at:.7,until:.75,by:"Bex"}]);assert.equal(again.damage,total);
+    assert.deepEqual(plain(again.foe.stun),{steps:[0,50,20],on:[{from:.2,to:.27,crush:true},{from:.6,to:.67}]},"Only what makes sense");
+    const down=t.raidPlan(pulls,again).throws,held=down.filter(x=>x.wait);
+    assert.equal(down.reduce((n,x)=>n+x.damage,0),total,"What the server counted");
+    assert(held.length && held.every(x=>x.moment>.4 && x.moment<=.525 && !x.crit && !x.charge && !x.melt));
+    // Nothing usable, or nothing at all, leaves the fight as it was.
+    for(const bad of [undefined,{},{strikes:foe.strikes},{...foe,strikes:[[.5,.4,"hit"]]},{...foe,you:{most:0,left:[],downs:[]}}]){const old={...next};t.takeStrikes(old,bad,{damage:1,kinds:[]});assert.equal(old.foe,null);assert.equal(old.damage,next.damage);}
+  }
   // What each friend in a live party adds. Pack odds have no part in it.
   {
     const never=()=>.999,always=()=>0,bonus=(others,pay,opened,random)=>{const rows=Object.entries(opened).flatMap(([id,n])=>Array.from({length:n},(_,i)=>({id,pay:i?0:pay})));const {exalts,packs}=plain(L.partyBonus(others,rows,random));return {exalts,packs};};
@@ -224,30 +252,45 @@ for(const p of t.packs){
     const bonus=more=>({pay:0,luck:0,divines:0,jackpot:0,dice:0,critEx:0,...more});
     const every=kinds.flatMap(id=>plain(L.RAID_TREES[id].nodes.map(n=>n.id)));
     assert.deepEqual([...kinds].sort(),plain(t.packs.map(p=>p.id)).filter(id=>id!=="jester").sort(),"Every pack but the 67 Pack has a branch");
-    assert.equal(new Set(every).size,36);assert.equal(plain(L.TREE_LINKS).length,49);
-    assert.equal(read(every).length,33,"33 points for 36 passives");assert.deepEqual(plain(L.readTree(every)).sort(),[...every].sort());
+    assert.equal(new Set(every).size,42);assert.equal(plain(L.TREE_LINKS).length,84);
+    assert.equal(read(every).length,33,"33 points for 42 passives");assert.deepEqual(plain(L.readTree(every)).sort(),[...every].sort());
     // From one branch into the next, without going back to the start.
     const [one,two]=kinds;
     assert.deepEqual(read([one+1,one+4,one+5,two+3,two+6]),[one+1,one+4,one+5,two+3,two+6]);
     assert.deepEqual(read([one+1,one+4,two+3,two+6]),[one+1,one+4],"A gap ends the path");
     assert.deepEqual(read([kinds.at(-1)+1,kinds.at(-1)+4,kinds.at(-1)+5,one+3]).length,4,"The last branch meets the first");
     assert.deepEqual([read(["mirror1","mirror2"],1),read(["mirror1"],0)],[["mirror1"],[]],"No more than the points");
+    const damageOf=(id,tree,counts={[id]:1})=>{const rule=L.raidRule(id,tree,counts);return rule && Object.fromEntries(Object.entries(plain(rule)).filter(([k,v])=>v!==(k==="times"?2:0)));};
+    // The general passives: for every pack, each with its own icon.
+    for(const node of [...kinds.flatMap(id=>plain(L.RAID_TREES[id].nodes)),...plain(L.GENERAL)])if(node.more)assert(node.text.includes("first "+L.BONUS_PACKS+" packs"),node.name);
+    assert.deepEqual(plain(L.GENERAL).map(n=>n.id),Array.from({length:17},(_,i)=>"any"+(i+1)));
+    for(const node of plain(L.GENERAL)){
+      assert(node.text.endsWith(".") && fs.existsSync(path.join(__dirname,"../art/passive-"+node.id+".webp")),node.name);
+      for(const key of ["crit","stun","life","pay","twice","power","holo","big","focus","savage","prime","luck","armour","more"])
+        if(node[key])assert(new RegExp("\\b"+node[key]+"\\b").test(node.text),node.name+" "+key);
+      assert(plain(L.TREE_LINKS).filter(link=>link.includes(node.id)).length>=1,node.name+" can be reached");
+    }
+    for(const id of [...kinds,"jester"])assert.deepEqual([damageOf(id,["any1","any5","any6"]),damageOf(id,["any3"]),plain(L.raidBonus(2,id,["any4","any12","any14"]))],[{crit:5,twice:5,power:8},null,bonus({pay:70,luck:5})],id);
+    assert.deepEqual(read(["any1","any2","any6"]),["any1","any2"]);assert.deepEqual(read([one+1,one+4,one+5,"any6",one+6]).length,5,"The outer ones link two passives");
     for(const id of kinds){
       const {nodes}=L.RAID_TREES[id],ids=plain(nodes.map(n=>n.id));
-      assert.equal(nodes.length,6);
+      assert.equal(nodes.length,7);assert.deepEqual(plain(nodes.map(n=>!!n.element)),[0,0,0,0,0,0,1].map(Boolean),"The element is the last one");
+      assert.deepEqual(read([id+7,id+6,id+5,id+4,id+1]).length,5);assert.deepEqual(read([id+7,id+5,id+4,id+1]).length,3,"Only the last one leads to it");
       assert.deepEqual(read([id+6,id+5,id+4,id+1]),[id+1,id+4,id+5,id+6],"Either side leads to the last one");
       assert.deepEqual(read([id+6,id+3,id+1]),[id+1]);
-      for(const node of nodes)assert(node.text.endsWith(".") && t.orbKnown(node.orb),id+" "+node.name);
+      for(const node of nodes)assert(node.text.endsWith(".") && fs.existsSync(path.join(__dirname,"../art/passive-"+node.id+".webp")),id+" "+node.name);
       // Another pack's passives never touch this one.
-      const others=kinds.filter(k=>k!==id).flatMap(k=>plain(L.RAID_TREES[k].nodes.map(n=>n.id)));
+      const others=kinds.filter(k=>k!==id).flatMap(k=>plain(L.RAID_TREES[k].nodes.filter(n=>!n.element).map(n=>n.id)));
+      // Except an element: that one is for every pack.
+      for(const k of kinds)assert.deepEqual(damageOf(id,[k+7]),{[L.RAID_TREES[k].nodes[6].element]:L.RAID_TREES[k].nodes[6][L.RAID_TREES[k].nodes[6].element]});
       assert.equal(L.raidRule(id,others,{[id]:50}),null);assert.deepEqual(plain(L.raidBonus(2,id,others)),bonus({pay:40,luck:4}));
       // The numbers in the texts are the numbers that count.
-      for(const node of nodes)for(const key of ["twice","crit","mixed","echo","jackpot","luck","pay","shock","swarm","more","critEx","dice","moon"])
+      for(const node of nodes)for(const key of ["twice","crit","mixed","echo","jackpot","luck","pay","shock","swarm","more","critEx","dice","moon","poison","cold","fire","lightning","chaos"])
         if(node[key])assert(new RegExp("\\b"+Math.abs(node[key])+"\\b").test(node.text),node.name+" "+key);
     }
     for(const bad of ["standard1",undefined,null,["x",null,"jester1","start"]])assert.deepEqual(read(bad),[]);
     // Card by card: 1 is a Standard card, 2 a Holofoil, 3 a biggest hit.
-    const cards=(...levels)=>levels.map((level,i)=>({name:"c"+i,finish:0,level})),unused={crit:0,times:2,lucky:0,sure:0,twice:0,ramp:0,swarm:0,shock:0,moon:0,echo:0,big:0,holo:0,opener:0,finisher:0,chain:0,triple:0,power:0};
+    const cards=(...levels)=>levels.map((level,i)=>({name:"c"+i,finish:0,level})),unused={crit:0,times:2,lucky:0,sure:0,twice:0,ramp:0,swarm:0,shock:0,moon:0,echo:0,big:0,holo:0,opener:0,finisher:0,chain:0,triple:0,power:0,poison:0,cold:0,fire:0,lightning:0,chaos:0,bleed:0,savage:0};
     const hits=(id,list,rule)=>plain(L.packHits("raid",id,list,rule && {...unused,...rule})).map(h=>h.damage);
     assert.deepEqual([hits("standard",cards(1,2,3)),hits("mirror",cards(1,2,3))],[[5,15,50],[375,1125,3750]]);
     assert.deepEqual([hits("standard",cards(1,2,3),{crit:100}),hits("cow",cards(1,2,3),{crit:100,times:3}),hits("eclipse",cards(1,2,3),{sure:1,times:3}),hits("mirror",cards(1),{crit:100,times:4})],[[10,30,100],[15,45,150],[5,15,150],[1500]]);
@@ -256,6 +299,29 @@ for(const p of t.packs){
     // What jewels add: each special stat by itself.
     assert.deepEqual([hits("standard",cards(1,2,3),{power:40}),hits("standard",cards(1,2,3),{big:5,holo:2}),hits("standard",cards(1,1,1),{opener:1}),hits("standard",cards(1,1,1),{finisher:1}),
       hits("standard",cards(1,1,1),{opener:1,chain:1}),hits("standard",cards(1),{twice:100,triple:1})],[[7,21,70],[5,17,55],[10,5,5],[5,5,15],[10,10,5],[15]]);
+    // Elements: what each one leaves for the next cards of its pack.
+    // Each card is physical or one of your elements, and only does what that one does.
+    const ones=n=>cards(...Array(n).fill(1)),does={poison:50,cold:30,fire:40,lightning:20,chaos:20,bleed:1};
+    for(const taken of [...Object.keys(does).map(key=>[key]),Object.keys(does)]){
+      const rule={...unused,crit:20,...Object.fromEntries(taken.map(key=>[key,does[key]]))},count={},cast={};let all=0;
+      for(let i=0;i<500;i++){
+        let venom=0,ice=0,wounds=0,withered=0;
+        for(const h of plain(L.packHits("raid"+i,kinds[i%4],ones(11),rule))){
+          const e=h.element || "",base=5+venom*2+(wounds?10:0)+(e==="lightning" && h.cast?10:0);
+          assert.equal(h.damage,Math.floor(base*(h.crit?2:1)*(ice?1.5:1)*(h.crit && e==="fire"?1.4:1)*(1+.2*withered)+1e-6),taken+" "+JSON.stringify(h));
+          if(e==="fire" || e==="bleed")assert.equal(!!h.cast,!!h.crit);if(e==="chaos")assert(h.cast);if(!e)assert(!h.cast);
+          if(ice)ice--;if(wounds)wounds--;
+          if(e==="chaos")withered++;if(h.cast && e==="poison")venom++;if(h.cast && e==="cold")ice=3;if(h.cast && e==="bleed")wounds=4;
+          all++;count[e]=(count[e] || 0)+1;if(h.cast)cast[e]=(cast[e] || 0)+1;
+        }
+      }
+      for(const e of ["",...taken]){
+        assert(Math.abs(count[e]/all-1/(taken.length+1))<.03,(e || "physical")+" "+count[e]/all);
+        if(["poison","cold","lightning"].includes(e))assert(Math.abs(cast[e]/count[e]-does[e]/100)<.08,e+" "+cast[e]/count[e]);
+      }
+    }
+    // Savage Crits.
+    assert.deepEqual(hits("standard",cards(1,1),{opener:1,savage:15}),[11,5]);
     const power=(stats,counts)=>L.raidRule("standard",[],counts,[{stats}])?.power || 0;
     assert.deepEqual([power({pure:25},{standard:9}),power({pure:25},{standard:9,cow:1}),power({rainbow:40},{standard:9,cow:1,mirror:1}),power({rainbow:40},{standard:9,cow:1,mirror:1,eclipse:1}),power({small:50},{standard:5}),power({small:50},{standard:5,cow:1})],[25,0,0,40,50,0]);
     const vampire=L.finishes.findIndex(f=>f.id==="vampire");
@@ -301,9 +367,17 @@ for(const p of t.packs){
     assert.match(t.treeMove("standard2").why,/Next point: level 11\./);assert.match(t.treeMove("eclipse6").why,/next to it first/);
     server.xp=atPoints(4);await t.visitBoss();
     assert.equal(t.freePoints(),1);assert.deepEqual(plain(t.treeMove("celestial3")),{label:"Take",nodes:["standard1","standard4","standard5","celestial3"]},"An Exalt passive, reached through Standard");
-    server.xp=1e6;await t.visitBoss();ctx.state.poe2Cards.raidTree.nodes=read(every);
+    server.elements=true;server.xp=1e6;await t.visitBoss();ctx.state.poe2Cards.raidTree.nodes=read(every);
     assert.match(t.treeMove(every.find(id=>!read(every).includes(id))).why,/All your points are used/);
     server.xp=atPoints(3);await t.visitBoss();ctx.state.poe2Cards.raidTree.nodes=["standard1","standard4","standard5"];
+    // Until the raid server knows the elements, they can't be taken and don't count.
+    {
+      const deep=["standard1","standard4","standard5","standard6","standard7"];
+      server.xp=atPoints(6);server.elements=false;await t.visitBoss();ctx.state.poe2Cards.raidTree.nodes=deep;
+      assert.deepEqual(plain(t.myTree()),deep.slice(0,4));assert.match(t.treeMove("standard7").why,/next raid server update/);
+      server.elements=true;await t.visitBoss();assert.deepEqual(plain(t.myTree()),deep);assert.equal(t.treeMove("standard7").label,"Give back");assert.match(t.treeMove("standard6").why,/behind it first/);
+      server.xp=atPoints(3);await t.visitBoss();ctx.state.poe2Cards.raidTree.nodes=["standard1","standard4","standard5"];
+    }
     // A fight: more damage, no more pay for it, and the bonus on top.
     const some=id=>sealed().filter(b=>t.packFor(b).id===id),sum=list=>list.reduce((n,p)=>n+p.cards.reduce((m,card)=>m+t.cardHit(card,p.product),0),0);
     const mine=t.collectPacks(some("standard").slice(0,3),true),raid=raidOf(mine);
@@ -402,9 +476,9 @@ for(const p of t.packs){
     server.rewards=[];
   }
   // Beaten by someone else a moment earlier: no fight, and the cards are kept.
-  assert.match(t.bossAway(),/has fallen/);
+  assert.match(t.bossAway(),/is beaten/);
   const late=raidOf(t.collectPacks(sealed().slice(0,2),true));await t.joinBoss(late);
-  assert(late.to<=late.from);assert.match(t.raidOutcome(late).title,/already fallen/);
+  assert(late.to<=late.from);assert.match(t.raidOutcome(late).title,/already beaten/);
   // A refused raid waits, but one the server can never take is let go.
   t.collectPacks(sealed().slice(0,1),true);
   for(const [code,waits] of [["packs_used",true],["offline",true],["bad_card",false]]){

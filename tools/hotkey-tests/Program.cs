@@ -71,3 +71,16 @@ if (menus.Hidden) throw new Exception("PoE 1 menu tracking changed");
 menus.SetGame("poe2");
 Check(false, "no stale chat state");
 Console.WriteLine("PASS PoE 2 chat, click dismissal, custom bindings, held keys and PoE 1 isolation.");
+
+// Ctrl+Alt+D is its own shortcut: Ctrl+D and Alt+D go through to the game.
+var keys = new MovementShortcutState();
+var price = new[] { (id: 3, modifiers: 0x4000u | 3u, key: 0x44u) };
+foreach (var (mods, expected) in new[] { (0u, 0), (1u, 0), (2u, 0), (3u, 3), (7u, 0) })
+{
+    var hit = keys.Handle(0x44, true, true, mods, price);
+    if (hit.Action != expected || hit.Block != (expected != 0)) throw new Exception("Ctrl+Alt+D with modifiers " + mods);
+    if (keys.Handle(0x44, true, true, mods, price).Action != 0 && expected != 0) throw new Exception("held key repeats");
+    keys.Handle(0x44, false, true, mods, price);
+}
+if (keys.Handle(0x44, true, false, 3, price).Block) throw new Exception("outside the game");
+Console.WriteLine("PASS Ctrl+Alt price shortcut.");

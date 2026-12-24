@@ -8,7 +8,7 @@ const {sse:app,cards,vaultRules,take}=require("./page-source.cjs"),
   vault=(read("unique-vault-logic.js")+"\n"+read("unique-vault.js"));
 const league="PoE 2";
 let saved,fail=false;
-const ctx=vm.createContext({
+const ctx=vm.createContext({performance,
   cardCacheReady:()=>true,
   window:{},state:{activeGame:"poe2",logs:[]},
   leagueId:()=>league,
@@ -20,8 +20,11 @@ vm.runInContext(vaultRules,ctx);
 const escapeStart=app.indexOf("function esc(value)");
 vm.runInContext(app.slice(escapeStart,app.indexOf("\n}",escapeStart)+2),ctx);
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
- "loadCatalog();window.shop={mostPacks,payout,collectPacks,autoPicks,haulPrints,wheelTicks,tableSound,chanceText,ratePercent,bestCurrencyOdds,pct,wheelPrizes,wheelSlices,spinIndex,claimSpin,dailyPrize,dailyBounties,bountyDay,quoteBounty,occupiedRanges,packRateRow,rateSummary,itemTableFor,rangeChance,refundOffers,acceptRefund,redeemReward,finishPercent,tablePrint,observeRows,holdPack,serial,jesterPack,doubleResin,dropInfo,canPull,nextPack,highDrop,burstStrength,burstColours,cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,packCaption,packDescription,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,stashTiles,stashEntries,stashStacks,pileWrappers,grantReward,get market(){return market}};"),ctx);
+ "loadCatalog();window.shop={pricePacks,packWorth,anyOf,roundPrice,learnTime,realNow,cardDay,nextBox,paintsOffline:()=>packUnavailable(booster,inventory([])),mostPacks,payout,collectPacks,autoPicks,haulPrints,wheelTicks,tableSound,chanceText,ratePercent,bestCurrencyOdds,pct,wheelPrizes,wheelSlices,spinIndex,claimSpin,dailyPrize,dailyBounties,bountyDay,quoteBounty,occupiedRanges,packRateRow,rateSummary,itemTableFor,rangeChance,refundOffers,acceptRefund,redeemReward,finishPercent,tablePrint,observeRows,holdPack,serial,jesterPack,doubleResin,dropInfo,canPull,nextPack,highDrop,burstStrength,burstColours,cueTier,pullCue,topAlert,currencyChime,nextMonday,boxSavings,bonusUnits,spareRows,mirrorPack,currencyPack,currencyPackOdds,packUnavailable,faceRank,faceName,specialOnly,packs,offers,booster,inventory,saleLimit,readBinder,quoteSale,sellCards,buyPack,collectPack,packCards,tradeCopies,tradeTable,reward,syncMarket,pool,offerFor,packFor,currencies,currencyCard,currencyRates,currencyOdds,SCALE,units,paymentFor,exchangeQuote,quoteAll,commitExchange,bundleCount,exchangeBundle,maxBundles,numberText,amountText,fundsText,money,exchangeRateText,advanceCarton,foilPlate,packOdds,packCaption,packDescription,cardFoot,cartonArt,displayBox,usesTrade,filteredSlots,orderStacks,cardPriceLine,stashTiles,stashEntries,stashStacks,pileWrappers,grantReward,get market(){return market}};"),ctx);
 const t=ctx.window.shop;
+// Before SSE has been online there is no real time, so nothing daily is given.
+assert.equal(t.cardDay(),undefined);
+t.learnTime(Date.now());
 // Drawing the shelf must work with just Image, without creating a canvas or WebGL context.
 {
   ctx.Image=class {};
@@ -551,7 +554,7 @@ assert.equal(quotePack("standard").cost,185*SCALE);
     log(day,{type:"booster",inside:"standard",cost:13*SCALE,unit:"divine"})];
   const cost=at=>paymentFor(t.packs[0],t.inventory(receipts,+at)).cost;
   assert.equal(cost(day),100*SCALE);
-  receipts.push(log(+midnight-1,paidPack));
+  receipts.push(log(+midnight-1,{...paidPack,dealDay:undefined}));
   assert.equal(cost(+midnight-1),185*SCALE);
   assert.equal(cost(midnight),100*SCALE);
   assert.equal(t.inventory(receipts,+midnight).funds.exalted,(1500-285)*SCALE);
@@ -1491,8 +1494,8 @@ assert.equal(pick(1,"binder").last,1);
 
   const {mirrorPack,currencyPack}=t;
   assert.deepEqual(Array.from(t.offers,p=>p.id),["standard","celestial","eclipse","currency","mirror","cow","booster"]);
-  assert.deepEqual(Array.from(t.market.mirror.items.keys()).sort(),["Briarpatch","Greentusk","Loreweave"]);
-  assert.deepEqual(Array.from(t.market.mirror.specials.keys()),["Headhunter"]);
+  assert.deepEqual(Array.from(t.market.mirror.items.keys()).sort(),["Blackbraid","Briarpatch","Greentusk","Loreweave"]);
+  assert.deepEqual(Array.from(t.market.mirror.specials.keys()).sort(),["Headhunter","Temporalis"]);
   // Enumerate both draws independently. Equal prices keep the first card.
   const normal=t.market,better=normal.bestOfTwo,triple=normal.bestOfThree;
   for(const table of [better,triple]){
@@ -1662,7 +1665,7 @@ assert.equal(pick(1,"binder").last,1);
     assert(Math.abs(cue.at(-1))<.001);
   }
   const wrapper=decodeURIComponent(t.foilPlate(mirrorPack));
-  assert(wrapper.includes(">5</tspan> CARDS") && wrapper.includes(">4 item cards</text>") && wrapper.includes("5 Div+ before foil"));
+  assert(wrapper.includes(">5</tspan> CARDS") && wrapper.includes(">4 item cards</text>") && wrapper.includes("3 Div+ before foil · No repeats"));
   const mirrorFace=decodeURIComponent(t.foilPlate(mirrorPack,"data:image/webp;base64,A"));
   assert(mirrorFace.includes('fill="url(#deep)"') && mirrorFace.includes('href="data:image/webp;base64,A"'));
   assert(!mirrorFace.includes('mask="url(#behind)"'));
@@ -1678,17 +1681,19 @@ assert.equal(pick(1,"binder").last,1);
   assert.equal(top.at(-1).item,"Headhunter");
   assert.equal(top.at(-1).finish,"gold");
   assert(Math.abs(chances[4]-.81/100000)<1e-15);
-  assert.equal(t.packCards(4121025000+exclusive.indexOf("Temporalis"),mirrorPack).at(-1).finish,"holo");
   for(let i=0;i<500;i++){
     const items=t.packCards((i*9073341)>>>0,mirrorPack,chances);
     assert.equal(items.length,4);
     for(const [slot,card] of items.entries()){
       const special=card.finish==="gold";
       assert(card.foil && (special || card.finish==="holo"));
-      const pool=t.market.mirror;
+      const pool=t.market.mirror,before=items.slice(0,slot).map(c=>c.item);
       const row=(special?pool.specials:pool.items).get(card.item);
-      assert(row.divine>=5);
-      const probability=special ? .81/100000 : (1-.81/100000)*row.weight/pool.total;
+      assert(row.divine>=3);
+      // Never the same item twice, and the chance says what was still in there.
+      assert(!before.includes(card.item));
+      const left=[...pool.items].filter(([id])=>!before.includes(id)).reduce((n,[,r])=>n+r.weight,0),specials=[...pool.specials.keys()].filter(id=>!before.includes(id)).length;
+      const probability=special ? .81/100000 : (1-specials*.81/100000)*row.weight/left;
       assert(Math.abs(probability-chances[slot+1])<1e-12);
     }
   }
@@ -1897,6 +1902,65 @@ console.log("PASS currency chimes, quantities, pull receipts, value-weighted tra
   reload();assert(!t.claimSpin());
   assert.equal(stock().loosePacks.length,0);
   assert.equal(t.dailyPrize().type,"mirror");
+}
+
+// Daily and weekly extras follow the real time. Neither the Windows clock nor
+// another time zone brings the next one early, and offline they wait.
+{
+  const HOUR=3600000,zone=process.env.TZ,RealDate=vm.runInContext("Date",ctx),before=ctx.state,random=ctx.crypto.getRandomValues;
+  const at=(y,m,d,h=0,min=0)=>+new Date(y,m,d,h,min);
+  const fresh=()=>{ctx.state={activeGame:"poe2",poe2CardsEnabled:true,logs:[],poe2Cards:{rewardClaims:[{id:"0".repeat(64),divines:900,exalts:9000}]}};};
+  const spin=()=>!!t.claimSpin(),first=()=>paymentFor(t.packs[0],stock()).cost===100*SCALE;
+  const buy=product=>{const pay=paymentFor(product,stock());return !!pay && t.buyPack(product.id,pay);};
+  const windows=ms=>{ctx.Date=ms?class extends RealDate{constructor(...a){super(...(a.length?a:[ms]));}static now(){return ms;}}:RealDate;};
+  process.env.TZ="America/Denver";
+  fresh();t.learnTime(at(2026,2,3,20));
+  assert(stock().funds.divine>0);
+  assert(spin());assert(first() && buy(t.packs[0]));assert(!first());assert(buy(t.booster));
+  assert.equal(stock().boxReset,at(2026,2,9));
+  // The Windows clock a day, a week and a year ahead, and a week back.
+  for(const days of [1,7,365,-7]){
+    windows(at(2026,2,3,20)+days*24*HOUR);
+    assert(!spin());assert(!first());assert(!buy(t.booster));reload();assert(!spin());
+  }
+  windows();
+  // The next real day brings the spin and the deal, not the weekly box.
+  t.learnTime(at(2026,2,4,0,1));assert(first());assert(spin());assert(!spin());assert(!buy(t.booster));
+  // Every time zone in turn, all day long: still one spin a day.
+  fresh();
+  const zones=["Pacific/Kiritimati","Asia/Tokyo","Europe/Berlin","UTC","America/Denver","Pacific/Pago_Pago","Asia/Kolkata"];
+  let spins=0,deals=0,boxes=0;const start=Date.UTC(2026,2,2,12);
+  for(let h=0;h<24*21;h+=2)for(const name of zones){
+    process.env.TZ=name;t.learnTime(start+h*HOUR);
+    if(spin())spins++;
+    if(first() && buy(t.packs[0]))deals++;
+    if(buy(t.booster))boxes++;
+  }
+  assert(spins<=22 && spins>=20,"spins "+spins);assert(deals<=22,"deals "+deals);assert(boxes<=4,"boxes "+boxes);
+  // At home nothing changes: one each day through both changes of the clocks.
+  for(const [name,month] of [["America/Denver",2],["Europe/Berlin",2],["Europe/Berlin",9],["America/Denver",10]]){
+    process.env.TZ=name;fresh();
+    for(let d=1;d<=30;d++){
+      t.learnTime(at(2026,month,d,d%2?0:23,d%2?1:59));
+      assert(first(),name+" "+d);assert(spin(),name+" "+d);assert(buy(t.packs[0]));assert(!spin() && !first());
+      assert.equal(buy(t.booster),d===1 || new Date(2026,month,d).getDay()===1,name+" box "+d);
+    }
+  }
+  // A flight brings one long or short day, never two extras at once.
+  fresh();process.env.TZ="America/Denver";t.learnTime(at(2026,4,5,21));assert(spin());
+  process.env.TZ="Asia/Tokyo";assert(!spin());t.learnTime(at(2026,4,7,8));assert(spin());
+  // A box date from a wrong Windows clock doesn't lock the shelf for years.
+  process.env.TZ="America/Denver";fresh();t.learnTime(at(2026,4,5,9));assert(buy(t.booster));
+  ctx.state.poe2Cards.packs[0].uniqueBox.purchase.nextBoxAt=at(2031,0,1);assert.equal(stock().boxReset,0);assert(buy(t.booster));
+  // Saves from before: today's spin and deal still count as used.
+  fresh();const day=at(2026,4,5);
+  ctx.state.poe2Cards.packs=[{at:at(2026,4,5,8),uniqueBox:{seed:5,purchase:{type:"standard",cost:100*SCALE,unit:"exalted"}}},{at:at(2026,4,5,7),uniqueBox:{seed:6,purchase:{type:"standard",spinDay:day,slice:0}}}];
+  assert(!spin() && !first());t.learnTime(at(2026,4,6,1));assert(first() && spin());
+  // The reward feed's time is only used until the raid server has answered.
+  const now=t.realNow();t.learnTime(now+99*HOUR,false);assert(t.realNow()-now<HOUR);t.learnTime("soon");t.learnTime(NaN);assert(t.realNow()-now<HOUR);
+  if(zone===undefined)delete process.env.TZ;else process.env.TZ=zone;
+  ctx.crypto.getRandomValues=random;ctx.state=before;t.learnTime(Date.now());
+  console.log("PASS the daily spin, first pack deal and weekly box follow the real time, in every time zone.");
 }
 
 // Bounties pay twice the current Standard offer. Only an unfiled copy
@@ -2236,4 +2300,58 @@ void (async()=>{
   assert.equal(asked,2);
   console.log("PASS the raid backup keeps its tear and card flow sounds, plays filter or replaced sounds alone, and retries a slow filter sound.");
 })().catch(error=>{console.error(error);process.exitCode=1;});
+// Pack prices follow the market once a day, slowly, and never without prices.
+{
+  const before=[ctx.state,ctx.prices],DAY=864e5,start=t.cardDay();
+  const cards=[...t.pool.values()].filter(i=>!i.bonus && i!==t.doubleResin);
+  const feed=(times,skip=0)=>{ctx.prices={...market(),fetchedAt:Date.now(),tables:{UniqueArmours:cards.slice(skip).map(({name,base},i)=>({name,baseType:base,divine:times*(i%40===0?6:.02+i%7*.03),listings:40})),Currency:currencyRows()}};t.syncMarket();};
+  const price=id=>t.offers.find(p=>p.id===id).price,saved=()=>ctx.state.poe2Cards.packPrices;
+  const old=Object.fromEntries(t.offers.map(p=>[p.id,p.price]));
+  ctx.state={activeGame:"poe2",logs:[],poe2Cards:{packs:[]}};
+  assert.deepEqual([price("standard"),price("mirror"),t.packs[0].dailyPrice],[185,100,100]);
+  // Too few prices: nothing is set, and nothing is saved.
+  feed(1,cards.length>>1);assert(!t.pricePacks());assert(!saved());
+  feed(1);assert(t.pricePacks());
+  const rate=t.market.exaltedPerDivine,first={...saved().at};
+  for(const p of t.offers){
+    const each=p.price*(p.unit==="divine"?rate:1),part=t.packWorth(p)/first[p.id]/(p.unit==="divine"?rate:1);
+    assert(Math.abs(part-(["currency","booster"].includes(p.id)?.85:.7))<.002,p.id+" "+part);
+    assert(Math.abs(each/(first[p.id]*(p.unit==="divine"?rate:1))-1)<.35,p.id);
+    // What the shop asks for is exactly the price that is shown.
+    if(p.id!=="booster")assert.equal(paymentFor(p,{...stock(),standardBought:true},1).cost,Math.round(p.price*SCALE));
+  }
+  assert(t.packs[0].dailyPrice<t.packs[0].price);
+  // The same day keeps its price, whatever the market does.
+  feed(4);assert(!t.pricePacks());assert.deepEqual({...saved().at},first);
+  // A day later it moves by 15% at most, three days later by three times that.
+  const day=n=>{ctx.state.poe2Cards.packPrices={...saved(),day:start-n*DAY,at:{...first}};};
+  day(1);assert(t.pricePacks());assert(Math.abs(saved().at.standard/first.standard-1.15)<.001);
+  day(3);assert(t.pricePacks());assert(Math.abs(saved().at.standard/first.standard-1.15**3)<.001);
+  feed(.05);day(1);assert(t.pricePacks());assert(Math.abs(saved().at.standard/first.standard-1/1.15)<.001);
+  // Another league starts fresh. A failed save changes nothing.
+  ctx.state.poe2Cards.packPrices={...saved(),league:"Old",day:start};feed(1);
+  fail=true;assert(!t.pricePacks());fail=false;assert.equal(saved().league,"Old");
+  assert(t.pricePacks());assert.deepEqual({...saved().at},first);
+  // Broken numbers in a save fall back to the first prices.
+  for(const bad of [NaN,-1,0,"9",1e9,null]){ctx.state.poe2Cards.packPrices={day:start,at:{standard:bad}};assert.equal(price("standard"),185);}
+  // Old Mirror Packs keep items of 5 Div or more, new ones start at 3.
+  assert.deepEqual([4,.02,.1,3].map(n=>t.anyOf([{weight:n}],4)[0]),[1,1,1,1]);
+  const got=t.anyOf([1,1,2,3,5,8].map(weight=>({weight})),4);
+  assert(Math.abs(got.reduce((a,b)=>a+b,0)-4)<1e-6 && got.every((n,i)=>n<1 && (!i || n>=got[i-1])));
+  const open=rule=>{
+    const worth=new Set();let twice=0;
+    ctx.prices={...market(),fetchedAt:Date.now(),tables:{UniqueArmours:cards.slice(0,9).map(({name,base},i)=>({name,baseType:base,divine:i<4?3.5:6+i,listings:40})),Currency:currencyRows()}};t.syncMarket();
+    for(let seed=1;seed<60;seed++){
+      ctx.state={activeGame:"poe2",logs:[],poe2Cards:{packs:[{at:1,uniqueBox:{seed:seed*7919,purchase:{type:"mirror",...rule}}}]}};
+      const ids=t.collectPack(stock().next ?? stock().queue.get("mirror").next).slice(1).map(c=>c.item);
+      twice+=new Set(ids).size<4;for(const id of ids)worth.add(t.market.items.get(id)?.divine ?? 99);
+    }
+    return [Math.min(...worth),twice>0];
+  };
+  assert.deepEqual(open({}),[10,true]);
+  assert.deepEqual(open({rule:2}),[3.5,false]);
+  [ctx.state,ctx.prices]=before;t.syncMarket();
+  assert.deepEqual(Object.fromEntries(t.offers.map(p=>[p.id,p.price])),old);
+  console.log("PASS pack prices follow the market once a day, by 15% at most; new Mirror Packs hold no item twice, old ones keep their rules.");
+}
 console.log("PASS raid openings match single pulls in one save, refuses locked or stale packs, rolls back, opens boxes; auto add, wheel clicks and table sounds.");
