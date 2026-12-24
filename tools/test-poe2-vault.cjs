@@ -540,14 +540,14 @@ const feed=(...rows)=>({league,fetchedAt:Date.now(),tables:{UniqueArmours:rows}}
   for(const item of additions){
     const type=ctx.ninjaUniqueType(item.type);
     assert.ok(type,item.id);
-    (tables[type]??=[]).push(listed(item,2));
+    (tables[type]??=[]).push(listed(item,1.9));
   }
   const market=priceTable({league,fetchedAt:Date.now(),tables});
   const boosted=[suite.bestItemTable(market,2),suite.bestItemTable(market,3)];
   const mirror=suite.mirrorTable(market);
   const atFloor=suite.mirrorTable(priceTable(feed(...additions.map(item=>listed(item,5)))));
   for(const item of additions){
-    assert.equal(market.items.get(item.id)?.divine,2,item.name);
+    assert.equal(market.items.get(item.id)?.divine,1.9,item.name);
     for(const table of [market,...boosted])assert.ok(table.items.get(item.id)?.weight>0,item.name);
     assert.equal(market.brackets.ranges.filter(row=>row.ids?.includes(item.id)).length,1,item.name);
     assert(!mirror.items.has(item.id));

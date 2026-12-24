@@ -689,11 +689,12 @@
   // Only the final item can upgrade to Special in Standard, Exalt and Divine.
   // Divine also turns item 9 into a regular Holofoil without rerolling it.
   // Pack IDs also identify saved purchases and wrapper artwork.
-  const mirrorPack={id:"mirror",name:"Mirror Pack",orb:"mirror",unit:"divine",price:100,items:4,minDiv:3,holo:95.95,special:4.05};
-  // Mirror Packs handed out before December 2026 ended keep the rules they were
-  // bought with: items of 5 Div or more, and the same one can come twice.
-  const MIRROR_RULE=2,oldMirrorPack={...mirrorPack,minDiv:5,repeats:true};
-  const isMirror=p=>p===mirrorPack || p===oldMirrorPack;
+  const mirrorPack={id:"mirror",name:"Mirror Pack",orb:"mirror",unit:"divine",price:100,items:4,minDiv:2,holo:95.95,special:4.05};
+  // Mirror Packs keep the rules they were bought with: items of 3 Div or more,
+  // and before those 5 Div or more, when the same one could come twice.
+  const MIRROR_RULE=3,rareMirrorPack={...mirrorPack,minDiv:3},oldMirrorPack={...mirrorPack,minDiv:5,repeats:true};
+  const isMirror=p=>p===mirrorPack || p===rareMirrorPack || p===oldMirrorPack;
+  const mirrorOf=rule=>rule===MIRROR_RULE?mirrorPack:rule===2?rareMirrorPack:oldMirrorPack;
   // Currency's first card uses slot 0. Its last two draws are cards 10 and 11.
   const currencyPack={id:"currency",name:"Currency Pack",orb:"chaos",unit:"divine",price:2,items:10,bestSlots:[9,10]};
   const jesterPack={id:"jester",name:"67 Pack",items:1,holo:100,special:0};
@@ -727,7 +728,7 @@
   // The Special Holofoils, which packWorth leaves out, give an Exalt or Divine
   // Pack a tenth more. SPARE is how much more the cards may give back before the
   // price goes up between two Mondays.
-  const PACK_RETURN={standard:.9,cow:.9,celestial:.85,eclipse:.83,mirror:.8,currency:.9,booster:.9},WEEKLY_MOVE=1.15,SPARE=.03,PRICE_RULES=2;
+  const PACK_RETURN={standard:.9,cow:.9,celestial:.85,eclipse:.83,mirror:.8,currency:.9,booster:.9},WEEKLY_MOVE=1.15,SPARE=.03,PRICE_RULES=3;
   let pricedDay;
   const roundPrice=(unit,n)=>unit==="exalted"?Math.max(5,Math.round(n/5)*5):n<10?Math.max(.1,Math.round(n*20)/20):n<20?Math.round(n*2)/2:Math.round(n);
   function followPrice(product){
@@ -778,7 +779,8 @@
     const day=cardDay();
     if(day===undefined || activeGame()!=="poe2" || !cardCacheReady())return false;
     const had=state.poe2Cards?.packPrices,known=Number.isSafeInteger(had?.day),fresh=known && had.league!==market.league,weeks=known?Math.round((nextMonday(day)-nextMonday(had.day))/6048e5):1;
-    const newer=!fresh && had?.rules!==PRICE_RULES,wait=known && !fresh && !newer && weeks<1;
+    // The rules of December 2026 only changed what a Mirror Pack holds.
+    const newer=!fresh && had?.rules!==PRICE_RULES,only=newer && had?.rules===2?mirrorPack:null,early=known && !fresh && weeks<1,wait=early && !newer;
     if(wait && pricedDay===day)return false;
     // Half a price list would make every pack look cheap.
     if(!(market.exaltedPerDivine>0) || !market.items.size || market.priced+market.traded<market.items.size*.9 || !currencyPackOdds())return false;
@@ -789,7 +791,7 @@
       const before=had?.at?.[p.id],cards=(p===mirrorPack && packUnavailable(p)?NaN:packWorth(p))/(p.unit==="divine"?market.exaltedPerDivine:1),worth=cards/PACK_RETURN[p.id],from=before>0?before:p.price;
       if(!Number.isFinite(worth) || worth<=0){if(before>0)at[p.id]=before;continue;}
       // Never so cheap that opening packs alone earns money.
-      const least=cards/(PACK_RETURN[p.id]+SPARE),next=fresh || newer?worth:wait?Math.max(from,least):Math.max(least,Math.min(from*most,Math.max(from/most,worth)));
+      const least=cards/(PACK_RETURN[p.id]+SPARE),next=fresh || newer && (!only || p===only)?worth:early?Math.max(from,least):Math.max(least,Math.min(from*most,Math.max(from/most,worth)));
       at[p.id]=Math.round(next*1000)/1000;
     }
     if(wait && Object.entries(at).every(([id,n])=>n===had.at?.[id]))return false;
@@ -1885,7 +1887,7 @@
   // Draw a sealed receipt without saving it. The last card keeps the original
   // receipt shape, so old single-card rewards and trades need no migration.
   function drawPack(sealed,chances){
-    const kind=packFor(sealed),promo=kind===jesterPack,product=kind===mirrorPack && sealed.purchase?.rule!==MIRROR_RULE?oldMirrorPack:kind;
+    const kind=packFor(sealed),promo=kind===jesterPack,product=kind===mirrorPack?mirrorOf(sealed.purchase?.rule):kind;
     const odds=promo?null:product===currencyPack?currencyPackOdds():currencyOdds();
     if(!promo && !odds)return;
     const cards=packCards(sealed.seed,product,chances,odds,sealed.purchase?.vampireRoll);
@@ -3987,7 +3989,7 @@
     const jackpot=highDrop(group);
     if(group)run.alerts.cue(group.key);
     run.phase="summary";run.confirmSale=null;
-    if(run.raid)keepFight(run.raid,run.haul);
+    if(run.raid)keepFight(run.raid,run.haul,run.cards);
     if(run.missed){updateTime(run.missed);run.missed=null;}
     if(run.box)run.box.inert=false;
     const scene=find("pack");
@@ -4066,12 +4068,14 @@
     done.focus({preventScroll:true});
   }
 
+  // What a raid won besides its cards and jewels, and what for.
+  const raidWinnings=raid=>[...(raid.killed && raid.paid?[[raid.boss.loot,"Boss loot"]]:[]),...(raid.prizes?[[raid.prizes,raid.allies.length?"Party bonus":"Passive bonus"]]:[])];
   function haulOverview(haul,pulls,duplicates,finishesWon,raid){
     const facts=[raid?["You earned",numbers(raid.pay)+" Ex"]:["Cards",numbers(haul.cards.length)],["Big hits",numbers(haul.won)],["New cards",numbers(haul.fresh)]];
     const {top}=haul,hits=pulls.slice(top,top+haul.hits),rest=pulls.slice(top+haul.hits);
     const {title,detail}=raid?raidOutcome(raid):{title:"Packs opened",detail:"The boss wasn’t there, so these did no damage."};
     const few=Math.max(hits.length,rest.length);
-    const won=[...(raid?.killed && raid.paid?[[raid.boss.loot,"Boss loot"]]:[]),...(raid?.prizes?[[raid.prizes,raid.allies.length?"Party bonus":"Passive bonus"]]:[])];
+    const won=raid?raidWinnings(raid):[];
     const found=raid?.found || [];
     if(won.length)loadOrbs(["divine","exalted"]);
     const group=(title,note,tiles)=>tiles.length?`<section><h4>${title}${note?"<small>"+note+"</small>":""}</h4>
@@ -4130,11 +4134,27 @@
           (!p.best || typeof p.best.item?.name==="string") && Array.isArray(p.kinds) && p.kinds.every(k=>counts(k,"packs","damage") && typeof k.product?.name==="string"))).slice(0,FIGHTS_KEPT);
     }catch{return [];}
   }
-  function keepFight(raid,haul){
+  function keepFight(raid,haul,cards){
+    const pulls=cards.slice(0,haul.top).map((c,i)=>({item:cardId(c.item),finish:savedFinish(c),worth:c.worth ?? 0,copies:haul.copies[i].length}));
     const party=raidSides(raid,haul).map(({name,level,role,classLevel:inClass,you,damage,pay,packs:opened,cards,crits,kinds,best},i)=>({name,level,role,classLevel:inClass,you,damage,pay,packs:opened,cards,crits,
       meter:raid.meter?.party[i],kinds:kinds.map(k=>({product:{name:k.product.name},packs:k.packs,damage:k.damage})),best:best && {item:{name:best.item.name},worth:best.worth}}));
-    try{localStorage.setItem(FIGHTS_KEY,JSON.stringify([{at:Date.now(),boss:raid.boss.name,title:raidOutcome(raid).title,jewels:raid.found?.length || 0,party},...recentFights()].slice(0,FIGHTS_KEPT)));}
+    try{localStorage.setItem(FIGHTS_KEY,JSON.stringify([{at:Date.now(),boss:raid.boss.name,title:raidOutcome(raid).title,jewels:raid.found?.length || 0,won:raidWinnings(raid),found:(raid.found || []).slice(0,20),pulls,party},...recentFights()].slice(0,FIGHTS_KEPT)));}
     catch(error){console.warn("Recent fights:",error.message);}
+  }
+  // What a fight won, as far as it can still be shown. Fights from before
+  // v1.0.147 didn't keep it.
+  function fightLoot({won,found,pulls}){
+    if(![won,found,pulls].every(Array.isArray))return null;
+    return {won:won.filter(row=>Array.isArray(row) && row[0] && typeof row[0]==="object").map(([loot,why])=>[Object.fromEntries(Object.entries(loot).filter(([kind,n])=>giftLimit(kind) && wholeAmount(n) && n)),String(why || "")]),
+      found:found.map(readJewel).filter(Boolean),
+      pulls:pulls.slice(0,5).map(p=>({...p,item:collectible(p?.item)})).filter(p=>p.item).map(p=>({...p,rank:faceRank(p.item,wholeAmount(p.finish) && p.finish<finishes.length?p.finish:0)}))};
+  }
+  function fightLootBox(fight){
+    const loot=fightLoot(fight);
+    if(!loot)return '<p class="uv-fight-old">What you won was not kept for this older fight. New fights show it here.</p>';
+    const {won,found,pulls}=loot,any=won.some(([row])=>Object.keys(row).length) || found.length;
+    return '<section class="uv-won"><h4>You won</h4>'+(any?wonList(won,found,true):"<p>No extra loot this time.</p>")+"</section>"+
+      (pulls.length?'<section class="uv-fight-pulls"><h4>Your best pulls</h4><ul>'+pulls.map(({item,rank,worth,copies})=>'<li><span class="uv-pack-thumb" data-print="'+finishes[rank].id+'">'+card(item,rank,false,"")+'</span><b>'+esc(item.name)+(copies>1?" ×"+numbers(copies):"")+"</b><small>"+(rank?esc(faceName(item,rank))+" · ":"")+worthMoney(worth)+"</small></li>").join("")+"</ul></section>":"");
   }
   let fightShown=0;
   function openFights(){
@@ -4155,7 +4175,8 @@
     const you=fight.party.find(p=>p.you) || fight.party[0],all=fight.party.reduce((n,p)=>n+p.damage,0);
     find("fightbody").innerHTML='<div class="uv-fight-top"><h4>'+esc(fight.title)+'</h4><small>'+esc(fight.boss)+" · "+timeAgo(fight.at)+'</small></div><dl class="uv-fight-facts">'+
       [["Your damage",numbers(you.damage)],...(fight.party.length>1?[["Party damage",numbers(all)]]:[]),["You earned",numbers(you.pay)+" Ex"],["Jewels found",numbers(fight.jewels)]]
-        .map(([name,value])=>"<div><dt>"+name+"</dt><dd>"+value+"</dd></div>").join("")+"</dl>"+raidBoard(fight.party);
+        .map(([name,value])=>"<div><dt>"+name+"</dt><dd>"+value+"</dd></div>").join("")+"</dl>"+fightLootBox(fight)+raidBoard(fight.party);
+    loadOrbs(["divine","exalted"]);applyPrints(find("fightbody"));
     find("fightbody").scrollTop=0;
   }
 
@@ -4187,10 +4208,10 @@
     }).join("");
   }
   // Everything a raid won you, each with its picture and where it went.
-  function wonList(rows,found=[]){
+  function wonList(rows,found=[],past=false){
     return '<ul>'+rows.flatMap(([loot,why])=>Object.entries(loot).map(([kind,n])=>'<li>'+(giftProducts.has(kind)?lootPictures({[kind]:1}):'<i class="uv-money" data-orb="'+(kind==="divines"?"divine":"exalted")+'" aria-hidden="true"></i>')+
-      '<span><b>'+esc(lootNames({[kind]:n}))+'</b><small>'+(why?why+" · ":"")+"in your "+(kind==="booster"?"box stash":giftProducts.has(kind)?"pack stash":"wallet")+'</small></span></li>')).join("")+
-      found.map(jewel=>'<li title="'+esc(gemStats(jewel).join("\n"))+'">'+gemPicture(jewel.kind)+'<span><b>'+esc(gemName(jewel))+'</b><small>In your jewels</small></span></li>').join("")+'</ul>';
+      '<span><b>'+esc(lootNames({[kind]:n}))+'</b><small>'+(past?why:(why?why+" · ":"")+"in your "+(kind==="booster"?"box stash":giftProducts.has(kind)?"pack stash":"wallet"))+'</small></span></li>')).join("")+
+      found.map(jewel=>'<li title="'+esc(gemStats(jewel).join("\n"))+'">'+gemPicture(jewel.kind)+'<span><b>'+esc(gemName(jewel))+'</b><small>'+(past?"Jewel":"In your jewels")+'</small></span></li>').join("")+'</ul>';
   }
   const lostWords=n=>"You missed "+numbers(n)+(n===1?" jewel":" jewels")+" because you have no room. Discard or sell some to find more.";
   function showWon(loot,found=[],lost=0){
@@ -4775,7 +4796,7 @@
       stun:["Stun Buildup",plusPercent,0,()=>"How much more your Hits add to the Stun bar."],focus:["Element Buildup",plusPercent,0,()=>"How much faster your cards fill the Freeze, Melt and Overcharge bars."]}],
     ["Defence",{health:["Life",n=>n,1,()=>"With 10 packs. More packs give more Life."],guard:["Damage taken",n=>(n==="0"?"":"−")+n+"%",1,()=>"How much less Damage you take from Boss Attacks."],dodge:["Chance to Dodge",asPercent,0,()=>"The chance to Dodge each Boss Attack."],
       up:["Time Down",n=>"−"+n+"%",0,()=>"How much sooner you get up when Down."]}],
-    ["Rewards",{pay:["Exalted Orbs",plusPercent,1,()=>"Increased Exalted Orbs from your packs, up to 25% of what they cost, or 10% for Mirror Packs."],friend:["Orbs per Ally",plusPercent,1,()=>"Increased Exalted Orbs per Ally in your Party. Every Party gets 20%."],luck:["Additional pack",asPercent,0,()=>"The chance for a pack to drop an additional sealed pack."],
+    ["Rewards",{pay:["Exalted Orbs",plusPercent,1,()=>"Increased Exalted Orbs from your packs, up to 10% of what they cost, or 15% for Mirror Packs."],friend:["Orbs per Ally",plusPercent,1,()=>"Increased Exalted Orbs per Ally in your Party. Every Party gets 20%."],luck:["Additional pack",asPercent,0,()=>"The chance for a pack to drop an additional sealed pack."],
       jackpot:["Jackpot",asPercent,0,()=>"The chance for a pack to drop 10 times the Exalted Orbs."],critEx:["Orbs per Critical Hit",plusNumber,0,()=>"Exalted Orbs for each Critical Hit."],dice:["Random Orbs",(n,most)=>most==="0"?"0":"0–"+most,0,()=>"Each pack drops up to this many additional Exalted Orbs."],divines:["Divines per pack",plusNumber,0,()=>"Additional Divine Orbs from each pack."],
       find:["Chance to find Jewels",asPercent,1,()=>"The chance to find a Jewel per "+numbers(jewelDrops().damage)+" Damage dealt."]}]];
   function sheetsOf(nodes,jewels){
@@ -5669,7 +5690,7 @@
   }
   // The latest raids of players who fought since your last one. The server
   // sends some of their cards and the damage it counted for them.
-  const readAllies=list=>list.map(({name,level,role,classLevel:inClass,damage,kinds,packs:theirs,tree,jewels,counts,crits,foe})=>({name,level,role,classLevel:inClass,foe:readLife(foe),damage,kinds,tree:hasPairs(tree)?withPairs(wholeTree(tree)):readTree(tree),jewels:(Array.isArray(jewels)?jewels:[]).slice(0,TREE_SOCKETS.length).map(readJewel).filter(Boolean),crits:wholeAmount(crits)?crits:0,counts:counts && typeof counts==="object"?counts:undefined,
+  const readAllies=list=>list.map(({name,level,role,classLevel:inClass,damage,kinds,packs:theirs,tree,jewels,counts,crits,foe,best})=>({name,level,role,classLevel:inClass,foe:readLife(foe),best,damage,kinds,tree:hasPairs(tree)?withPairs(wholeTree(tree)):readTree(tree),jewels:(Array.isArray(jewels)?jewels:[]).slice(0,TREE_SOCKETS.length).map(readJewel).filter(Boolean),crits:wholeAmount(crits)?crits:0,counts:counts && typeof counts==="object"?counts:undefined,
     packs:(Array.isArray(theirs)?theirs:[]).map(({product,cards})=>({product,cards:(Array.isArray(cards)?cards:[]).map(([item,rank,dealt,crit])=>({item,foil:rank>0,finish:finishes[rank]?.id,...(wholeAmount(dealt)?{dealt,crit:crit===1}:{})}))}))}));
 
   // --- the raid lobby: the boss himself, the party and the packs to bring
@@ -5822,7 +5843,7 @@
     return (pay?"Raid bonus: +"+pay+"% Ex and a "+luck+"% chance of a free pack for each one you open"+(tree.length?", plus your passives":""):"Damage from your passives and jewels pays Ex too")+
       ". It lasts the whole fight. Your first "+BONUS_PACKS+" packs on each boss get all of it, and every pack after that a little less. "+
       (strength<100?"The packs you bring now get about "+strength+"%. ":"")+
-      "The extra Ex stops at 25% of what the packs cost, or 10% for Mirror Packs. Jackpots and free packs come on top.";
+      "The extra Ex stops at 10% of what the packs cost, or 15% for Mirror Packs. Jackpots and free packs come on top.";
   }
   function paintLobby(){
     const going=goingIn();
@@ -5987,7 +6008,7 @@
   // The other players in a raid. The server says what their whole raid did, because only some of their cards are sent.
   function raidParty(list){
     const rates=currencyRates();
-    return list.slice(0,PARTY_SEATS-1).map(({name,level,role,classLevel:inClass,packs:theirs,damage,kinds,tree,counts,crits,foe})=>{
+    return list.slice(0,PARTY_SEATS-1).map(({name,level,role,classLevel:inClass,packs:theirs,damage,kinds,tree,counts,crits,foe,best})=>{
       const opened=[],pulls=[];
       for(const {product:id,cards} of theirs || []){
         const product=packs.find(p=>p.id===id);
@@ -6006,6 +6027,10 @@
       }
       pulls.sort((a,b)=>b.worth-a.worth || b.rank-a.rank);
       const score=raidScore(opened,pulls),sum=key=>score.kinds.reduce((n,k)=>n+k[key],0);
+      // Only some of their cards come along. The dearest one of all, and its
+      // value, is what they see themself.
+      const [print,rank,worth]=Array.isArray(best)?best:[],dearest=print && collectible(print);
+      if(dearest && Number.isFinite(worth) && worth>0)score.best={item:dearest,rank:faceRank(dearest,wholeAmount(rank) && rank<finishes.length?rank:0),worth};
       if(wholeAmount(damage) && Array.isArray(kinds))score.kinds=kinds.flatMap(([id,packCount,cardCount,dealt,bare=dealt])=>{
         const product=packs.find(p=>p.id===id);
         return product && [packCount,cardCount,dealt].every(wholeAmount)?[{product,packs:packCount,cards:cardCount,damage:dealt,pay:raidPay(wholeAmount(bare)?bare:dealt)}]:[];

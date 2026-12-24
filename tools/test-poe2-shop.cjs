@@ -1711,7 +1711,7 @@ assert.equal(pick(1,"binder").last,1);
     assert(Math.abs(cue.at(-1))<.001);
   }
   const wrapper=decodeURIComponent(t.foilPlate(mirrorPack));
-  assert(wrapper.includes(">5</tspan> CARDS") && wrapper.includes(">4 item cards</text>") && wrapper.includes("3 Div+ before foil · No repeats"));
+  assert(wrapper.includes(">5</tspan> CARDS") && wrapper.includes(">4 item cards</text>") && wrapper.includes("2 Div+ before foil · No repeats"));
   const mirrorFace=decodeURIComponent(t.foilPlate(mirrorPack,"data:image/webp;base64,A"));
   assert(mirrorFace.includes('fill="url(#deep)"') && mirrorFace.includes('href="data:image/webp;base64,A"'));
   assert(!mirrorFace.includes('mask="url(#behind)"'));
@@ -2409,7 +2409,10 @@ void (async()=>{
   };
   // The first time, and when the rules change, every price goes to its new level.
   const level=()=>{for(const p of t.offers)assert(Math.abs(saved().at[p.id]*(p.unit==="divine"?t.market.exaltedPerDivine:1)*RETURN(p.id)/t.packWorth(p)-1)<.01,p.id);};
-  feed(1);assert(t.pricePacks());level();assert.equal(saved().rules,2);
+  feed(1);assert(t.pricePacks());level();assert.equal(saved().rules,3);
+  // Since the wider Mirror Pack only that one gets a new price. The others wait.
+  ctx.state.poe2Cards.packPrices={...saved(),rules:2,at:Object.fromEntries(Object.entries(saved().at).map(([id,n])=>[id,n*1.1]))};
+  {const was={...saved().at};t.freshDay();assert(t.pricePacks());for(const p of t.offers)if(p.id==="mirror")assert(Math.abs(saved().at.mirror/was.mirror-1/1.1)<.001);else assert.equal(saved().at[p.id],Math.round(was[p.id]*1000)/1000,p.id);assert.equal(saved().rules,3);t.freshDay();}
   ctx.state.poe2Cards.packPrices={day:start,league:saved().league,at:{...old}};assert(t.pricePacks());level();assert(!t.pricePacks());
   // A new league has its own prices from the start.
   ctx.state.poe2Cards.packPrices={...saved(),league:"Old"};assert(t.pricePacks());
@@ -2444,13 +2447,13 @@ void (async()=>{
   assert(t.pricePacks());assert.deepEqual({...saved().at},first);
   // Broken numbers in a save fall back to the first prices.
   for(const bad of [NaN,-1,0,"9",1e9,null]){ctx.state.poe2Cards.packPrices={day:start,at:{standard:bad}};assert.equal(price("standard"),185);}
-  // Old Mirror Packs keep items of 5 Div or more, new ones start at 3.
+  // Mirror Packs keep the items they were bought with: 5 Div or more, then 3, now 2.
   assert.deepEqual([4,.02,.1,3].map(n=>t.anyOf([{weight:n}],4)[0]),[1,1,1,1]);
   const got=t.anyOf([1,1,2,3,5,8].map(weight=>({weight})),4);
   assert(Math.abs(got.reduce((a,b)=>a+b,0)-4)<1e-6 && got.every((n,i)=>n<1 && (!i || n>=got[i-1])));
   const open=rule=>{
     const worth=new Set();let twice=0;
-    ctx.prices={...market(),fetchedAt:Date.now(),tables:{UniqueArmours:cards.slice(0,9).map(({name,base},i)=>({name,baseType:base,divine:i<4?3.5:6+i,listings:40})),Currency:currencyRows()}};t.syncMarket();
+    ctx.prices={...market(),fetchedAt:Date.now(),tables:{UniqueArmours:cards.slice(0,9).map(({name,base},i)=>({name,baseType:base,divine:i<2?2.4:i<4?3.5:6+i,listings:40})),Currency:currencyRows()}};t.syncMarket();
     for(let seed=1;seed<60;seed++){
       ctx.state={activeGame:"poe2",logs:[],poe2Cards:{packs:[{at:1,uniqueBox:{seed:seed*7919,purchase:{type:"mirror",...rule}}}]}};
       const ids=t.collectPack(stock().next ?? stock().queue.get("mirror").next).slice(1).map(c=>c.item);
@@ -2460,6 +2463,7 @@ void (async()=>{
   };
   assert.deepEqual(open({}),[10,true]);
   assert.deepEqual(open({rule:2}),[3.5,false]);
+  assert.deepEqual(open({rule:3}),[2.4,false]);
   [ctx.state,ctx.prices]=before;t.syncMarket();
   assert.deepEqual(Object.fromEntries(t.offers.map(p=>[p.id,p.price])),old);
   console.log("PASS pack prices follow the market once a week, by 15% at most; new Mirror Packs hold no item twice, old ones keep their rules.");

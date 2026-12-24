@@ -193,9 +193,9 @@
       {name:"Quick Hands",text:"Standard Pack cards have 10% chance to Hit twice",twice:10},
       {name:"Momentum",text:"Standard Pack cards gain 1 added Damage for every 3 cards before them in the pack",ramp:3},
       {name:"Swarm",text:"Adds 2 Damage to Standard Pack cards if you bring at least 10 Standard Packs",swarm:2},
-      {name:"Jackpot",text:"Standard Packs have 5% chance to drop 10 times the Exalted Orbs",jackpot:5},
-      {name:"Bulk Order",text:"Standard Packs have 4% chance to drop an additional sealed pack",luck:4},
-      {name:"Encore",text:"Standard Packs have 5% chance for all their cards to Hit twice\nStandard Packs have 2% chance to drop an additional sealed pack",echo:5,luck:2},
+      {name:"Jackpot",text:"Standard Packs have 3% chance to drop 10 times the Exalted Orbs",jackpot:3},
+      {name:"Bulk Order",text:"Standard Packs have 2% chance to drop an additional sealed pack",luck:2},
+      {name:"Encore",text:"Standard Packs have 5% chance for all their cards to Hit twice\nStandard Packs have 1% chance to drop an additional sealed pack",echo:5,luck:1},
       {name:"Venom",element:"poison",text:"Half of your cards deal Poison Damage\nPoison cards have 50% chance to Poison on Hit\nEach Poison adds 2 Damage to later cards in the same pack",poison:50}]},
     celestial:{nodes:[
       {name:"Keen Edge",text:"+10% to Critical Hit Chance with Exalt Packs",crit:10},
@@ -203,20 +203,20 @@
       {name:"Good Company",text:"+1% chance for Exalt Packs to drop an additional sealed pack, per Ally in your Party",each:{luck:1}},
       {name:"Combined Arms",text:"+10% to Critical Hit Chance with all packs if you bring at least 3 kinds of packs",mixed:10},
       {name:"Blood Money",text:"Gain 5 Exalted Orbs per Critical Hit with Exalt Packs",critEx:5},
-      {name:"Second Helping",text:"Exalt Packs have 5% chance to drop an additional sealed pack",luck:5},
+      {name:"Second Helping",text:"Exalt Packs have 3% chance to drop an additional sealed pack",luck:3},
       {name:"Deep Freeze",element:"cold",bar:"Freeze",text:"Half of your cards deal Cold Damage and fill the Freeze bar\nCold cards have 30% chance to Chill on Hit\nChilled Bosses take 50% more Damage from the next 3 cards in the same pack",full:"Full Freeze bar: the Boss cannot Attack for 1.5 seconds, and other bars fill twice as fast",cold:30}]},
     eclipse:{nodes:[
       {name:"Deadly Aim",text:"+15% to Critical Hit Chance with Divine Packs",crit:15},
       {name:"Cruelty",text:"+100% to Critical Damage Bonus with Divine Packs\n(Critical Hits deal 3 times Damage instead of 2)",multi:1},
       {name:"Executioner",text:"Divine Pack cards always Critically Hit if they are special foils or worth at least a Divine Orb",sure:1},
       {name:"Tithe",text:"75% increased Exalted Orbs from Divine Packs",pay:75},
-      {name:"Long Service",text:"Divine Packs have 3% chance to drop an additional sealed pack",luck:3},
-      {name:"Divine Fortune",text:"Critical Hit Chance with Divine Packs is Lucky\n(Rolled twice, best result counts)\nDivine Packs have 4% chance to drop an additional sealed pack",lucky:1,luck:4},
+      {name:"Long Service",text:"Divine Packs have 2% chance to drop an additional sealed pack",luck:2},
+      {name:"Divine Fortune",text:"Critical Hit Chance with Divine Packs is Lucky\n(Rolled twice, best result counts)\nDivine Packs have 2% chance to drop an additional sealed pack",lucky:1,luck:2},
       {name:"Ignite",element:"fire",bar:"Melt",text:"Half of your cards deal Fire Damage and fill the Melt bar\nCritical Hits with Fire cards Ignite, dealing 40% more Damage",full:"Full Melt bar: everyone in your Party deals 50% more Damage for 3 seconds",fire:40}]},
     currency:{nodes:[
       {name:"Coin Toss",text:"Currency Pack cards have 15% chance to Hit twice",twice:15},
       {name:"Plunder",text:"50% increased Exalted Orbs from Currency Packs",pay:50},
-      {name:"High Stakes",text:"Currency Packs have 5% chance to drop 10 times the Exalted Orbs",jackpot:5},
+      {name:"High Stakes",text:"Currency Packs have 3% chance to drop 10 times the Exalted Orbs",jackpot:3},
       {name:"Static Charge",text:"Cards worth at least a Divine Orb add 3 Damage to the other cards in their Currency Pack",shock:3},
       {name:"Fair Share",text:"25% increased Exalted Orbs from Currency Packs per Ally in your Party",each:{pay:25}},
       {name:"Loaded Dice",text:"Currency Packs drop 0 to 30 additional Exalted Orbs",dice:30},
@@ -234,8 +234,8 @@
       {name:"Blood Moon",text:"CoW packs with a Vampire Foil deal 50% more Damage",moon:50},
       {name:"Feeding Frenzy",text:"Adds 2 Damage to CoW pack cards if you bring at least 10 CoW packs",swarm:2},
       {name:"Blood Pact",text:"25% increased Exalted Orbs from CoW packs per Ally in your Party",each:{pay:25}},
-      {name:"Fresh Blood",text:"CoW packs have 4% chance to drop an additional sealed pack",luck:4},
-      {name:"Exsanguinate",text:"+100% to Critical Damage Bonus with CoW packs\n(Critical Hits deal 3 times Damage instead of 2)\nCoW packs have 2% chance to drop an additional sealed pack",multi:1,luck:2},
+      {name:"Fresh Blood",text:"CoW packs have 2% chance to drop an additional sealed pack",luck:2},
+      {name:"Exsanguinate",text:"+100% to Critical Damage Bonus with CoW packs\n(Critical Hits deal 3 times Damage instead of 2)\nCoW packs have 1% chance to drop an additional sealed pack",multi:1,luck:1},
       {name:"Open Wounds",element:"bleed",text:"Half of your cards become Bleed cards\nCritical Hits with Bleed cards inflict Bleeding\nBleeding adds 10 Damage to the next 4 cards in the same pack",bleed:1}]}
   });
   // Synergies: two passives of different packs that do something more together.
@@ -246,7 +246,7 @@
   // hits a chilled boss twice as hard. spark: the card after lightning crits.
   // burning: fire makes it bleed. fester: more for each poison while it bleeds.
   const SYNERGIES=[
-    {packs:["standard","celestial"],needs:["standard4","celestial2"],name:"Shared Jackpot",text:"+3% chance for Standard and Exalt Packs to drop 10 times the Exalted Orbs",jackpot:3},
+    {packs:["standard","celestial"],needs:["standard4","celestial2"],name:"Shared Jackpot",text:"+2% chance for Standard and Exalt Packs to drop 10 times the Exalted Orbs",jackpot:2},
     {packs:["celestial","eclipse"],needs:["celestial4","eclipse2"],name:"Cruel Allies",text:"+100% to Critical Damage Bonus with Exalt and Divine Packs",multi:1},
     {packs:["eclipse","currency"],needs:["eclipse4","currency2"],name:"Royal Treasury",text:"40% increased Exalted Orbs from Divine and Currency Packs",pay:40},
     {packs:["currency","mirror"],needs:["currency4","mirror2"],name:"Charged Edges",text:"+10% to Critical Hit Chance with Currency and Mirror Packs",crit:10},
@@ -286,7 +286,7 @@
     {name:"Skull Crusher",text:"Crushing Blows Stun at 55% Stun Buildup instead of 70%\n(The big cards that fill the screen are Crushing Blows)",prime:55},
     {name:"Good Friends",text:"15% increased Exalted Orbs from all packs per Ally in your Party",each:{pay:15}},
     {name:"Opening Strike",text:"The first card of each pack always Critically Hits",opener:1},
-    {name:"Lucky Find",text:"All packs have 2% chance to drop an additional sealed pack",luck:2},
+    {name:"Lucky Find",text:"All packs have 1% chance to drop an additional sealed pack",luck:1},
     {name:"Thick Armour",text:"20% less Damage taken from Boss Attacks",armour:20},
     {name:"Second Wind",text:"Get up 100% faster when Down and no Ally revives you\n(1.25 seconds instead of 2.5)",wind:1},
     {name:"Long Road",text:"20% increased Exalted Orbs from all packs",pay:20}].map((node,i)=>Object.freeze({...node,id:"any"+(i+1),general:1}));
@@ -593,9 +593,9 @@
   // damage pays too. All of it counts for a limited number of packs on each boss,
   // and the extra Ex never passes a part of what those packs cost, so opening
   // packs never becomes a way to earn endlessly.
-  const PARTY_PAY=20,PARTY_LUCK=2,PARTY_FRIENDS=5,BONUS_PACKS=50;
+  const PARTY_PAY=20,PARTY_LUCK=1,PARTY_FRIENDS=5,BONUS_PACKS=50;
   // The 67 Pack has no price, and there is only one per collection.
-  const payLimit=(id,price)=>price>0?Math.floor(price*(id==="mirror"?.1:.25)):Infinity;
+  const payLimit=(id,price)=>price>0?Math.floor(price*(id==="mirror"?.15:.1)):Infinity;
   const raidBonus=(others,id,tree=[],jewels=[])=>{
     const n=Math.max(0,Math.min(PARTY_FRIENDS,Math.floor(others) || 0)),sum=read=>worksFor(id,tree).reduce((all,node)=>all+(read(node) || 0),0);
     return {pay:PARTY_PAY*n+jewelWorth("pay",jewelSum("pay",jewels))+n*jewelWorth("friend",jewelSum("friend",jewels))+sum(node=>(node.pay || 0)+n*(node.each?.pay || 0)),luck:PARTY_LUCK*n+jewelSum("bounty",jewels)+sum(node=>(node.luck || 0)+n*(node.each?.luck || 0)),

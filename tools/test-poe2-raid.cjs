@@ -194,7 +194,7 @@ for(const p of t.packs){
     for(const bad of [undefined,NaN,-3,"x"])assert.deepEqual(bonus(bad,1000,{a:5},always),{exalts:0,packs:{}});
     let seed=1,n=0;const random=()=>(seed=seed*16807%2147483647)/2147483647;
     for(let i=0;i<200;i++)n+=bonus(3,0,{a:300},random).packs.a || 0;
-    assert(Math.abs(n/60000-.06)<.004,"6 in 100 with three friends, not "+n/600);
+    assert(Math.abs(n/60000-.03)<.003,"3 in 100 with three friends, not "+n/600);
   }
   // A live party: the whole party's fight is shown, not just your own part.
   {
@@ -275,7 +275,7 @@ for(const p of t.packs){
         if(node[key])assert(new RegExp("\\b"+node[key]+"\\b").test(node.text),node.name+" "+key);
       assert(plain(L.TREE_LINKS).filter(link=>link.includes(node.id)).length>=1,node.name+" can be reached");
     }
-    for(const id of [...kinds,"jester"])assert.deepEqual([damageOf(id,["any1","any5","any6"]),damageOf(id,["any3"]),plain(L.raidBonus(2,id,["any4","any12","any14"]))],[{crit:5,twice:5,power:8},null,bonus({pay:95,luck:6})],id);
+    for(const id of [...kinds,"jester"])assert.deepEqual([damageOf(id,["any1","any5","any6"]),damageOf(id,["any3"]),plain(L.raidBonus(2,id,["any4","any12","any14"]))],[{crit:5,twice:5,power:8},null,bonus({pay:95,luck:3})],id);
     assert.deepEqual(read(["any1","any2","any6"]),["any1","any2"]);assert.deepEqual(read([one+1,one+4,one+5,"any6",one+6]).length,5,"The outer ones link two passives");
     for(const id of kinds){
       const {nodes}=L.RAID_TREES[id],ids=plain(nodes.map(n=>n.id));
@@ -288,7 +288,7 @@ for(const p of t.packs){
       const others=kinds.filter(k=>k!==id).flatMap(k=>plain(L.RAID_TREES[k].nodes.filter(n=>!n.element).map(n=>n.id)));
       // Except an element: that one is for every pack.
       for(const k of kinds)assert.deepEqual(damageOf(id,[k+7]),{[L.RAID_TREES[k].nodes[6].element]:L.RAID_TREES[k].nodes[6][L.RAID_TREES[k].nodes[6].element]});
-      assert.equal(L.raidRule(id,others,{[id]:50}),null);assert.deepEqual(plain(L.raidBonus(2,id,others)),bonus({pay:40,luck:4}));
+      assert.equal(L.raidRule(id,others,{[id]:50}),null);assert.deepEqual(plain(L.raidBonus(2,id,others)),bonus({pay:40,luck:2}));
       // The numbers in the texts are the numbers that count.
       for(const node of nodes)for(const key of ["twice","crit","mixed","echo","jackpot","luck","pay","shock","swarm","more","critEx","dice","moon","poison","cold","fire","lightning","chaos"])
         if(node[key])assert(new RegExp("\\b"+Math.abs(node[key])+"\\b").test(node.text),node.name+" "+key);
@@ -344,7 +344,7 @@ for(const p of t.packs){
     const duo=(id,...tree)=>{const r=plain(L.raidRule(id,L.withPairs(tree),{standard:1,cow:1,mirror:1,[id]:50}));return [r.crit,r.times,r.twice,r.power];};
     assert.deepEqual([duo("celestial","celestial4","eclipse2")[1],duo("eclipse","celestial4","eclipse2")[1],duo("currency","currency4","mirror2")[0],duo("mirror","currency4","mirror2")[0],duo("cow","mirror4","cow2")[3],duo("mirror","mirror4","cow2")[3],duo("cow","cow4","standard2")[2],duo("standard","cow4","standard2")[2]],[3,4,10,25,15,15,10,10]);
     const pays=(id,...tree)=>{const r=plain(L.raidBonus(0,id,L.withPairs(tree)));return [r.pay,r.jackpot];};
-    assert.deepEqual([pays("eclipse","eclipse4","currency2"),pays("currency","eclipse4","currency2"),pays("standard","standard4","celestial2"),pays("celestial","standard4","celestial2")],[[115,0],[90,0],[0,8],[0,3]]);
+    assert.deepEqual([pays("eclipse","eclipse4","currency2"),pays("currency","eclipse4","currency2"),pays("standard","standard4","celestial2"),pays("celestial","standard4","celestial2")],[[115,0],[90,0],[0,5],[0,2]]);
     // What two elements do together, card by card.
     {
       const seen={};
@@ -394,7 +394,7 @@ for(const p of t.packs){
     }
     const rule=(n,id,steps)=>plain(L.raidBonus(n,id,steps.map(i=>id+i))),six=[1,2,3,4,5,6];
     assert.deepEqual([rule(0,"standard",six),rule(3,"celestial",six),rule(0,"celestial",six),rule(0,"mirror",six),rule(2,"currency",six)],
-      [bonus({luck:6,jackpot:5}),bonus({pay:135,luck:14,critEx:5}),bonus({luck:5,critEx:5}),bonus({pay:30,divines:1}),bonus({pay:140,luck:4,jackpot:5,dice:30})]);
+      [bonus({luck:3,jackpot:3}),bonus({pay:135,luck:9,critEx:5}),bonus({luck:3,critEx:5}),bonus({pay:30,divines:1}),bonus({pay:140,luck:2,jackpot:3,dice:30})]);
     const paid=(counting,random,tree)=>{const {by,...all}=plain(L.partyBonus(0,counting,()=>random,tree));fired=by;return all;};let fired;
     assert.deepEqual(paid([{id:"mirror",pay:400},{id:"currency",pay:6},{id:"standard",pay:5}],.999,every),{exalts:153,divines:1,packs:{},jackpots:0});
     assert.deepEqual(paid([{id:"currency",pay:6},{id:"standard",pay:5}],0,every),{exalts:102,divines:0,packs:{standard:1},jackpots:2},"A jackpot pays ten times");
@@ -407,7 +407,7 @@ for(const p of t.packs){
     assert.equal(paid([{id:"standard",pay:5,full:95,most:42}],.999,[]).exalts,42);
     assert.equal(paid([{id:"standard",pay:5,full:95,most:42},{id:"standard",pay:5,most:42}],.999,[]).exalts,84,"One limit for all packs of a raid");
     assert.equal(paid([{id:"standard",pay:5,full:95,most:42}],0,every).exalts,42+9*95);
-    assert.deepEqual([L.payLimit("standard",170),L.payLimit("mirror",18000),L.payLimit("jester",0)],[42,1800,Infinity]);
+    assert.deepEqual([L.payLimit("standard",170),L.payLimit("mirror",18000),L.payLimit("jester",0)],[17,2700,Infinity]);
 
     // Without the server's numbers there is no tree, whatever the save says.
     const kept=JSON.stringify(ctx.state),health=server.left;
@@ -484,7 +484,7 @@ for(const p of t.packs){
       t.takeBag({jewels:[two],most:60,trades:[{id:"t",mine:false,done:false,name:"Bex",level:5,give:[two],get:[one]}]});
       assert.deepEqual(plain(t.savedSockets()),[null,null,null,null,null,null]);
       assert.equal(t.gemName(one),"Finisher Ruby");assert.deepEqual(plain(t.gemStats(two)),["24% increased Exalted Orbs from all packs"],"The text shows what the number counts for");
-      assert.deepEqual(plain(L.raidBonus(2,"standard",[],[two,gem(5,{friend:3,golden:1})])),{...bonus({pay:40+4*(6+6),luck:4}),critEx:5});
+      assert.deepEqual(plain(L.raidBonus(2,"standard",[],[two,gem(5,{friend:3,golden:1})])),{...bonus({pay:40+4*(6+6),luck:2}),critEx:5});
       ctx.state.poe2Cards.raidTree={nodes:["standard1","standard4","standard5"]};
     }
     // Classes: only with a server that knows them, one at a time, and their
