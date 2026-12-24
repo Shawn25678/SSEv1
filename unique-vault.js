@@ -6623,12 +6623,26 @@
       cards.forEach((t,i)=>{run+=heavy[i];const upto=Math.round(ally.damage*run/mass);t.damage=upto-given;given=upto;});
       // The elements on this player's tree, by the packs that carry them.
       const elements=["",...(ally.tree || []).map(treeNode).filter(row=>row?.node.element).map(({node})=>node.element)];
-      return {name:ally.name,level:ally.level,life:ally.foe,elements,seat:n+1,cards,at:0,next:1.1+n*.17,charge:0,landed:0,held:0,shown:0};
+      return {name:ally.name,level:ally.level,life:ally.foe,elements,seat:n+1,cards,at:0,moments:cards.map((_,i)=>(i+.5+(Math.random()-.5)*.6)/cards.length),charge:0,landed:0,held:0,shown:0};
     });
     // Everyone shares the health this raid takes, so the bar ends in the right place.
     const partShare=(raid.to-raid.from)/raid.allies.reduce((n,ally)=>n+ally.damage,raid.damage);
-    const loudOnes=throws.filter(t=>!t.star && loud(t.pull)).length,own=throwLength(throws.length,stars.length,loudOnes),pace=raid.live?Math.max(own,raid.length):own;
-    const spare=(pace-own)/throws.length;
+    const loudOnes=throws.filter(t=>!t.star && loud(t.pull)).length,own=throwLength(throws.length,stars.length,loudOnes);
+    // A party sees one fight: her attacks, stuns and bars follow a clock that is
+    // the same for all, and everybody's cards are fitted around it. It begins at
+    // `opened` and stands still while she changes shape.
+    const shared=!!raid.live,span=Math.max(1,raid.length-1.4);
+    let opened=-1;
+    const when=at=>opened+idle+at*span;
+    // The boss's life stays close to one line for all, and she changes shape at
+    // one moment, not when this PC's own hits happen to reach it.
+    let turnAt=-1;
+    function steer(){
+      if(!shared || opened<0)return;
+      const most=raid.to-raid.from,line=raid.from+most*moment,low=line-most*.08,high=line+most*.08,past=Math.floor(boss.health*(1-(boss.turns || 0)));
+      dealt=Math.min(boss.health-1,Math.max(low,Math.min(high,dealt)));
+      if(turnAt>=0)dealt=moment<turnAt?Math.min(dealt,past):Math.max(dealt,Math.min(boss.health-1,past+1));
+    }
     const bigH=H()*.5,wrapCard=html=>'<span class="uv-pour-star" data-drawn>'+html+'</span>';
     stage.style.setProperty("--star",bigH*2/3+"px");
     stage.innerHTML=stars.map(({pull:p})=>wrapCard(card(p.item,p.rank,false,""))).join("")+wrapCard(cardBack())+
@@ -6793,7 +6807,7 @@
     }
     function allyHurt(ally,t,aim){
       // The killing blow stays with the fight's own script.
-      dealt=Math.max(dealt,Math.min(dealt+t.damage*partShare,boss.health-1));ally.landed++;ally.held+=t.damage;
+      dealt=Math.max(dealt,Math.min(dealt+t.damage*partShare,boss.health-1));steer();ally.landed++;ally.held+=t.damage;
       meter.hit(meterClock(),t.damage,ally.seat);
       const element=ally.elements[Math.floor(Math.random()*ally.elements.length)];
       if(element)afflict(element);
@@ -6804,13 +6818,12 @@
       ally.shown=clock;
       number(aim,ally.held,false,ally.name+(t.big?" · "+t.pull.item.name:""),t.crit);ally.held=0;
     }
-    function throwAllies(dt){
-      if(scene.changing){for(const ally of allies)ally.next+=dt;return;}
+    function throwAllies(){
+      if(scene.changing || opened<0)return;
       for(const ally of allies){
-        while(ally.at<ally.cards.length && clock>=ally.next){
+        while(ally.at<ally.cards.length && clock>=when(ally.moments[ally.at])-.6){
           const t=ally.cards[ally.at++];
           reached=Math.max(reached,place.get(faceKey(t.pull)));
-          ally.next+=pace/ally.cards.length*(.6+.8*Math.random());
           scene.throwCard(cellsFor(t.pull),.55+.12*Math.random(),aim=>{
             if(stopped)return;
             scene.strike(aim,t.big?1.3:.5);hear("place",aim);allyHurt(ally,t,aim);
@@ -6977,6 +6990,7 @@
     const placeOf=new Map(throws.map((t,k)=>[t,k]));
     const FLIGHT=.55;
     function timeTo(at){
+      if(shared)return opened<0?Infinity:when(at)-FLIGHT-clock;
       if(throwing<0)return Infinity;
       const k=throws.findIndex(t=>t.moment>at);
       return planned[k<0?throws.length:k]-planned[throwing]-(clock-thrownAt);
@@ -7030,9 +7044,7 @@
     // The last card waits for her last blow, so nobody hits after the end.
     function* inOrder(t){
       if(!t.final)return;
-      const from=clock;
       while(strikes.some(s=>!s.over && s.how==="hit"))yield .02;
-      due+=clock-from;
     }
     function everyoneUp(){
       classTime();
@@ -7046,7 +7058,7 @@
     const bursts=(raid.bars?.effects || []).map(([kind,from,to])=>({kind,from,to,begun:0,over:false}));
     find("raidbars").innerHTML=gauges.map(({kind})=>'<span class="uv-gauge" data-element="'+kind+'"><i><u></u></i><img src="art/debuff-'+{cold:"frozen",fire:"broken",lightning:"lightning"}[kind]+'.webp" alt=""><small></small><b></b></span>').join("");
     gauges.forEach((g,i)=>{Object.assign(g,gaugeOf(find("raidbars").children[i]));g.node.querySelector("img").onerror=e=>e.target.remove();gaugeTo(g,0,ELEMENTS[g.kind].bar);});
-    let moment=0,spotAt=-9;
+    let moment=0,spotAt=-9,momentAt=0;
     function barsTo(at){
       moment=Math.max(moment,at);
       // A blow that came first has to land before a stun or the ice can show.
@@ -7104,8 +7116,8 @@
       }
     }
     function hurt(t,aim){
-      if(t.moment)barsTo(t.moment);
-      dealt=Math.min(dealt+t.damage*partShare,boss.health);sumDealt+=t.damage;seen++;t.landed=true;
+      if(t.moment && !shared)barsTo(t.moment);
+      dealt=Math.min(dealt+t.damage*partShare,boss.health);steer();sumDealt+=t.damage;seen++;t.landed=true;
       meter.hit(meterClock(),t.damage);
       const spell=ELEMENTS[t.cast];
       if(spell){scene.element(aim,t.cast,spell.hex,spell.seconds,spell.power);afflict(t.cast);}
@@ -7139,17 +7151,51 @@
       effects.hush("cry");
       boom(.5,.8);cry("scream",null,{delay:.18,gain:.8});
       cry("bones",null,{delay:1.5,gain:.6});cry("rise",null,{delay:2.05,gain:.75,rate:1});cry("fall",null,{delay:2.3,gain:.45});
-      const quiet=speaks,from=clock;speaks=Infinity;
+      const quiet=speaks;speaks=Infinity;
       let burst=false;
       while(scene.changing){
         if(!burst && scene.form===2){burst=true;boom(.72,1);effects.play("tear",{group:"pour",gain:.7,rate:.62});find("raidmark")?.setAttribute("data-past","");}
         yield .03;
       }
-      speaks=quiet;due+=clock-from;cry("laugh",null,{gain:.6});
+      speaks=quiet;cry("laugh",null,{gain:.6});
+    }
+
+    // When each of your cards leaves in a party fight, so that it lands at its
+    // moment on the shared clock. A big pull takes much longer than a card: it
+    // makes room for her attacks, and the cards around it move closer together.
+    function timetable(){
+      const list=throws.map((t,k)=>{
+        const at=t.final?1:t.moment ?? (k+.5)/throws.length,land=t.star?t.final?2.16:1.56:FLIGHT;
+        return {t,lasts:t.star?t.final?2.37:1.64:.045,start:at*span-land+(t.star?0:(Math.random()-.5)*.6*span/throws.length)};
+      });
+      const taken=strikes.map(s=>{const blow=s.at*span-FLIGHT;return [blow-scene.lead(pickOf(s))-WARN_TIME-.15,blow+.5];});
+      const half=boss.health*(1-(boss.turns || 0));
+      if(boss.turns && raid.from<=half && raid.to>half){
+        let turn=Math.max(.3,(half-raid.from)/(raid.to-raid.from)*span);
+        for(const [from,to] of [...taken].sort((a,b)=>a[0]-b[0]))if(turn>from && turn<to)turn=to;
+        turnAt=Math.min(.98,turn/span);taken.push([turn-.2,turn+.4]);
+      }
+      for(let round=0;round<3;round++)for(const [from,to] of taken)for(const row of list){
+        if(!row.t.star || row.t.final || row.start>=to || row.start+row.lasts<=from)continue;
+        const before=from-row.lasts;
+        row.start=before>=0 && row.start-before<to-row.start?before:to;
+      }
+      list.sort((a,b)=>!!a.t.final-!!b.t.final || a.start-b.start);
+      for(let i=list.length-2;i>=0;i--)list[i].start=Math.min(list[i].start,list[i+1].start-list[i].lasts);
+      list.forEach((row,i)=>{row.start=Math.max(row.start,i?list[i-1].start+list[i-1].lasts:0);});
+      return list;
+    }
+    // Waits for a time on the shared clock, and for her if she changes shape.
+    function* until(start){
+      while(true){
+        yield* turning();
+        const left=opened+idle+start-clock;
+        if(left<=0)return;
+        yield Math.max(.004,Math.min(left,.1));
+      }
     }
 
     // --- the script. Each yield waits that many seconds.
-    let due=0;
     function* story(){
       host.style.opacity="";
       // Only the loading screen fades. Fading the stage draws all of it again, and
@@ -7168,9 +7214,27 @@
       yield .62;
       for(let i=0;i<3;i++)effects.play("tear",{group:"pour",delay:i*.035,gain:.75,rate:.8+.17*i+.05*Math.random(),pan:[-.45,.45,0][i]});
       const few=throws.length-stars.length,gap=(1.2+few*CARD_GAP)/Math.max(1,few);
-      due=clock;
-      planned=[0];for(const t of throws)planned.push(planned.at(-1)+(t.star?STAR_TIME:Math.min(.4,gap)+(loud(t.pull)?EFFECT_TIME:0))+spare);
-      for(const queue=[...throws];queue.length;){
+      planned=[0];for(const t of throws)planned.push(planned.at(-1)+(t.star?STAR_TIME:Math.min(.4,gap)+(loud(t.pull)?EFFECT_TIME:0)));
+      const fly=t=>{
+        reached=Math.max(reached,place.get(faceKey(t.pull)));t.flying=true;
+        scene.throwCard(cellsFor(t.pull),.5+.12*Math.random(),aim=>{
+          if(stopped)return;
+          scene.strike(aim,(t.crit?.85:.55)+Math.min(1,t.damage/200));hear("place",aim);hurt(t,aim);cry("light",aim,{gain:.42});
+        },0,ELEMENTS[t.charge?"lightning":t.melt?"fire":t.cast]?.hex);
+        hear("flick");
+      };
+      if(shared){
+        // The same moment for everyone, however long this PC took to get here.
+        opened=Math.max(0,((raid.startAt || began)-began)/1000)+1.04;
+        for(const {t,start} of timetable()){
+          yield* until(start);
+          yield* inOrder(t);
+          if(!t.star){fly(t);continue;}
+          while(attacking())yield .03;
+          yield* bigPull(t);
+        }
+        yield* until(span);
+      }else for(const queue=[...throws];queue.length;){
         yield* turning();
         // A big pull would hide her attack, so ordinary cards go first.
         let n=0;
@@ -7178,19 +7242,11 @@
         const [t]=queue.splice(n,1);
         yield* inOrder(t);
         throwing=Math.max(throwing,placeOf.get(t));thrownAt=clock;
-        due+=(t.star?STAR_TIME:Math.min(.4,gap)+(loud(t.pull)?EFFECT_TIME:0))+spare;
         if(t.star)yield* bigPull(t);
         else{
-          reached=Math.max(reached,place.get(faceKey(t.pull)));t.flying=true;
-          scene.throwCard(cellsFor(t.pull),.5+.12*Math.random(),aim=>{
-            if(stopped)return;
-            scene.strike(aim,(t.crit?.85:.55)+Math.min(1,t.damage/200));hear("place",aim);hurt(t,aim);cry("light",aim,{gain:.42});
-          },0,ELEMENTS[t.charge?"lightning":t.melt?"fire":t.cast]?.hex);
-          hear("flick");
+          fly(t);
           yield Math.min(.4,gap)*(.6+.8*Math.random())+(loud(t.pull)?EFFECT_TIME:0);
         }
-        // Someone with fewer packs throws slower, so everyone ends together.
-        if(raid.live && spare>0 && clock<due)yield due-clock;
       }
       while(throws.some(t=>!t.landed) || allies.some(a=>a.landed<a.cards.length) || strikes.some(s=>s.how==="hit" && !s.over)){yield .02;yield* turning();}
       // What the last cards did shows once he is out of the ice.
@@ -7268,11 +7324,12 @@
       if(!host.isConnected)return stop();
       if(scene.lost){stop();return done();}
       if(cardHidden()){last=null;return;}
-      let dt=last===null?0:Math.min(.04,(at-last)/1000);
+      // In a party a slow PC draws fewer pictures, but never runs slower.
+      let dt=last===null?0:Math.min(shared?.1:.04,(at-last)/1000);
       // Whoever came in late, or looked away, runs faster until they are level
       // with the rest of the party.
       const behind=raid.live?(performance.now()-began)/1000-clock:0;
-      chasing=behind>(chasing?.05:.4);
+      chasing=behind>(chasing?.02:.15);
       if(chasing && last!==null)dt=Math.min(.25,(at-last)/1000*3,behind);
       last=at;clock+=dt;
       if(size.changed){size.changed=false;scene.resize();}
@@ -7292,7 +7349,8 @@
         wait+=value;
       }
       if(scene.changing)idle+=dt;
-      attackTime();throwAllies(dt);barTime();everyoneUp();
+      if(shared && opened>=0 && !scene.changing && clock-momentAt>=.03){momentAt=clock;barsTo(Math.max(0,Math.min(1,(clock-opened-idle)/span)));const was=dealt;steer();if(dealt!==was)health();}
+      attackTime();throwAllies();barTime();everyoneUp();
       meter.tick(meterClock(),sumDealt);
       // The pale bar follows the real one, so each blow leaves a mark.
       const left=1-dealt/boss.health;
@@ -7319,7 +7377,6 @@
     // A party starts at the moment the server chose.
     wait=Math.max(.12,((raid.startAt || 0)-performance.now())/1000);
     began=Math.min(performance.now(),raid.startAt || Infinity);
-    for(const ally of allies)ally.next+=wait;
     frameId=requestAnimationFrame(frame);
   }
   // The live DPS panel of a raid. Times are seconds on the fight's own clock.
