@@ -324,7 +324,7 @@
       {name:"Best of Two",kind:"damage",text:"Roll two dice at the start of each fight and keep the highest"},
       {name:"Hot Streak",kind:"damage",text:"After rolling a 5 or 6, roll another die halfway through the fight\n5% increased Damage per point rolled for the rest of the fight"},
       {name:"Coin Flip",kind:"reward",party:1,text:"Flip a coin each fight, 50% chance for Heads\n20% increased Exalted Orbs on Heads\nAllies in your Party find 5% increased Exalted Orbs on Heads"},
-      {name:"Lucky Coin",kind:"reward",text:"+4% chance to find a Jewel per 50,000 Damage dealt, for each Heads during the fight"},
+      {name:"Lucky Coin",kind:"reward",text:"+1% chance to find a Jewel per 50,000 Damage dealt, for each Heads during the fight"},
       {name:"Second Coin",kind:"reward",text:"Flip an additional coin each fight\n(Each Heads counts)"},
       {name:"All In",kind:"damage",text:"50% chance each fight to deal 100% increased Damage for the last 5 seconds of the fight"}]},
     illusionist:{name:"Illusionist",tag:"Images and decoys",style:"Fights next to images of themself, until the boss breaks them.",nodes:[
