@@ -4084,6 +4084,7 @@
       <div class="uv-haul" tabindex="0" role="region" aria-label="What you opened">
         <div class="uv-raid-end">
           ${won.length || found.length?'<section class="uv-won" data-v-wonshelf aria-label="You won"><h4>'+(won.length?"You won":"You found")+'</h4>'+wonList(won,found)+"</section>":""}
+          ${raid?.lost?'<p class="uv-raid-bonus uv-gems-full"><b>Jewels full</b> '+lostWords(raid.lost)+"</p>":""}
           ${raid?.xp?'<p class="uv-raid-bonus" data-v-raidxp>'+xpLine(raid.xp)+"</p>":""}
           ${raid?.classXp?'<p class="uv-raid-bonus" data-v-raidclass>'+classLine(raid.classXp)+"</p>":""}
           ${raid?.bonus?'<p class="uv-raid-bonus"><b>'+(raid.allies.length?"Party bonus":"Passive bonus")+'</b> '+esc(raid.bonus)+"</p>":""}
@@ -4151,9 +4152,10 @@
       '<span><b>'+esc(lootNames({[kind]:n}))+'</b><small>'+(why?why+" · ":"")+"in your "+(kind==="booster"?"box stash":giftProducts.has(kind)?"pack stash":"wallet")+'</small></span></li>')).join("")+
       found.map(jewel=>'<li title="'+esc(gemStats(jewel).join("\n"))+'">'+gemPicture(jewel.kind)+'<span><b>'+esc(gemName(jewel))+'</b><small>In your jewels</small></span></li>').join("")+'</ul>';
   }
-  function showWon(loot,found=[]){
+  const lostWords=n=>"You missed "+numbers(n)+(n===1?" jewel":" jewels")+" because you have no room. Discard or sell some to find more.";
+  function showWon(loot,found=[],lost=0){
     loadOrbs(["divine","exalted"]);
-    find("won").querySelector("p").textContent=loot?"The boss fell, and you helped.":"Your last raid found this.";
+    find("won").querySelector("p").textContent=loot?"The boss fell, and you helped.":found.length?"Your last raid found this."+(lost?" "+lostWords(lost):""):lostWords(lost);
     find("wonlist").innerHTML=wonList(loot?[[loot]]:[],found);
     if(!find("won").open)find("won").showModal();
   }
@@ -4360,7 +4362,7 @@
         dailyDown=false;
         keepName(dailyBoss.profile);
         const paid=await claimBosses(dailyBoss.won);
-        if(lobby && (paid || late?.found.length)){fillLobby();showWon(paid?dailyWon:null,late?.found);}
+        if(lobby && (paid || late?.found.length || late?.lost)){fillLobby();showWon(paid?dailyWon:null,late?.found,late?.lost);}
         if(lobby && treeOffered() && (!bag || (dailyBoss.you.trades || 0)!==bag.waiting))void loadBag();
       }catch(error){
         // One missed answer changes nothing. What he said a moment ago still holds.
@@ -4397,7 +4399,7 @@
     Object.assign(raid,{boss,left,sent:!!reply,killed:reply?.killed===true,
       from:Math.max(0,health-before),to:health-left});
     if(raid.killed)raid.paid=await claimBosses(wonBosses(reply,[reply])).catch(()=>0);
-    if(reply){gainXp(raid,had,reply);raid.found=reply.found;raid.order=reply.sent;takeBars(raid,reply);}
+    if(reply){gainXp(raid,had,reply);raid.found=reply.found;raid.lost=reply.lost;raid.order=reply.sent;takeBars(raid,reply);}
     if(live && reply){await built;await joinParty(raid,live,id,had);}
     // The others don't have to wait for packs that never arrive.
     else if(live)tellParty({ready:false});
@@ -4996,6 +4998,8 @@
   // --- jewels: the server keeps them and all trades. This save only remembers
   // which ones are in your sockets, with their stats, so a fight never waits.
   let bag=null,bagLook=null,gemTab="mine",gemPick="",gemSlot=-1,gemSure="",gemWord="",gemBusy=false,trade=null;
+  // The jewels ticked to discard together, or null when you aren’t doing that.
+  let gemMany=null;
   // The market as it was last seen, how it is sorted, and the jewel you look at.
   let stall=null,stallKind="",stallSort="new",stallPick="";
   const gemArt={ruby:"Grand_Spectrum_Ruby",emerald:"Grand_Spectrum_Emerald",sapphire:"Grand_Spectrum_Sapphire",diamond:"Prism_of_Belief"};
@@ -5029,6 +5033,14 @@
     [now[from],now[to]]=[now[to],now[from]];
     saveSockets(now);
   }
+  const gemsFull=()=>!!bag && bag.jewels.length>=bag.most;
+  // What must not be discarded with a pile: in a socket, for sale, or offered.
+  function gemKept(){
+    const kept=new Map((bag?.trades || []).filter(t=>t.mine && !t.done).flatMap(t=>t.give.map(j=>[j.id,"In an offer"])));
+    for(const id of bag?.selling.keys() || [])kept.set(id,"For sale");
+    for(const jewel of savedSockets())if(jewel)kept.set(jewel.id,"In a socket");
+    return kept;
+  }
   const freeSocket=()=>mySockets().findIndex((j,i)=>!j && socketOpen(i,myTree()));
   function putJewel(slot,jewel){
     if(slot<0)return;
@@ -5037,6 +5049,7 @@
   // A raid's answer names the jewels it found.
   function foundJewels(reply){
     reply.found=(Array.isArray(reply.jewels)?reply.jewels:[]).map(readJewel).filter(jewel=>jewel?.id);
+    reply.lost=wholeAmount(reply.lost)?reply.lost:0;
     if(reply.found.length)bag=null;
   }
   function takeBag(reply){
@@ -5044,7 +5057,7 @@
     const list=rows=>(Array.isArray(rows)?rows:[]).map(readJewel).filter(jewel=>jewel?.id);
     const trades=reply.trades.filter(t=>typeof t?.id==="string").map(t=>({id:t.id,mine:t.mine===true,done:t.done===true,name:String(t.name).slice(0,20),level:t.level,give:list(t.give),get:list(t.get)}));
     const sales=(Array.isArray(reply.sales)?reply.sales:[]).filter(s=>typeof s?.id==="string" && s.id.length<=36 && wholeAmount(s.price) && s.price>0 && s.price<=MOST_PRICE);
-    bag={selling:new Map((Array.isArray(reply.selling)?reply.selling:[]).filter(row=>wholeAmount(row?.[1]))),jewels:list(reply.jewels),most:wholeAmount(reply.most)?reply.most:60,trades,waiting:trades.filter(t=>t.mine===t.done).length};
+    bag={selling:new Map((Array.isArray(reply.selling)?reply.selling:[]).filter(row=>wholeAmount(row?.[1]))),jewels:list(reply.jewels),most:wholeAmount(reply.most)?reply.most:60,many:reply.many===true,trades,waiting:trades.filter(t=>t.mine===t.done).length};
     if(dailyBoss?.you)dailyBoss.you.trades=bag.waiting;
     // A jewel that was traded away or discarded leaves its socket.
     const saved=savedSockets(),kept=saved.map(jewel=>jewel && bag.jewels.find(j=>j.id===jewel.id) || null);
@@ -5138,7 +5151,7 @@
     if(!lobby || !treeOffered())return;
     // Sent offers and the ones for you are under Trades until you pick a player.
     if(tab==="offers"){tab="trade";trade=null;}
-    gemTab=tab;gemSlot=slot;gemSure="";gemWord="";
+    gemTab=tab;gemSlot=slot;gemSure="";gemWord="";gemMany=null;
     paintGems();
     if(!find("gems").open)find("gems").showModal();
     void loadBag().then(()=>name?tradeWith(name):tab==="market"?loadStall(!!gemWord):null);
@@ -5155,7 +5168,7 @@
     const swapping=gemTab==="trade" && !!trade?.name;
     page.dataset.tab=gemTab==="trade" && !swapping?"offers":gemTab;
     const scrolled=[...page.querySelectorAll(".uv-gem-list")].map(list=>list.scrollTop),typed=page.querySelector("input")?.value || "";
-    page.innerHTML=(gemTab==="mine"?minePage:gemTab==="market"?marketPage:swapping?tradePage:offerPage)(jewels,socketed,typed);
+    page.innerHTML=(gemTab==="mine"?gemMany && bag?manyPage:minePage:gemTab==="market"?marketPage:swapping?tradePage:offerPage)(jewels,socketed,typed);
     if(gemTab==="mine")paintSockets(page,myTree(),mySockets(),"");
     page.querySelectorAll(".uv-gem-list").forEach((list,i)=>{list.scrollTop=scrolled[i] || 0;});
   }
@@ -5183,7 +5196,8 @@
     const jewel=jewels.find(j=>j.id===gemPick),slot=jewel?savedSockets().findIndex(j=>j?.id===jewel.id):-1,free=freeSocket(),price=jewel && bag.selling.get(jewel.id);
     return '<div class="uv-gem-list">'+(jewels.map(j=>gemCard(j,{on:j.id===gemPick,note:[socketed(j.id)?mySockets().some(s=>s?.id===j.id)?"In a socket":"In a locked socket":"",bag.selling.has(j.id)?"For sale: "+numbers(bag.selling.get(j.id))+" Ex":""].filter(Boolean).join(" · ")})).join("") ||
         '<p>'+(bag?"No jewels yet. "+(dropWords() || "Take the <b>Jewel Hunter</b> passive, then fight the boss."):"")+'</p>')+'</div>'+
-      '<aside><h4>'+numbers(jewels.length)+" / "+(bag?.most || 60)+'</h4>'+socketRow()+
+      '<aside><h4 class="uv-gem-head">'+numbers(jewels.length)+" / "+(bag?.most || 60)+(bag?.many && jewels.length>1?'<button type="button" class="uv-tool" data-gemact="many">Discard several</button>':"")+'</h4>'+
+      (gemsFull()?'<p class="uv-gems-full" title="Discard or sell some to make room.">Full. New jewels are lost.</p>':"")+socketRow()+
       (jewel?'<div class="uv-gem-pick" data-gem="'+jewel.kind+'">'+gemPicture(jewel.kind)+"<b>"+esc(gemName(jewel))+"</b><small>"+esc(JEWEL_THEMES[jewel.kind])+"</small></div>"+
         (slot>=0?'<button type="button" class="uv-button" data-gemact="out">Take out</button>':
           '<button type="button" class="uv-button" data-gemact="in"'+(free<0?" disabled":"")+'>Put in a socket</button>'+(free<0 && mySockets().some(Boolean)?"<small>No open socket is empty.</small>":""))+
@@ -5193,6 +5207,19 @@
         '<button type="button" class="uv-tool" data-gemact="discard"'+(slot>=0?" disabled":"")+'>'+(gemSure===jewel.id?"Really discard?":"Discard")+'</button>':
         "<p>"+(mySockets().some(Boolean) || free>=0?"Drag a jewel into a socket, or pick one to sell or trade it.":"Pick a jewel to sell or trade it.")+"</p>")+
       '<p class="uv-gem-tip">'+(TREE_SOCKETS.some((_,i)=>socketOpen(i,myTree()))?"":"You have no sockets yet. One opens when you take a passive next to it in the tree.")+"</p></aside>";
+  }
+  function manyPage(jewels){
+    const kept=gemKept();
+    gemMany=new Set(jewels.filter(j=>gemMany.has(j.id) && !kept.has(j.id)).map(j=>j.id));
+    const n=gemMany.size,rare=jewels.filter(j=>j.rare && gemMany.has(j.id)).length,magic=jewels.some(j=>!j.rare && !kept.has(j.id) && !gemMany.has(j.id));
+    return '<div class="uv-gem-list">'+jewels.map(j=>gemCard(j,{act:"mark",on:gemMany.has(j.id),off:kept.has(j.id),note:kept.get(j.id) || ""})).join("")+'</div>'+
+      '<aside><h4>'+numbers(jewels.length)+" / "+bag.most+"</h4><p>Click the jewels you want to discard.</p>"+
+      '<button type="button" class="uv-tool" data-gemact="markmagic"'+(magic?"":" disabled")+'>Pick all Magic</button>'+
+      '<button type="button" class="uv-tool" data-gemact="unmark"'+(n?"":" disabled")+'>Pick none</button>'+
+      '<p class="uv-gem-count"><b>'+numbers(n)+"</b> picked"+(rare?", <em>"+numbers(rare)+" Rare</em>":"")+"</p>"+
+      '<button type="button" class="uv-button" data-gemact="discardmany"'+(n?"":" disabled")+'>'+(gemSure==="many"?"Really discard "+numbers(n)+"?":"Discard"+(n?" "+numbers(n):""))+"</button>"+
+      '<button type="button" class="uv-tool" data-gemact="manyoff">Back</button>'+
+      '<p class="uv-gem-tip">You can’t get discarded jewels back.</p></aside>';
   }
   function whoForm(typed){
     const friends=(party?.view.members || []).filter(m=>!m.you && m.name!=="Exile").map(m=>m.name);
@@ -5229,7 +5256,23 @@
   function gemClick(button){
     const {gemact:act,jewel:id,name}=button?.dataset || {},chosen=bag?.jewels.find(j=>j.id===gemPick);
     if(!act || gemBusy)return;
-    if(act!=="discard")gemSure="";
+    if(act!=="discard" && act!=="discardmany")gemSure="";
+    if(gemMany && act==="mark"){if(!gemMany.delete(id))gemMany.add(id);}
+    else if(act==="many"){gemMany=new Set();gemPick="";gemSlot=-1;gemWord="";}
+    else if(act==="manyoff")gemMany=null;
+    else if(act==="unmark")gemMany=new Set();
+    else if(act==="markmagic"){const kept=gemKept();for(const j of bag.jewels)if(!j.rare && !kept.has(j.id))gemMany.add(j.id);}
+    else if(act==="discardmany"){
+      if(gemSure!=="many")gemSure="many";
+      else{
+        const ids=[...gemMany];gemSure="";
+        return void askJewels({do:"discard",jewels:ids}).then(ok=>{
+          if(!ok)return;
+          gemMany=null;gemWord=numbers(ids.length)+(ids.length===1?" jewel":" jewels")+" discarded.";
+          if(find("gems").open)paintGems();
+        });
+      }
+    }
     if(act==="look")stallPick=id;
     else if(act==="mine")gemTab="mine";
     else if(act==="offers")trade=null;
@@ -5631,7 +5674,7 @@
     const {boss,left}=lobbyBoss(),down=!raidOnline() || dailyDown;
     find("lobbyname").textContent=boss.name;
     find("lobbybeat").textContent="Beat "+boss.short+" for the loot";
-    {const d=jewelDrops();find("lobbydrops").hidden=!d;if(d){find("lobbydroptext").textContent=numbers(d.damage)+" damage: "+d.chance+"% for a jewel";find("lobbydrops").title=dropWords();fillChanged("lobbydropgem",gemPicture("ruby"));}}
+    {const d=jewelDrops();find("lobbydrops").hidden=!d;if(d){const full=gemsFull();find("lobbydrops").toggleAttribute("data-full",full);find("lobbydroptext").textContent=full?"Jewels full: "+numbers(bag.jewels.length)+" / "+numbers(bag.most):numbers(d.damage)+" damage: "+d.chance+"% for a jewel";find("lobbydrops").title=full?"New jewels are lost until you discard or sell some.":dropWords();fillChanged("lobbydropgem",gemPicture("ruby"));}}
     find("lobbyhealth").style.setProperty("--left",left/boss.health);
     find("lobbyleft").textContent=down?"Can’t be reached right now":!dailyBoss?"Looking for the boss…":numbers(left)+" / "+numbers(boss.health)+" life";
     const loot=find("lobbyloot"),names=lootNames(boss.loot);
