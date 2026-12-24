@@ -807,8 +807,10 @@
 #unique-vault .uv-raid-bars img {position:absolute;left:2px;top:2px;width:20px;height:20px}
 #unique-vault .uv-raid-bars img~small {left:28px}
 #unique-vault .uv-raid-bars [data-spent] {opacity:.5}
-/* The stun bar, right under her health. The mark is where she is primed. */
-#unique-vault .uv-raid-stun {--el:#d9a520;margin-top:9px}
+/* The stun bar, right under her health and clearly smaller than it. The mark is
+   where she is primed. */
+#unique-vault .uv-raid-stun {--el:#d9a520;width:60%;height:16px;margin:7px auto 0;font-size:12px;line-height:16px}
+#unique-vault .uv-raid-stun i {border-width:1px}
 #unique-vault .uv-raid-stun s {position:absolute;left:70%;top:0;bottom:0;width:2px;background:#fff;box-shadow:0 0 0 1px #000}
 #unique-vault .uv-raid-stun[data-primed] {--el:#ffc62b}
 #unique-vault .uv-raid-stun[data-primed] i {border-color:#fff2c0;box-shadow:0 0 12px 2px #ffc62b}
@@ -829,6 +831,10 @@
 /* Everyone's health, and what her attacks do to it. */
 #unique-vault .uv-raid-lives {display:flex;width:100%;align-items:end;justify-content:center;gap:14px}
 #unique-vault .uv-raid-lives:empty {display:none}
+/* With four allies or more they stand below you, unless there is room beside you. */
+#unique-vault .uv-raid-lives:has(>:nth-child(5)) {flex-wrap:wrap;gap:8px 10px}
+#unique-vault .uv-raid-lives:has(>:nth-child(5))>.uv-hp:not([data-you]) {flex:0 1 calc((100% - 40px)/5);min-width:0;max-width:176px}
+#unique-vault .uv-raid-lives:has(>:nth-child(5))>.uv-hp[data-you] {flex:0 0 min(100%,444px);margin-inline:calc((100% - min(100%,444px))/2)}
 #unique-vault .uv-hp {position:relative;display:grid;flex:0 1 192px;min-width:122px;grid-template-columns:44px minmax(0,1fr);gap:3px 0;align-items:end;color:#f6e6cb;font:600 14px/1.15 var(--uv-text,sans-serif);text-shadow:0 0 3px #000,0 1px 3px #000}
 #unique-vault .uv-hp[data-you] {flex:0 1 444px;min-width:240px;grid-template-columns:64px minmax(0,1fr);font-size:17px}
 #unique-vault .uv-hp .uv-portrait {grid-row:1/3;z-index:1;width:44px;height:44px;text-shadow:none}
@@ -861,7 +867,10 @@
 #unique-vault .uv-raid-down span {min-height:24px;font:600 18px/24px var(--uv-text,sans-serif);color:#f1dcc0;text-shadow:0 0 3px #000,0 1px 3px #000}
 #unique-vault .uv-raid-passives {display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin:0;padding:0;list-style:none}
 #unique-vault .uv-raid-passives li {display:flex;align-items:center;gap:6px;height:34px;box-sizing:border-box;padding:0 9px 0 5px;background:#120b09e0;border:1px solid #5d4126;color:#b9a27f;font:600 14px/1 var(--uv-text,sans-serif);white-space:nowrap}
+#unique-vault .uv-raid-passives li[data-by] {border-color:#4f7ea8}
 #unique-vault .uv-raid-passives li[data-on] {border-color:#e0a24a;color:#ffe2a0}
+#unique-vault .uv-raid-passives li[data-now] {border-color:#ffd183;color:#fff0cf;box-shadow:0 0 12px #e0a24a8a}
+#unique-vault .uv-raid-passives li[data-now] b {width:auto;min-width:40px}
 #unique-vault .uv-raid-passives .uv-passive {flex:none;width:26px;height:26px}
 #unique-vault .uv-raid-passives li:not([data-on]) .uv-passive {opacity:.6}
 #unique-vault .uv-raid-passives b {width:40px;text-align:left;font-variant-numeric:tabular-nums}
@@ -964,14 +973,48 @@
 #unique-vault .uv-party-room>span {flex:1;min-width:0;color:#dcc39c;font-size:14px;line-height:1.3}
 #unique-vault .uv-party-join {display:grid;gap:7px;margin-top:9px}
 #unique-vault [data-v-treeopen] b {display:inline-block;min-width:18px;box-sizing:border-box;padding:0 5px;border-radius:9px;background:#e2a64f;color:#23130a;font:700 12px/18px var(--font-ui,"Segoe UI",sans-serif);text-align:center}
-#unique-vault .uv-raid-tree {width:min(1130px,94vw,calc((86vh - 104px)*4/3 + 326px))}
+#unique-vault .uv-raid-tree {width:min(1500px,95vw,calc((92vh - 104px)*5/3 + 378px));max-height:95vh}
 #unique-vault .uv-raid-tree header>span {margin-left:auto;padding-right:18px;color:#d9c6a8;font-size:14px}
 #unique-vault .uv-raid-tree header b {color:#ffda99;font:600 20px Georgia,serif}
-#unique-vault .uv-tree-body {display:grid;grid-template-columns:minmax(0,1fr) 248px;gap:20px;margin-top:12px}
-#unique-vault .uv-tree {position:relative;aspect-ratio:4/3;background:radial-gradient(ellipse at 50% 50%,#6b351b66,transparent 64%),#0b0807;box-shadow:inset 0 0 50px #000c}
+#unique-vault .uv-tree-body {position:relative;display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:20px;margin-top:12px}
+/* The passives grow and shrink with the sheet, so the room between them stays. */
+#unique-vault .uv-tree {position:relative;container-type:inline-size;aspect-ratio:5/3;background:radial-gradient(ellipse at 50% 50%,#6b351b66,transparent 64%),#0b0807;box-shadow:inset 0 0 50px #000c}
 #unique-vault .uv-tree svg {position:absolute;inset:0;width:100%;height:100%}
-#unique-vault .uv-tree line {stroke:#5a4632;stroke-width:3}
-#unique-vault .uv-tree line[data-on] {stroke:#f3bb66;stroke-width:4}
+/* One area for each pack, in its colour. The lines inside it are stronger than
+   those to its neighbours. Gold is taken, green is what comes next. */
+#unique-vault .uv-tree [data-area] {--pack:#c5ced9}
+#unique-vault .uv-tree [data-area=celestial] {--pack:#f1d267}
+#unique-vault .uv-tree [data-area=eclipse] {--pack:#e58fe0}
+#unique-vault .uv-tree [data-area=currency] {--pack:#55d9a4}
+#unique-vault .uv-tree [data-area=mirror] {--pack:#6db4ff}
+#unique-vault .uv-tree [data-area=cow] {--pack:#ff6b58}
+#unique-vault .uv-tree polygon {fill:var(--pack);stroke:var(--pack);stroke-width:54;stroke-linejoin:round;opacity:.1;transition:opacity .15s}
+#unique-vault .uv-tree polygon[data-picked] {opacity:.2}
+#unique-vault .uv-tree>.uv-tree-name {position:absolute;transform:translate(-50%,-50%);color:color-mix(in srgb,var(--pack) 70%,#fff);font:600 clamp(12px,1.35cqw,15px)/1 var(--uv-text,sans-serif);text-shadow:0 1px 3px #000,0 0 5px #000;pointer-events:none}
+#unique-vault .uv-tree line {stroke:#6b543c;stroke-width:3}
+#unique-vault .uv-tree line[data-between] {stroke:#3b3026;stroke-width:2}
+#unique-vault .uv-tree line[data-next] {stroke:#5f9c51;stroke-width:3}
+#unique-vault .uv-tree line[data-on] {stroke:#f3bb66;stroke-width:5}
+/* Synergies: a band around two passives, and what they do together. */
+#unique-vault .uv-tree line[class] {stroke-linecap:round;stroke-width:11;stroke:#33675a}
+#unique-vault .uv-tree line.uv-pair-band {stroke-width:58;stroke:none}
+#unique-vault .uv-tree line.uv-pair-edge[data-shown] {stroke-width:62;stroke:#4f8877}
+#unique-vault .uv-tree line.uv-pair-band[data-shown] {stroke:#152a24}
+#unique-vault .uv-tree line.uv-pair-edge[data-on] {stroke:#5ff0c2}
+#unique-vault .uv-tree line.uv-pair-band[data-on] {stroke:#1c4a3d}
+#unique-vault .uv-tree:not([data-pairs]) :is(line[class],.uv-kind[data-kind=pair]) {display:none}
+#unique-vault .uv-tree-key .uv-kind[data-kind=pair] {--kind:#5ff0c2}
+#unique-vault .uv-tree-key .uv-kind[data-kind=pair]::before {border-radius:5px;width:17px;height:9px;margin:0 -3px;background:#1c4a3d;box-shadow:0 0 0 1.5px var(--kind)}
+#unique-vault .uv-tree button[data-partner] {outline:2px dashed #5ff0c2;outline-offset:5px}
+#unique-vault .uv-pair {display:block;margin-top:8px;padding-left:9px;border-left:2px solid #4d7568;color:#cfc3ae;white-space:pre-line}
+#unique-vault .uv-remind {color:#a3988a;font-size:.9em}
+#unique-vault .uv-pair em {display:block;color:#8fbcad;font-style:normal;font-size:13px}
+#unique-vault .uv-pair[data-on] {border-color:#5ff0c2;color:#efe6d2}
+#unique-vault .uv-pair[data-on] em {color:#5ff0c2}
+#unique-vault .uv-pair[data-brief] {margin-top:5px;white-space:nowrap}
+#unique-vault .uv-pair[data-brief]+.uv-pair {margin-top:0}
+#unique-vault .uv-pair-icons {display:flex;flex:none}
+#unique-vault .uv-pair-icons .uv-passive+.uv-passive {margin-left:-10px}
 #unique-vault .uv-kind {--kind:#ff8a5c;color:var(--kind);font-weight:600}
 #unique-vault .uv-kind[data-kind=reward] {--kind:#ffd66e}
 #unique-vault .uv-kind[data-kind=party] {--kind:#8fc7ff}
@@ -991,8 +1034,48 @@
 #unique-vault .uv-tree button[data-kind=party]::after {--kind:#8fc7ff}
 #unique-vault .uv-tree button[data-kind=defence]::after {--kind:#5fe0c4}
 #unique-vault .uv-tree>:is(button,img,span) {position:absolute;transform:translate(-50%,-50%)}
-#unique-vault .uv-tree-start {display:grid;place-items:center;width:58px;height:58px;border-radius:50%;background:radial-gradient(#b8672b,#3b1f12 74%);box-shadow:0 0 0 2px #d79a55,0 0 0 6px #20110a,0 0 30px #e48d3f80;color:#fff0d4;font:600 24px/1 Georgia,serif}
-#unique-vault .uv-tree>img {height:10.5%;width:auto;filter:drop-shadow(0 0 10px #e48d3f66);pointer-events:none}
+#unique-vault .uv-tree-start small {display:block;margin-top:2px;font:600 clamp(9px,1cqw,11px)/1 var(--uv-text,sans-serif);color:#f3d9b0}
+#unique-vault .uv-tree-start b {font:inherit}
+#unique-vault .uv-tree-start {display:grid;place-content:center;justify-items:center;width:clamp(50px,6cqw,68px);height:clamp(50px,6cqw,68px);border-radius:50%;background:radial-gradient(#b8672b,#3b1f12 74%);box-shadow:0 0 0 2px #d79a55,0 0 0 6px #20110a,0 0 30px #e48d3f80;color:#fff0d4;font:600 24px/1 Georgia,serif}
+#unique-vault .uv-tree>img {height:9%;width:auto;filter:drop-shadow(0 0 10px #e48d3f66);pointer-events:none}
+/* Classes: the list of six, and the passives of the one you look at. */
+#unique-vault .uv-raid-tree .uv-tree-tabs {margin:0 0 0 24px}
+#unique-vault .uv-tree-tabs[hidden],#unique-vault :is(.uv-tree,.uv-class)[hidden] {display:none}
+#unique-vault .uv-tree-tabs b {display:inline-block;min-width:18px;box-sizing:border-box;margin-left:4px;padding:0 5px;border-radius:9px;background:#e2a64f;color:#23130a;font:700 12px/18px var(--font-ui,"Segoe UI",sans-serif);text-align:center}
+#unique-vault .uv-class {display:grid;grid-template-columns:minmax(190px,25%) minmax(0,1fr);gap:14px;aspect-ratio:5/3;min-height:0}
+#unique-vault :is(.uv-class-list button,.uv-class-map) {--pack:#c5ced9}
+#unique-vault :is(.uv-class-list button,.uv-class-map)[data-class=warlord] {--pack:#f1d267}
+#unique-vault :is(.uv-class-list button,.uv-class-map)[data-class=diviner] {--pack:#e58fe0}
+#unique-vault :is(.uv-class-list button,.uv-class-map)[data-class=gambler] {--pack:#55d9a4}
+#unique-vault :is(.uv-class-list button,.uv-class-map)[data-class=illusionist] {--pack:#6db4ff}
+#unique-vault :is(.uv-class-list button,.uv-class-map)[data-class=bloodlord] {--pack:#ff6b58}
+#unique-vault .uv-class-list {display:grid;grid-auto-rows:minmax(0,1fr);gap:8px;min-height:0}
+#unique-vault .uv-class-list button {display:flex;align-items:center;gap:12px;min-width:0;min-height:0;padding:6px 12px;border:1px solid #5a4632;background:linear-gradient(90deg,color-mix(in srgb,var(--pack) 16%,#130d0a),#130d0a 75%);color:#efdabe;text-align:left;cursor:pointer}
+#unique-vault .uv-class-list button:hover {border-color:color-mix(in srgb,var(--pack) 60%,#5a4632)}
+#unique-vault .uv-class-list button[aria-pressed=true] {border-color:var(--pack);background:linear-gradient(90deg,color-mix(in srgb,var(--pack) 34%,#130d0a),#17100c 85%)}
+#unique-vault .uv-class-list .uv-passive {flex:none;width:46px;height:46px;box-shadow:0 0 0 2px color-mix(in srgb,var(--pack) 60%,#20110a)}
+#unique-vault .uv-class-list span {display:grid;gap:2px;min-width:0}
+#unique-vault .uv-class-list b {color:#ffe1b0;font:500 18px/1.2 Georgia,serif}
+#unique-vault .uv-class-list b .uv-level {margin:0 0 0 7px;color:#ffd58a;font-size:12px;vertical-align:2px}
+#unique-vault .uv-class-chip {display:inline-flex;align-items:center;gap:3px;color:#ffd58a;font:600 12px/1 var(--uv-text,sans-serif);vertical-align:-4px}
+#unique-vault .uv-class-chip .uv-passive {width:18px;height:18px;border-radius:50%;box-shadow:0 0 0 1px #a87642}
+#unique-vault .uv-class-chip em {font-style:normal}
+#unique-vault .uv-lobby-seat .uv-class-chip {position:absolute;top:6px;right:7px}
+#unique-vault .uv-raid-who strong .uv-class-chip {margin-left:8px}
+#unique-vault .uv-class-list :not(b)>small {color:#cdb898;font-size:13px}
+#unique-vault .uv-class-list [data-mine] small {color:#ffd183;font-weight:600}
+#unique-vault .uv-class>section {display:flex;flex-direction:column;gap:10px;min-width:0;min-height:0}
+#unique-vault .uv-class>section>header {display:flex;align-items:center;gap:16px;margin:0;padding:0;border:0}
+#unique-vault .uv-class>section>header>span {flex:1;min-width:0;margin:0;padding:0}
+#unique-vault .uv-class h4 {margin:0;color:#ffe1b0;font:500 24px/1.2 Georgia,serif}
+#unique-vault .uv-class header p {margin:3px 0 0;padding:0;border:0;color:#d9c6a8;font-size:14px;line-height:1.35}
+#unique-vault .uv-class header button {flex:none}
+#unique-vault .uv-class-map {flex:1;min-height:0;aspect-ratio:auto;background:radial-gradient(ellipse at 50% 45%,color-mix(in srgb,var(--pack) 26%,transparent),transparent 66%),#0b0807}
+#unique-vault .uv-class-map button {width:clamp(50px,11cqw,76px);height:clamp(50px,11cqw,76px)}
+#unique-vault .uv-class-map button[data-last] {width:clamp(66px,15cqw,104px);height:clamp(66px,15cqw,104px)}
+#unique-vault .uv-class-map button[data-last][data-state=taken] {box-shadow:0 0 0 2px var(--rim),0 0 0 4px #120b08,0 0 26px 6px color-mix(in srgb,var(--pack) 60%,transparent)}
+#unique-vault .uv-class-map>.uv-class-glow {left:50%;top:52%;height:74%;opacity:.28;filter:blur(7px);-webkit-mask-image:radial-gradient(closest-side,#000 35%,transparent)}
+#unique-vault .uv-class-map svg {overflow:visible}
 #unique-vault .uv-tree-side {display:flex;flex-direction:column;align-items:flex-start;gap:14px;min-width:0}
 #unique-vault .uv-tree-earn {width:100%;margin-top:auto;padding-top:12px;border-top:1px solid #5a463280}
 #unique-vault .uv-tree-earn h4 {margin:0 0 6px;color:#ffe1b0;font:500 20px/1.3 Georgia,serif}
@@ -1001,7 +1084,7 @@
 #unique-vault small.uv-level {display:inline-block;box-sizing:border-box;min-width:24px;margin-right:3px;padding:0 4px;border:1px solid #a87642;background:#1c100a;color:#ffd58a;font:600 12px/17px var(--uv-text,sans-serif);text-align:center;vertical-align:1px;font-variant-numeric:tabular-nums}
 #unique-vault .uv-tree-bar {display:block;height:8px;margin:4px 0 8px;overflow:hidden;background:#0a0807;box-shadow:inset 0 0 0 1px #6d5236}
 #unique-vault .uv-tree-bar i {display:block;height:100%;transform-origin:left;background:linear-gradient(#f0b862,#b8672b)}
-#unique-vault .uv-tree button {--rim:#6b5138;display:grid;place-items:center;width:46px;height:46px;padding:0;border:0;border-radius:50%;background:radial-gradient(#2d221b,#120d0b 74%);box-shadow:0 0 0 2px var(--rim),0 0 0 4px #120b08,0 3px 8px #000b;cursor:pointer}
+#unique-vault .uv-tree button {--rim:#6b5138;display:grid;place-items:center;width:clamp(38px,4.6cqw,52px);height:clamp(38px,4.6cqw,52px);padding:0;border:0;border-radius:50%;background:radial-gradient(#2d221b,#120d0b 74%);box-shadow:0 0 0 2px var(--rim),0 0 0 4px #120b08,0 3px 8px #000b;cursor:pointer}
 #unique-vault [data-element=poison] {--el:#9df25c}
 #unique-vault [data-element=cold] {--el:#a4e4ff}
 #unique-vault [data-element=fire] {--el:#ff9a45}
@@ -1010,8 +1093,9 @@
 #unique-vault [data-element=bleed] {--el:#ff6b62}
 #unique-vault [data-element=strike] {--el:#ff5a3c}
 #unique-vault [data-element=guard] {--el:#ffd26a}
+#unique-vault [data-element=power] {--el:#ffe9b8}
 #unique-vault .uv-kind[data-element] {--kind:var(--el)}
-#unique-vault .uv-tree button[data-element] {width:54px;height:54px;background:radial-gradient(color-mix(in srgb,var(--el) 34%,#1a120e),#120d0b 74%)}
+#unique-vault .uv-tree button[data-element] {width:clamp(46px,5.4cqw,60px);height:clamp(46px,5.4cqw,60px);background:radial-gradient(color-mix(in srgb,var(--el) 34%,#1a120e),#120d0b 74%)}
 #unique-vault .uv-tree button[data-element]::after {--kind:var(--el)}
 #unique-vault .uv-raid-tree .uv-money[data-orb]:empty {display:block;font-size:0;line-height:0}
 #unique-vault .uv-raid-tree .uv-money[data-orb]:empty::before {display:block;width:100%;height:100%;margin:0}
@@ -1022,11 +1106,17 @@
 #unique-vault .uv-tree button[data-state=taken] {--rim:#ffd183;background:radial-gradient(#7a4a22,#2a150b 74%)}
 #unique-vault .uv-tree button[data-element][data-state=taken] {background:radial-gradient(color-mix(in srgb,var(--el) 62%,#2a150b),#2a150b 78%);box-shadow:0 0 0 2px var(--rim),0 0 0 4px #120b08,0 0 18px 3px color-mix(in srgb,var(--el) 55%,transparent)}
 #unique-vault .uv-tree button[data-state=taken] .uv-passive {filter:brightness(1.15)}
-#unique-vault .uv-tree button[data-small] {width:36px;height:36px}
+#unique-vault .uv-tree button[data-small] {width:clamp(31px,3.6cqw,41px);height:clamp(31px,3.6cqw,41px)}
 #unique-vault .uv-tree button[data-small]::after {width:9px;height:9px}
+#unique-vault .uv-tree button[data-state=far]:not(:hover,[aria-pressed=true])::after {opacity:.55}
 #unique-vault .uv-tree button:hover {filter:brightness(1.3)}
 #unique-vault .uv-tree button[aria-pressed=true] {outline:2px solid #fff0cd;outline-offset:5px}
-#unique-vault .uv-tree-node {display:grid;grid-template-rows:52px minmax(178px,auto) auto 36px;justify-items:start;color:#e6d2b2;font-size:15px}
+#unique-vault .uv-tree-words {position:absolute;z-index:6;inset:0;columns:3 280px;column-gap:32px;margin:0;padding:18px 22px;overflow:auto;background:#100b09;border:1px solid #6b5138;color:#efdcc0;font:14px/1.4 var(--uv-text,sans-serif)}
+#unique-vault .uv-tree-words[hidden] {display:none}
+#unique-vault .uv-tree-words>div {break-inside:avoid;padding-bottom:16px}
+#unique-vault .uv-tree-words dt {color:#ffd183;font-weight:600;font-size:15px}
+#unique-vault .uv-tree-words dd {margin:2px 0 0;white-space:pre-line}
+#unique-vault .uv-tree-node {display:grid;grid-template-rows:52px minmax(206px,auto) auto 36px;justify-items:start;color:#e6d2b2;font-size:15px}
 #unique-vault .uv-tree-node>div {display:flex;align-items:center;gap:12px}
 #unique-vault .uv-tree-icon {width:48px;height:48px;flex:none}
 #unique-vault .uv-tree-icon .uv-passive {width:100%;height:100%;box-shadow:0 0 0 2px #a87a45}
@@ -1041,7 +1131,7 @@
 #unique-vault .uv-portrait .uv-passive {width:100%;height:100%;box-shadow:0 0 0 2px #a87a45,0 0 0 4px #120b08,0 3px 9px #000c}
 #unique-vault .uv-portrait>.uv-level {position:absolute;bottom:-7px;margin:0}
 /* A player's profile: who they are on top, the tree, and what they did beside it. */
-#unique-vault .uv-profile {width:min(1250px,95vw,calc((86vh - 118px)*4/3 + 424px))}
+#unique-vault .uv-profile {width:min(1560px,95vw,calc((90vh - 118px)*5/3 + 424px))}
 #unique-vault .uv-profile .uv-tree-body {grid-template-columns:minmax(0,1fr) 350px}
 #unique-vault .uv-profile header {gap:18px}
 #unique-vault .uv-profile header>span[data-v-profileface] {margin:0;padding:3px 0 0 4px}
@@ -1073,18 +1163,56 @@
 #unique-vault .uv-profile dt {display:flex;justify-content:space-between;align-items:center;gap:4px;color:#bfa98a;font-size:12px;line-height:18px;white-space:nowrap}
 #unique-vault .uv-profile dt .uv-place {padding:0 5px;font-size:11px}
 #unique-vault .uv-profile dd {margin:0;color:#ffe9c2;font:600 17px/1.25 var(--uv-text,sans-serif);font-variant-numeric:tabular-nums}
+#unique-vault .uv-profile .uv-profile-tabs {display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:0}
+#unique-vault .uv-profile :is(.uv-sheet,.uv-profile-records)[hidden] {display:none}
+#unique-vault .uv-profile-records {display:grid;gap:12px}
+#unique-vault .uv-sheet {display:grid;gap:9px;align-content:start}
+#unique-vault .uv-profile .uv-sheet h4 {padding-bottom:3px;border-bottom:1px solid #5a4632}
+#unique-vault .uv-sheet section>div {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 8px;margin:4px -6px 0}
+#unique-vault .uv-sheet button {display:flex;justify-content:space-between;align-items:center;gap:6px;min-width:0;padding:0 6px;border:0;border-radius:3px;background:none;color:#bfa98a;font:400 13px/25px var(--uv-text,sans-serif);text-align:left;white-space:nowrap;cursor:pointer}
+#unique-vault .uv-sheet button b {color:#ffe9c2;font-size:14px;font-weight:600;font-variant-numeric:tabular-nums}
+#unique-vault .uv-sheet button[data-none] b {color:#8d7a62}
+#unique-vault .uv-sheet button:is(:hover,:focus-visible) {background:#3a231480;color:#ffe2b4}
+#unique-vault .uv-sheet button[aria-expanded=true] {background:#4a2c17;color:#ffe9c2;box-shadow:inset 0 0 0 1px #d79a55}
+#unique-vault .uv-profile .uv-sheet p {display:flex;flex-wrap:wrap;gap:0 4px;margin:2px -6px 0;padding:0;border:0}
+#unique-vault .uv-sheet button.uv-sheet-class {margin:0 -6px;padding:4px 6px}
+#unique-vault .uv-sheet button.uv-sheet-class b {font:500 18px/1.2 Georgia,serif}
+#unique-vault .uv-sheet-class span {display:flex;gap:4px}
+#unique-vault .uv-sheet-class .uv-passive {display:block;width:26px;height:26px;border-radius:50%;box-shadow:0 0 0 1px #d79a55}
+#unique-vault .uv-stat-details {position:absolute;right:10px;z-index:3;box-sizing:border-box;width:min(350px,60%);max-height:calc(100% - 16px);overflow:auto;padding:13px 15px 14px;border:1px solid #d79a55;background:#160e0af7;box-shadow:0 10px 34px #000d;color:#e6d2b2;font:400 14px/1.4 var(--uv-text,sans-serif)}
+#unique-vault .uv-stat-details[hidden] {display:none}
+#unique-vault .uv-profile .uv-stat-details header {display:flex;align-items:center;gap:10px;margin:0}
+#unique-vault .uv-profile .uv-stat-details h4 {flex:1;margin:0;color:#ffe9c2;font:500 19px/1.2 Georgia,serif}
+#unique-vault .uv-stat-details header b {color:#ffcf83;font-size:18px;font-variant-numeric:tabular-nums}
+#unique-vault .uv-stat-details header .uv-shopclose {position:static;flex:none;width:26px;height:26px;min-width:0;min-height:0;padding:0;font-size:17px;line-height:1}
+#unique-vault .uv-stat-details p {margin:6px 0 0;color:#cdb793;font-size:13px}
+#unique-vault .uv-stat-details ul {margin:11px 0 0;padding:0;list-style:none}
+#unique-vault .uv-detail-packs {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px}
+#unique-vault .uv-detail-packs li {display:grid;justify-items:center;gap:3px;color:#ffe9c2;font-size:13px;font-variant-numeric:tabular-nums}
+#unique-vault .uv-detail-packs img {height:42px;width:auto}
+#unique-vault .uv-detail-from {display:grid;gap:9px}
+#unique-vault .uv-detail-from li {display:flex;align-items:flex-start;gap:10px;font-size:13px}
+#unique-vault .uv-detail-from b {display:block;color:#ffe2a0;font-size:14px}
+#unique-vault .uv-detail-from span {min-width:0;white-space:pre-line}
+#unique-vault .uv-detail-from :is(.uv-passive,.uv-gem) {flex:none;width:30px;height:30px;border-radius:50%}
 #unique-vault .uv-raid-tree.uv-profile .uv-tree-side>p {margin:auto 0 0;padding:0;border:0;color:#bfa888;font-size:13px}
 #unique-vault .uv-raid-tree.uv-profile .uv-tree-side>p:empty {display:none}
 #unique-vault .uv-profile-map {position:relative;align-self:start;min-width:0}
-#unique-vault .uv-read-note {position:absolute;z-index:2;box-sizing:border-box;width:270px;padding:11px 14px 12px;background:#0d0806f5;box-shadow:0 0 0 1px #a87a45,0 8px 26px #000d;color:#efdcc0;font-size:14px;line-height:1.4;white-space:pre-line;pointer-events:none}
+#unique-vault .uv-read-note {position:absolute;z-index:2;box-sizing:border-box;width:290px;padding:11px 14px 12px;background:#0d0806f5;box-shadow:0 0 0 1px #a87a45,0 8px 26px #000d;color:#efdcc0;font-size:14px;line-height:1.4;white-space:pre-line;pointer-events:none}
 #unique-vault .uv-read-note b {display:block;color:#ffe1b0;font:500 18px/1.3 Georgia,serif}
 #unique-vault .uv-read-note .uv-kind {display:block;margin-bottom:5px;font-size:13px}
 #unique-vault .uv-read-note .uv-kind::after {content:none!important}
+#unique-vault .uv-read-note .uv-kind+.uv-kind {margin-top:-3px}
+#unique-vault .uv-tree-node .uv-kind+.uv-kind {margin-left:4px}
 #unique-vault .uv-profile-map>.uv-pack-peek {inset:0;justify-items:center;background:#070403c4}
 #unique-vault .uv-profile-map>.uv-pack-peek>.uv-card {width:min(62cqh,60cqw,440px)}
-/* Four seats to a party. An empty one invites a friend. */
+/* Six seats to a party, four with an older version in it. An empty one invites a friend. */
 #unique-vault .uv-lobby-party>h4 em {margin-left:auto;color:#d9b98c;font:600 14px/1 var(--uv-text,sans-serif);font-variant-numeric:tabular-nums}
-#unique-vault .uv-lobby .uv-lobby-party ul[data-v-lobbyseats] {grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin-top:11px}
+#unique-vault .uv-lobby .uv-lobby-party ul[data-v-lobbyseats] {grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-top:11px}
+#unique-vault .uv-lobby .uv-lobby-party ul[data-v-lobbyseats][data-seats="4"] {grid-template-columns:repeat(2,minmax(0,1fr))}
+#unique-vault [data-seats="6"]>.uv-lobby-seat {padding-inline:3px}
+#unique-vault .uv-lobby [data-seats="6"]>.uv-lobby-seat .uv-class-chip {right:3px;top:5px;flex-direction:column;gap:2px}
+#unique-vault .uv-lobby [data-seats="6"]>.uv-lobby-seat .uv-seat-crown {left:4px;top:5px}
 #unique-vault .uv-lobby-seat {position:relative;display:grid;justify-items:center;align-content:center;gap:1px;box-sizing:border-box;min-width:0;height:112px;padding:8px 8px 7px;background:radial-gradient(ellipse at 50% 26%,#5a2a18d0,#150b08e8 74%);box-shadow:inset 0 0 0 1px #7d5430;color:#ffe9c2;text-align:center}
 #unique-vault .uv-lobby .uv-lobby-seat>b {justify-content:center;width:100%;margin-top:9px;font:500 15px/1.25 Georgia,serif}
 #unique-vault .uv-lobby-seat>small {color:#dcc39c;font-size:13px;line-height:1.3}
@@ -1103,6 +1231,10 @@
 #unique-vault .uv-pips i:last-of-type {margin-right:4px}
 @media(max-height:760px) {
   #unique-vault .uv-lobby-party {padding-block:10px}
+  #unique-vault .uv-raid-tree:not(.uv-profile) .uv-tree-side {gap:8px}
+  #unique-vault .uv-tree-earn {padding-top:8px}
+  #unique-vault .uv-tree-earn h4 {margin-bottom:2px}
+  #unique-vault .uv-raid-tree .uv-tree-earn p {margin-top:4px}
   #unique-vault .uv-lobby-seat {height:82px}
   #unique-vault .uv-lobby-seat {padding-block:5px 3px;gap:0}
   #unique-vault .uv-lobby-seat .uv-portrait {width:30px;height:30px}
@@ -1119,7 +1251,7 @@
 /* Jewels: sockets in the tree, and the window to use and trade them. */
 #unique-vault .uv-kind[data-kind=jewel] {--kind:#c9a2ff}
 #unique-vault .uv-tree-node .uv-kind[data-kind=jewel]::after {content:none}
-#unique-vault .uv-tree .uv-socket {width:48px;height:48px;border-radius:12px;transform:translate(-50%,-50%) rotate(45deg);background:radial-gradient(#241a2e,#0d090f 74%)}
+#unique-vault .uv-tree .uv-socket {width:clamp(38px,4.6cqw,52px);height:clamp(38px,4.6cqw,52px);border-radius:12px;transform:translate(-50%,-50%) rotate(45deg);background:radial-gradient(#241a2e,#0d090f 74%)}
 #unique-vault .uv-tree .uv-socket[data-state=open] {--rim:#b48be8}
 #unique-vault .uv-tree .uv-socket[data-state=taken] {--rim:#b48be8;background:radial-gradient(#5b3d80,#1a1024 74%)}
 #unique-vault .uv-tree .uv-socket[data-rare] {--rim:#ffe27a}
@@ -1191,7 +1323,7 @@
 #unique-vault .uv-tray-gem:hover {filter:brightness(1.25)}
 #unique-vault .uv-tray-gem[aria-pressed=true] {outline:2px solid #ffd183;outline-offset:-1px}
 #unique-vault .uv-tray-gem .uv-gem {width:38px;height:38px}
-#unique-vault .uv-gem-sockets.uv-tree {display:grid;grid-template-columns:repeat(6,1fr);justify-items:center;width:auto;height:auto;min-height:0;aspect-ratio:auto;padding:9px 4px;background:#0b0807;box-shadow:inset 0 0 30px #000a}
+#unique-vault .uv-gem-sockets.uv-tree {container-type:normal;display:grid;grid-template-columns:repeat(auto-fit,minmax(32px,1fr));justify-items:center;width:auto;height:auto;min-height:0;aspect-ratio:auto;padding:9px 4px;background:#0b0807;box-shadow:inset 0 0 30px #000a}
 #unique-vault .uv-gem-sockets .uv-socket {position:static;width:23px;height:23px;border-radius:6px;transform:rotate(45deg)}
 #unique-vault .uv-gem-sockets .uv-socket[data-state=taken] {background:none;box-shadow:none;width:32px;height:32px;margin:-5px}
 #unique-vault .uv-gem-price {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}
@@ -1224,8 +1356,11 @@
 #unique-vault .uv-chips>span {display:flex;align-items:center;justify-content:center;gap:6px;min-width:0;height:30px;box-sizing:border-box;border:1px solid #6d4f2c;background:#1c100a;color:#ffde99;font-weight:600;white-space:nowrap}
 #unique-vault .uv-chips .uv-money {width:20px;height:20px}
 #unique-vault .uv-chips img {height:23px;width:auto}
-#unique-vault .uv-lobby .uv-how {display:grid;grid-template-columns:repeat(3,auto);justify-content:space-between;gap:10px;margin:3px 0 0;padding:0;list-style:none}
+#unique-vault .uv-lobby .uv-how {display:grid;grid-auto-flow:column;justify-content:space-evenly;gap:10px;margin:3px 0 0;padding:0;list-style:none}
 #unique-vault .uv-lobby .uv-how[hidden] {display:none}
+#unique-vault .uv-how li[hidden] {display:none}
+#unique-vault .uv-how-gem {display:grid;place-items:center;flex:none}
+#unique-vault .uv-how-gem .uv-gem {width:26px;height:26px}
 #unique-vault .uv-how li {display:flex;align-items:center;justify-content:center;gap:8px;color:#ecd9b8;font-size:13px;line-height:1.25;text-align:left;text-wrap:balance}
 #unique-vault .uv-how img {height:32px;width:auto;flex:none}
 #unique-vault .uv-how .uv-money {width:27px;height:27px}
@@ -1427,7 +1562,10 @@
   grid-template-columns:8px minmax(0,1fr) 58px 48px 46px;border:0;color:#fff0d2;font:600 16px/1.3 var(--uv-text,sans-serif);
   background:linear-gradient(90deg,#92351d,#6a1f12) 0 0/var(--share,0%) 100% no-repeat #1a0f0c;
 }
-#unique-vault .uv-raid-who summary strong {overflow:hidden;text-align:left!important;text-overflow:ellipsis;white-space:nowrap;font:500 19px/1.3 Georgia,serif}
+#unique-vault .uv-raid-who summary strong {display:flex;align-items:center;min-width:0;overflow:hidden;text-align:left!important;white-space:nowrap;font:500 19px/1.3 Georgia,serif}
+#unique-vault .uv-raid-who summary strong>.uv-level {flex:none;margin-right:8px}
+#unique-vault .uv-raid-who summary strong>.uv-class-chip {flex:none}
+#unique-vault .uv-raid-who summary strong>button.uv-name {flex:0 1 auto;max-width:none}
 #unique-vault .uv-who-more {padding:12px 14px 10px}
 #unique-vault .uv-who-more dl {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 28px;margin:0 0 12px;font-size:14px}
 #unique-vault .uv-who-more dl>div {display:flex;justify-content:space-between;gap:10px}
@@ -3829,6 +3967,9 @@
 #unique-vault .uv-bounty-head>div {display:flex;gap:16px;align-items:center;flex-wrap:wrap}
 #unique-vault .uv-bounty-head [data-v-bountytime] {color:#d8c6ad}
 #unique-vault .uv-bounty-head button {justify-self:end;min-width:150px;padding-block:8px}
+#unique-vault .uv-bounty-head .uv-bounty-prize:not([hidden]) {justify-self:end;display:flex;gap:9px;flex-wrap:nowrap;text-align:left;color:#ffdd9e}
+#unique-vault .uv-bounty-prize img {height:34px;width:26px;object-fit:contain;filter:drop-shadow(1px 2px 3px #000)}
+#unique-vault .uv-bounty-prize[data-won="true"] {color:#add9b4}
 /* The wheel shares the front page with the packs, in a narrower column on
    laptops. Only the smallest shops open it from the tools row instead. */
 #unique-vault :is(.uv-shop-front,.uv-shelf) {display:contents}
@@ -3967,6 +4108,11 @@
 #unique-vault .uv-wanted article>span {color:#cabba6;font-size:clamp(12px,1.25cqw,14px);margin:1.2cqh 0 2cqh}
 #unique-vault .uv-wanted article.uv-ready>span {color:#ffe2b5}
 #unique-vault .uv-wanted .uv-button {width:100%;padding:8px 2px;font-size:clamp(12px,1.25cqw,15px)}
+#unique-vault .uv-wanted .uv-reroll {
+  display:flex;align-items:center;justify-content:center;gap:4px;width:100%;box-sizing:border-box;min-height:30px;margin-top:1cqh;
+  padding:4px 2px;font-size:clamp(11px,1.15cqw,14px);white-space:nowrap
+}
+#unique-vault .uv-wanted .uv-reroll:disabled {opacity:.5}
 #unique-vault .uv-wanted .uv-paid .uv-wanted-card {filter:grayscale(.65) brightness(.62)}
 #unique-vault .uv-wanted .uv-paid .uv-button {color:#add9b4;border-color:#456f53;opacity:1;background:#19271d}
 @container (max-width:760px) {
@@ -3974,6 +4120,7 @@
   #unique-vault .uv-wanted {flex-wrap:wrap}
   #unique-vault .uv-wanted article {flex:0 0 31%}
   #unique-vault .uv-bounty-head {font-size:12px}
+  #unique-vault .uv-bounty-prize span {max-width:130px}
 }
 #unique-vault .uv-shop footer {
   display:flex;gap:12px;align-items:center;justify-content:space-between;min-height:53px;

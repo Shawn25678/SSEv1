@@ -23,7 +23,7 @@ for(const name of ["function esc(value)","function activeGame()"]){
   vm.runInContext(app.slice(at,app.indexOf("\n}",at)+2),ctx);
 }
 vm.runInContext(vault.replace("window.SSEVault = { open, refresh, updateTime };",
-  "loadCatalog();syncMarket();window.t={takeStrikes,orbKnown:orb=>!!currency(orb),goingIn,bringPacks,setLobby(v){lobby=v},dayLimit(n){const had=dailyBoss.you.packsLeft;dailyBoss.you.packsLeft=n;return had},payBonus,countingPacks,bonusLeft,extraLeft,myTree,mySockets,savedSockets,saveSockets,putJewel,takeBag,gemName,gemStats,raidPassives,effectsOf,freePoints,packCounts,treeMove,readAllies,keepName,nameless,packs,packFor,packUnavailable,inventory,collectionReceipts,collectPack,collectPacks,openedCards,bossAway,readBoss,sendRaid,joinBoss,claimBosses,visitBoss,raidParty,raidPlan,cardHit,raidOutcome,lobbyBoss,cleanRaidName,refundOffers,currencyPack,savedFinish};"),ctx);
+  "loadCatalog();syncMarket();window.t={takeStrikes,orbKnown:orb=>!!currency(orb),goingIn,bringPacks,setLobby(v){lobby=v},dayLimit(n){const had=dailyBoss.you.packsLeft;dailyBoss.you.packsLeft=n;return had},payBonus,countingPacks,bonusUsed,bonusStrength,myTree,myClass,myClassNodes,classMove,freeClassPoints,fightTree,classesOffered,mySockets,savedSockets,saveSockets,putJewel,takeBag,gemName,gemStats,raidPassives,effectsOf,freePoints,packCounts,treeMove,readAllies,keepName,nameless,packs,packFor,packUnavailable,inventory,collectionReceipts,collectPack,collectPacks,openedCards,bossAway,readBoss,sendRaid,joinBoss,claimBosses,visitBoss,raidParty,raidPlan,cardHit,raidOutcome,lobbyBoss,cleanRaidName,refundOffers,currencyPack,savedFinish};"),ctx);
 const t=ctx.window.t,L=ctx.window.SSECardLogic;
 
 assert.deepEqual(plain(L.RAID_BOSSES.map(b=>[b.id,b.loot])),[["arbiter",{divine:2}],["atziri",{divine:2}]]);
@@ -71,7 +71,7 @@ for(const p of t.packs){
 // --- the boss of the day. This stands in for the server and counts like it.
 (async()=>{
   const day="2026-12-22",server={health:20000,left:9000,seen:new Map(),party:[],rewards:[],lose:0,calls:[]};
-  const look=()=>({...(server.profile?{profile:server.profile}:{}),...(server.elements?{elements:3}:{}),day,boss:"arbiter",health:server.health,left:server.left,beaten:!server.left,now:1,ends:9e6,players:2,you:{damage:0,packsLeft:400,...("xp" in server?{xp:server.xp}:{})},top:[],party:server.party,rewards:server.rewards,...(server.won?{won:server.won,loot:server.loot}:{})});
+  const look=()=>({...(server.profile?{profile:server.profile}:{}),...(server.elements?{elements:3}:{}),...(server.classes?{synergies:2,classes:server.classes===1?1:2}:{}),day,boss:"arbiter",health:server.health,left:server.left,beaten:!server.left,now:1,ends:9e6,players:2,you:{damage:0,packsLeft:400,...("xp" in server?{xp:server.xp}:{}),...(server.classXp?{classXp:server.classXp}:{})},top:[],party:server.party,rewards:server.rewards,...(server.won?{won:server.won,loot:server.loot}:{})});
   ask=async({type,action,body})=>{
     assert.equal(type,"poe2-raid");
     server.calls.push({action,body});
@@ -80,10 +80,11 @@ for(const p of t.packs){
     if(action==="boss")return plain(look());
     if(!server.seen.has(body.id)){
       const kinds=t.packCounts(body.packs.map(p=>({id:p.product})));
-      const total=body.packs.reduce((n,p)=>n+L.packHits(body.id,p.product,p.cards.map(([name,finish,prized])=>({name,finish,level:L.raidLevel(finish,p.product,{prized:prized===1})})),L.raidRule(p.product,body.tree || [],kinds,Object.values(body.jewels || {}).map(id=>server.bag?.find(j=>j.id===id)).filter(Boolean))).reduce((m,h)=>m+h.damage,0),0);
+      const thrown=body.packs.map(p=>{const cards=p.cards.map(([name,finish,prized])=>({name,finish,level:L.raidLevel(finish,p.product,{prized:prized===1})}));return {id:p.product,cards,hits:L.packHits(body.id,p.product,cards,L.raidRule(p.product,body.tree || [],kinds,Object.values(body.jewels || {}).map(id=>server.bag?.find(j=>j.id===id)).filter(Boolean)))};});
+      const total=thrown.reduce((n,p)=>n+p.hits.reduce((m,h)=>m+h.damage,0),0);
       const before=server.left,counted=Math.min(before,total);
-      server.left-=counted;if("xp" in server)server.xp+=counted;
-      server.seen.set(body.id,{day,counted,before,after:server.left,health:server.health,killed:!!before && !server.left,...(server.jewels?{jewels:server.jewels}:{}),...("xp" in server?{xp:server.xp}:{})});
+      server.left-=counted;if("xp" in server)server.xp+=counted;if(server.classXp && body.role)server.classXp={...server.classXp,[body.role]:(server.classXp[body.role] || 0)+counted};
+      server.seen.set(body.id,{day,counted,before,after:server.left,health:server.health,killed:!!before && !server.left,...(server.jewels?{jewels:server.jewels}:{}),...("xp" in server?{xp:server.xp}:{}),...(server.classXp && body.role?{classXp:{role:body.role,xp:server.classXp[body.role]}}:{})});
     }
     if(server.lose-->0)throw Error("offline");
     return plain(server.seen.get(body.id));
@@ -145,6 +146,7 @@ for(const p of t.packs){
   server.party=[{name:"Bex",damage:700,kinds:[["celestial",6,66,700],["made-up",1,1,5]],packs:[{product:"celestial",cards:[["Voices",1],["No_such_card",0]]}]}];
   await t.visitBoss();
   const [bex]=t.raidParty(t.readAllies(server.party));
+  assert.equal(t.raidParty(t.readAllies(Array(7).fill(server.party[0]))).length,5,"All five allies of a full party");
   assert.deepEqual([bex.name,bex.damage,bex.pay,bex.packs,bex.cards,bex.pulls.length],["Bex",700,70,6,66,1]);
   assert.equal(bex.pulls[0].rank,1);
   const more=t.collectPacks(sealed().slice(0,20),true),next=raidOf(more),had=server.left;
@@ -175,7 +177,7 @@ for(const p of t.packs){
     const again={...next,bars:{steps:{},effects}};
     t.takeStrikes(again,foe,{damage:total,kinds:[["standard",total]]});
     assert.deepEqual(plain(again.foe.you.downs),[{at:.4,until:.525},{at:.7,until:.75,by:"Bex"}]);assert.equal(again.damage,total);
-    assert.deepEqual(plain(again.foe.stun),{steps:[0,50,20],on:[{from:.2,to:.27,crush:true},{from:.6,to:.67}]},"Only what makes sense");
+    assert.deepEqual(plain(again.foe.stun),{steps:[0,50,20],rally:false,on:[{from:.2,to:.27,crush:true},{from:.6,to:.67}]},"Only what makes sense");
     const down=t.raidPlan(pulls,again).throws,held=down.filter(x=>x.wait);
     assert.equal(down.reduce((n,x)=>n+x.damage,0),total,"What the server counted");
     assert(held.length && held.every(x=>x.moment>.4 && x.moment<=.525 && !x.crit && !x.charge && !x.melt));
@@ -185,7 +187,7 @@ for(const p of t.packs){
   // What each friend in a live party adds. Pack odds have no part in it.
   {
     const never=()=>.999,always=()=>0,bonus=(others,pay,opened,random)=>{const rows=Object.entries(opened).flatMap(([id,n])=>Array.from({length:n},(_,i)=>({id,pay:i?0:pay})));const {exalts,packs}=plain(L.partyBonus(others,rows,random));return {exalts,packs};};
-    assert.deepEqual([0,1,2,3,9].map(n=>bonus(n,1000,{a:5},never)),[0,200,400,600,600].map(exalts=>({exalts,packs:{}})));
+    assert.deepEqual([0,1,2,3,4,5,9].map(n=>bonus(n,1000,{a:5},never)),[0,200,400,600,800,1000,1000].map(exalts=>({exalts,packs:{}})));
     assert.deepEqual(bonus(0,1000,{a:5},always),{exalts:0,packs:{}},"Alone there is no luck to have");
     assert.deepEqual(bonus(1,1,{a:2,b:2},always),{exalts:0,packs:{a:2,b:2}});
     for(const bad of [undefined,NaN,-3,"x"])assert.deepEqual(bonus(bad,1000,{a:5},always),{exalts:0,packs:{}});
@@ -261,16 +263,18 @@ for(const p of t.packs){
     assert.deepEqual(read([kinds.at(-1)+1,kinds.at(-1)+4,kinds.at(-1)+5,one+3]).length,4,"The last branch meets the first");
     assert.deepEqual([read(["mirror1","mirror2"],1),read(["mirror1"],0)],[["mirror1"],[]],"No more than the points");
     const damageOf=(id,tree,counts={[id]:1})=>{const rule=L.raidRule(id,tree,counts);return rule && Object.fromEntries(Object.entries(plain(rule)).filter(([k,v])=>v!==(k==="times"?2:0)));};
+    // Stats read like the game's own: one to a line, no sentences.
+    const speaks=text=>text.split("\n").every(line=>line && !/\.$|\bEx\b|\bcrits?\b|\bhealth\b|[yY]ou do|[mM]ore Exalted|% of the fight/.test(line));
+    for(const node of plain(L.CLASS_NODES))assert(speaks(node.text) && speaks(node.stacks || "x"),node.name+": "+node.text);
     // The general passives: for every pack, each with its own icon.
-    for(const node of [...kinds.flatMap(id=>plain(L.RAID_TREES[id].nodes)),...plain(L.GENERAL)])if(node.more)assert(node.text.includes("first "+L.BONUS_PACKS+" packs"),node.name);
     assert.deepEqual(plain(L.GENERAL).map(n=>n.id),Array.from({length:17},(_,i)=>"any"+(i+1)));
     for(const node of plain(L.GENERAL)){
-      assert(node.text.endsWith(".") && fs.existsSync(path.join(__dirname,"../art/passive-"+node.id+".webp")),node.name);
+      assert(speaks(node.text) && fs.existsSync(path.join(__dirname,"../art/passive-"+node.id+".webp")),node.name);
       for(const key of ["crit","stun","life","pay","twice","power","holo","big","focus","savage","prime","luck","armour","more"])
         if(node[key])assert(new RegExp("\\b"+node[key]+"\\b").test(node.text),node.name+" "+key);
       assert(plain(L.TREE_LINKS).filter(link=>link.includes(node.id)).length>=1,node.name+" can be reached");
     }
-    for(const id of [...kinds,"jester"])assert.deepEqual([damageOf(id,["any1","any5","any6"]),damageOf(id,["any3"]),plain(L.raidBonus(2,id,["any4","any12","any14"]))],[{crit:5,twice:5,power:8},null,bonus({pay:70,luck:5})],id);
+    for(const id of [...kinds,"jester"])assert.deepEqual([damageOf(id,["any1","any5","any6"]),damageOf(id,["any3"]),plain(L.raidBonus(2,id,["any4","any12","any14"]))],[{crit:5,twice:5,power:8},null,bonus({pay:95,luck:6})],id);
     assert.deepEqual(read(["any1","any2","any6"]),["any1","any2"]);assert.deepEqual(read([one+1,one+4,one+5,"any6",one+6]).length,5,"The outer ones link two passives");
     for(const id of kinds){
       const {nodes}=L.RAID_TREES[id],ids=plain(nodes.map(n=>n.id));
@@ -278,7 +282,7 @@ for(const p of t.packs){
       assert.deepEqual(read([id+7,id+6,id+5,id+4,id+1]).length,5);assert.deepEqual(read([id+7,id+5,id+4,id+1]).length,3,"Only the last one leads to it");
       assert.deepEqual(read([id+6,id+5,id+4,id+1]),[id+1,id+4,id+5,id+6],"Either side leads to the last one");
       assert.deepEqual(read([id+6,id+3,id+1]),[id+1]);
-      for(const node of nodes)assert(node.text.endsWith(".") && fs.existsSync(path.join(__dirname,"../art/passive-"+node.id+".webp")),id+" "+node.name);
+      for(const node of nodes)assert(speaks(node.text) && fs.existsSync(path.join(__dirname,"../art/passive-"+node.id+".webp")),id+" "+node.name);
       // Another pack's passives never touch this one.
       const others=kinds.filter(k=>k!==id).flatMap(k=>plain(L.RAID_TREES[k].nodes.filter(n=>!n.element).map(n=>n.id)));
       // Except an element: that one is for every pack.
@@ -290,7 +294,7 @@ for(const p of t.packs){
     }
     for(const bad of ["standard1",undefined,null,["x",null,"jester1","start"]])assert.deepEqual(read(bad),[]);
     // Card by card: 1 is a Standard card, 2 a Holofoil, 3 a biggest hit.
-    const cards=(...levels)=>levels.map((level,i)=>({name:"c"+i,finish:0,level})),unused={crit:0,times:2,lucky:0,sure:0,twice:0,ramp:0,swarm:0,shock:0,moon:0,echo:0,big:0,holo:0,opener:0,finisher:0,chain:0,triple:0,power:0,poison:0,cold:0,fire:0,lightning:0,chaos:0,bleed:0,savage:0};
+    const cards=(...levels)=>levels.map((level,i)=>({name:"c"+i,finish:0,level})),unused={crit:0,times:2,lucky:0,sure:0,twice:0,ramp:0,swarm:0,shock:0,moon:0,echo:0,big:0,holo:0,opener:0,finisher:0,chain:0,triple:0,power:0,poison:0,cold:0,fire:0,lightning:0,chaos:0,bleed:0,savage:0,blight:0,bitter:0,storm:0,spark:0,burning:0,fester:0};
     const hits=(id,list,rule)=>plain(L.packHits("raid",id,list,rule && {...unused,...rule})).map(h=>h.damage);
     assert.deepEqual([hits("standard",cards(1,2,3)),hits("mirror",cards(1,2,3))],[[5,15,50],[375,1125,3750]]);
     assert.deepEqual([hits("standard",cards(1,2,3),{crit:100}),hits("cow",cards(1,2,3),{crit:100,times:3}),hits("eclipse",cards(1,2,3),{sure:1,times:3}),hits("mirror",cards(1),{crit:100,times:4})],[[10,30,100],[15,45,150],[5,15,150],[1500]]);
@@ -320,6 +324,47 @@ for(const p of t.packs){
         if(["poison","cold","lightning"].includes(e))assert(Math.abs(cast[e]/count[e]-does[e]/100)<.08,e+" "+cast[e]/count[e]);
       }
     }
+    // Synergies: only with both passives, only through withPairs, and with the
+    // numbers their texts name. A pair on a border works for both packs.
+    assert.equal(L.SYNERGIES.length,12);
+    for(const pair of L.SYNERGIES){
+      const [a,b]=pair.needs,has=tree=>plain(L.withPairs(tree)).includes(pair.id),name=id=>Object.values(L.RAID_TREES).flatMap(t=>[...t.nodes]).find(n=>n.id===id);
+      assert(has([a,b]) && !has([a]) && !has([b]),pair.name);assert(name(a) && name(b) && speaks(pair.text),pair.name);
+      if(pair.packs)assert(pair.packs.every((pack,i)=>pair.needs[i].startsWith(pack)) && !L.TREE_LINKS.some(link=>link.includes(a) && link.includes(b)),pair.name+" join two packs without a path");else assert(name(a).element && name(b).element);
+      const plus=(id,tree)=>{const {exact,...rule}=plain(L.raidRule(id,tree,{standard:1,cow:1,mirror:1,[id]:50}) || unused);return rule;},bonusOf=(id,tree)=>plain(L.raidBonus(2,id,tree));
+      for(const id of kinds){
+        const differs=JSON.stringify([plus(id,[a,b]),bonusOf(id,[a,b])])!==JSON.stringify([plus(id,plain(L.withPairs([a,b]))),bonusOf(id,plain(L.withPairs([a,b])))]);
+        assert.equal(differs,!pair.packs || pair.packs.includes(id),pair.name+" "+id);
+      }
+    }
+    assert(!L.hasPairs(["standard7","mirror7"]) && L.hasPairs(plain(L.withPairs(["standard7","mirror7"]))) && !L.hasPairs(null));
+    const duo=(id,...tree)=>{const r=plain(L.raidRule(id,L.withPairs(tree),{standard:1,cow:1,mirror:1,[id]:50}));return [r.crit,r.times,r.twice,r.power];};
+    assert.deepEqual([duo("celestial","celestial4","eclipse2")[1],duo("eclipse","celestial4","eclipse2")[1],duo("currency","currency4","mirror2")[0],duo("mirror","currency4","mirror2")[0],duo("cow","mirror4","cow2")[3],duo("mirror","mirror4","cow2")[3],duo("cow","cow4","standard2")[2],duo("standard","cow4","standard2")[2]],[3,4,10,25,15,15,10,10]);
+    const pays=(id,...tree)=>{const r=plain(L.raidBonus(0,id,L.withPairs(tree)));return [r.pay,r.jackpot];};
+    assert.deepEqual([pays("eclipse","eclipse4","currency2"),pays("currency","eclipse4","currency2"),pays("standard","standard4","celestial2"),pays("celestial","standard4","celestial2")],[[115,0],[90,0],[0,8],[0,3]]);
+    // What two elements do together, card by card.
+    {
+      const seen={};
+      for(const [with_,rule] of [["blight",{poison:50,chaos:20,blight:50}],["bitter",{cold:30,chaos:20,bitter:2}],["storm",{cold:30,lightning:20,storm:1}],["spark",{fire:40,lightning:20,spark:1}],["burning",{fire:40,bleed:1,burning:1}],["fester",{poison:50,bleed:1,fester:1}]]){
+        const r={...unused,crit:20,...rule};let venom=0,more=0;
+        for(let i=0;i<500;i++){
+          let ice=0,wounds=0,withered=0,spark=false;venom=0;
+          const list=plain(L.packHits("pair"+i,"cow",ones(11),r)),bare=plain(L.packHits("pair"+i,"cow",ones(11),{...r,[with_]:0}));
+          list.forEach((h,n)=>{
+            const e=h.element || "",also=h.also || [];
+            const base=5+venom*(wounds && r.fester?3:2)+(wounds?10:0)+(e==="lightning" && h.cast?ice && r.storm?20:10:0);
+            assert.equal(h.damage,Math.floor(base*(h.crit?2:1)*(ice?1.5:1)*(h.crit && e==="fire"?1.4:1)*(1+r.chaos/100*withered)+1e-6),with_+" "+JSON.stringify(h));
+            assert(h.damage>=bare[n].damage,"Never less than without it");more+=h.damage-bare[n].damage;
+            if(spark)assert(h.crit && also.includes("spark"));spark=!!r.spark && e==="lightning" && !!h.cast;
+            if(ice)ice--;if(wounds)wounds--;
+            if(e==="chaos")withered++;if(h.cast && e==="poison" || also.includes("blight"))venom++;
+            if(h.cast && e==="cold")ice=r.bitter?5:3;if(h.cast && (e==="bleed" || e==="fire" && r.burning))wounds=4;
+            for(const key of also){assert.equal(key,with_);seen[key]=(seen[key] || 0)+1;}
+          });
+        }
+        assert(more>0 && seen[with_]>50,with_);
+      }
+    }
     // Savage Crits.
     assert.deepEqual(hits("standard",cards(1,1),{opener:1,savage:15}),[11,5]);
     const power=(stats,counts)=>L.raidRule("standard",[],counts,[{stats}])?.power || 0;
@@ -346,23 +391,30 @@ for(const p of t.packs){
     }
     const rule=(n,id,steps)=>plain(L.raidBonus(n,id,steps.map(i=>id+i))),six=[1,2,3,4,5,6];
     assert.deepEqual([rule(0,"standard",six),rule(3,"celestial",six),rule(0,"celestial",six),rule(0,"mirror",six),rule(2,"currency",six)],
-      [bonus({luck:1,jackpot:3}),bonus({pay:105,luck:12,critEx:3}),bonus({luck:3,critEx:3}),bonus({pay:20,divines:1}),bonus({pay:90,luck:4,jackpot:3,dice:10})]);
+      [bonus({luck:6,jackpot:5}),bonus({pay:135,luck:14,critEx:5}),bonus({luck:5,critEx:5}),bonus({pay:30,divines:1}),bonus({pay:140,luck:4,jackpot:5,dice:30})]);
     const paid=(counting,random,tree)=>{const {by,...all}=plain(L.partyBonus(0,counting,()=>random,tree));fired=by;return all;};let fired;
-    assert.deepEqual(paid([{id:"mirror",pay:400},{id:"currency",pay:6},{id:"standard",pay:5}],.999,every),{exalts:91,divines:1,packs:{},jackpots:0});
-    assert.deepEqual(paid([{id:"currency",pay:6},{id:"standard",pay:5}],0,every),{exalts:100,divines:0,packs:{standard:1},jackpots:2},"A jackpot pays ten times");
-    assert.deepEqual(paid([{id:"celestial",pay:10,crits:4}],.999,["celestial5"]),{exalts:12,divines:0,packs:{},jackpots:0});
+    assert.deepEqual(paid([{id:"mirror",pay:400},{id:"currency",pay:6},{id:"standard",pay:5}],.999,every),{exalts:153,divines:1,packs:{},jackpots:0});
+    assert.deepEqual(paid([{id:"currency",pay:6},{id:"standard",pay:5}],0,every),{exalts:102,divines:0,packs:{standard:1},jackpots:2},"A jackpot pays ten times");
+    assert.deepEqual(paid([{id:"celestial",pay:10,crits:4}],.999,["celestial5"]),{exalts:20,divines:0,packs:{},jackpots:0});
     assert.deepEqual(fired,{celestial5:4},"The fight shows which passives paid");
-    paid([{id:"standard",pay:5}],0,every);assert.deepEqual(fired,{standard4:1,standard6:1});
+    paid([{id:"standard",pay:5}],0,every);assert.deepEqual(fired,{standard4:1,standard5:1,standard6:1});
+    // What passives add to the damage pays too. All extra Ex stops at the limit
+    // of the packs together, and a jackpot comes on top of it.
+    assert.equal(paid([{id:"standard",pay:5,full:35,most:42}],.999,[]).exalts,30);
+    assert.equal(paid([{id:"standard",pay:5,full:95,most:42}],.999,[]).exalts,42);
+    assert.equal(paid([{id:"standard",pay:5,full:95,most:42},{id:"standard",pay:5,most:42}],.999,[]).exalts,84,"One limit for all packs of a raid");
+    assert.equal(paid([{id:"standard",pay:5,full:95,most:42}],0,every).exalts,42+9*95);
+    assert.deepEqual([L.payLimit("standard",170),L.payLimit("mirror",18000),L.payLimit("jester",0)],[42,1800,Infinity]);
 
     // Without the server's numbers there is no tree, whatever the save says.
     const kept=JSON.stringify(ctx.state),health=server.left;
     ctx.state.poe2Cards.raidTree={nodes:["standard1","standard4","standard5","celestial1"]};
-    await t.visitBoss();assert.deepEqual(plain(t.myTree()),[]);assert.equal(t.bonusLeft(),30);
+    await t.visitBoss();assert.deepEqual(plain(t.myTree()),[]);assert.equal(t.bonusUsed("2026-12-24"),0);
     server.xp=atPoints(3);server.left=server.health=9e6;await t.visitBoss();
     assert.deepEqual(plain(t.myTree()),["standard1","standard4","standard5"],"Three points, three passives");
-    assert.deepEqual([t.freePoints(),t.extraLeft("standard")],[0,10]);
+    assert.equal(t.freePoints(),0);
     ctx.state.poe2Cards.raidTree.nodes=["standard1","standard4","standard5"];
-    assert.deepEqual([plain(t.myTree()),t.extraLeft("standard"),t.extraLeft("celestial")],[["standard1","standard4","standard5"],10,0]);
+    assert.deepEqual(plain(t.myTree()),["standard1","standard4","standard5"]);
     assert.match(t.treeMove("standard1").why,/behind it first/);assert.equal(t.treeMove("standard5").label,"Give back");
     assert.match(t.treeMove("standard2").why,/Next point: level 11\./);assert.match(t.treeMove("eclipse6").why,/next to it first/);
     server.xp=atPoints(4);await t.visitBoss();
@@ -382,21 +434,28 @@ for(const p of t.packs){
     const some=id=>sealed().filter(b=>t.packFor(b).id===id),sum=list=>list.reduce((n,p)=>n+p.cards.reduce((m,card)=>m+t.cardHit(card,p.product),0),0);
     const mine=t.collectPacks(some("standard").slice(0,3),true),raid=raidOf(mine);
     assert(raid.damage>=sum(mine));
-    assert.equal(raid.pay,mine.reduce((n,p)=>n+Math.floor(sum([p])/10),0),"More damage is no more pay");
+    assert.equal(raid.pay,mine.reduce((n,p)=>n+Math.floor(sum([p])/10),0),"The plain pay is for the cards alone");
     const before=raid.pay,luck=vm.runInContext("Math.random",ctx);
     vm.runInContext("Math.random=()=>0",ctx);await t.joinBoss(raid);ctx.luck=luck;vm.runInContext("Math.random=luck",ctx);
     const sent=server.calls.findLast(call=>call.action==="raid").body;
     assert.deepEqual(sent.tree,["standard1","standard4","standard5"]);assert.equal(server.seen.get(sent.id).counted,raid.damage,"The server gets the same hits");
     assert.deepEqual([raid.xp.gained,raid.xp.from,raid.xp.to],[raid.damage,8,L.levelOf(atPoints(3)+raid.damage)]);assert.equal(raid.xp.xp,server.xp);
-    assert.equal(raid.sent,true);assert.equal(raid.pay-before,before*9);assert.match(raid.bonus,/3 jackpots!$/);
-    // Standard Packs use up their own ten first, then the thirty for all packs.
-    assert.deepEqual([t.bonusLeft(),t.extraLeft("standard")],[30,7]);
-    ctx.state.poe2Cards.raidTree.used=29;ctx.state.poe2Cards.raidTree.extra={standard:9};
+    assert.equal(raid.sent,true);{const full=mine.reduce((n,p)=>n+Math.floor(p.opened.raid/10),0);assert(full>before);assert.equal(raid.pay-before,full-before+full*9,"The damage of passives pays, and a jackpot ten times all of it");}assert.match(raid.bonus,/3 jackpots!$/);
+    // Every pack gets them, the ones past the first fifty a little less each.
+    assert.equal(ctx.state.poe2Cards.raidTree.used,3);
+    ctx.state.poe2Cards.raidTree.used=L.BONUS_PACKS-1;ctx.state.poe2Cards.raidTree.extra={standard:19};
+    assert.equal(t.bonusStrength(new Map([["standard",3]])),(1+50/51+50/52)/3);
     const over=t.collectPacks([...some("standard").slice(0,3),...some("eclipse").slice(0,2)],true),last=raidOf(over);
-    assert.deepEqual(plain(last.counting.map(p=>[p.id,!!p.extra])),[["eclipse",false],["standard",true]],"The dearest pack counts first");
-    await t.joinBoss(last);assert.deepEqual([t.bonusLeft(),t.extraLeft("standard")],[0,0]);
-    const none=raidOf(t.collectPacks(sealed().slice(0,1),true)),pay=none.pay;await t.joinBoss(none);assert.equal(none.pay,pay);assert.equal(none.bonus,undefined);
-    ctx.state.poe2Cards.raidTree.day="2026-12-01";assert.deepEqual([t.bonusLeft(),t.extraLeft("standard")],[30,10],"A new boss, a new start");
+    assert.deepEqual(plain(last.counting.map(p=>[p.id,p.share])),[["eclipse",1],["eclipse",50/51],["standard",50/52],["standard",50/53],["standard",50/54]],"The dearest pack counts first, and none is left out");
+    await t.joinBoss(last);assert(!("extra" in ctx.state.poe2Cards.raidTree),"The count of older versions goes");
+    assert.equal(ctx.state.poe2Cards.raidTree.used,L.BONUS_PACKS+4);
+    // They get smaller, and never run out.
+    assert.deepEqual([1,50,100,500].map(L.bonusShare),[1,1,.5,.1]);
+    const late=raidOf(t.collectPacks(sealed().slice(0,1),true));assert.deepEqual(plain(late.counting.map(p=>p.share)),[50/55]);
+    {const row=share=>({id:"standard",pay:5,full:105,most:42,share});assert.equal(paid([row(1),row(.5)],.999,[]).exalts,63,"The limit shrinks with it");
+      assert.equal(paid([{id:"standard",pay:5,full:35,most:42,share:.5}],.999,[]).exalts,15);}
+    await t.joinBoss(late);assert.equal(ctx.state.poe2Cards.raidTree.used,L.BONUS_PACKS+5);
+    ctx.state.poe2Cards.raidTree.day="2026-12-01";assert.equal(t.bonusStrength(new Map([["standard",3]])),1,"A new boss, a new start");
     // Jewels: only an open socket counts, the server hears which ones, and what
     // it finds is shown. The save keeps them through every other change.
     {
@@ -421,14 +480,81 @@ for(const p of t.packs){
       // A jewel the server no longer has leaves its socket.
       t.takeBag({jewels:[two],most:60,trades:[{id:"t",mine:false,done:false,name:"Bex",level:5,give:[two],get:[one]}]});
       assert.deepEqual(plain(t.savedSockets()),[null,null,null,null,null,null]);
-      assert.equal(t.gemName(one),"Finisher Ruby");assert.deepEqual(plain(t.gemStats(two)),["+6% Ex"]);
-      assert.deepEqual(plain(L.raidBonus(2,"standard",[],[two,gem(5,{friend:3,golden:1})])),{...bonus({pay:40+6+6,luck:4}),critEx:1});
+      assert.equal(t.gemName(one),"Finisher Ruby");assert.deepEqual(plain(t.gemStats(two)),["24% increased Exalted Orbs from all packs"],"The text shows what the number counts for");
+      assert.deepEqual(plain(L.raidBonus(2,"standard",[],[two,gem(5,{friend:3,golden:1})])),{...bonus({pay:40+4*(6+6),luck:4}),critEx:5});
       ctx.state.poe2Cards.raidTree={nodes:["standard1","standard4","standard5"]};
+    }
+    // Classes: only with a server that knows them, one at a time, and their
+    // points are their own.
+    {
+      const held=JSON.stringify(ctx.state),health2=server.left,xp=server.xp,all=role=>[1,2,3,4,5,6,7].map(n=>role+n);
+      const choose=(role,nodes)=>{ctx.state.poe2Cards.raidTree={...ctx.state.poe2Cards.raidTree,nodes:["standard1"],role,roles:{...ctx.state.poe2Cards.raidTree?.roles,[role]:nodes}};};
+      choose("diviner",all("diviner"));
+      assert.deepEqual([t.classesOffered(),t.myClass(),t.freeClassPoints()],[false,"",0]);assert(!plain(t.fightTree()).some(id=>id.startsWith("diviner")),"An older server never hears of it");
+      server.classes=1;server.left=server.health=9e8;server.xp=0;await t.visitBoss();assert.equal(t.classesOffered(),false,"Not with a server without class levels");
+      server.classes=true;server.classXp={};await t.visitBoss();
+      assert.equal(t.myClass(),"diviner");assert.deepEqual(plain(t.myClassNodes()),["diviner1"],"Level 1 has one class point");
+      assert.match(t.classMove("diviner2").why,/Next class point: Diviner level 2\./);assert.match(t.classMove("gambler1").why,/Choose this class first/);assert.match(t.classMove("diviner3").why,/next to it first/);
+      server.xp=1e6;await t.visitBoss();assert.equal(t.myClassNodes().length,1,"The main level gives no class points");
+      server.classXp={diviner:7500};await t.visitBoss();assert.equal(t.myClassNodes().length,3);
+      server.classXp={diviner:130000};await t.visitBoss();assert.equal(t.myClassNodes().length,7);assert.equal(t.freeClassPoints(),0);
+      choose("gambler",all("gambler"));assert.deepEqual(plain(t.myClassNodes()),["gambler1"],"Each class has its own level");
+      choose("diviner",["diviner1","diviner2","diviner3","diviner7"]);assert.deepEqual(plain(t.myClassNodes()),["diviner1","diviner2","diviner3","diviner7"],"The last one after either path");
+      assert.equal(t.freeClassPoints(),3);assert.match(t.classMove("diviner2").why,/behind it first/);assert.equal(t.classMove("diviner7").label,"Give back");assert.equal(t.classMove("diviner4").label,"Take");
+      // A class changes no hit of a pack, and every raid takes it along.
+      for(const role of Object.keys(L.CLASSES)){
+        fill(Array.from({length:12},(_,i)=>pack(["standard","celestial","eclipse"][i%3],500+i)));choose(role,all(role));
+        const had=server.classXp[role] || 0,raid=raidOf(t.collectPacks(sealed().slice(0,6),true));await t.joinBoss(raid);
+        assert.deepEqual(plain(raid.classXp),{role,gained:raid.damage,from:L.classLevel(had),to:L.classLevel(had+raid.damage),xp:had+raid.damage});
+        const body=server.calls.findLast(call=>call.action==="raid").body;
+        assert(body.tree.includes(role+"1") && !body.tree.some(id=>/^(duelist|warlord|diviner|gambler|illusionist|bloodlord)/.test(id) && !id.startsWith(role)),role);
+        assert.equal(server.seen.get(body.id).counted,raid.damage,role+": the server gets the same hits");
+      }
+      // The character sheet shows what really happens in the fight.
+      {
+        const gems=[{kind:"emerald",stats:{crit:4,twice:3}},{kind:"diamond",stats:{lucky:1,small:50}},{kind:"sapphire",stats:{pay:5,friend:2,find:2}}],tree=L.withPairs(["standard1","standard2","standard3","any1","any3","any4","any5","any10","any15","any16","hunter","duelist1","duelist2"]);
+        const sheet=L.raidSheet("standard",tree,gems,{chance:8,damage:1000,hunter:2}),rule=L.raidRule("standard",tree,{standard:6,cow:6},gems),done=[0,0,0];
+        for(let k=0;k<4000;k++)for(const hit of L.packHits("sheet"+k,"standard",Array.from({length:10},(_,i)=>({name:"c"+i,finish:0,level:1})),rule)){done[0]++;done[1]+=!!hit.crit;done[2]+=!!hit.twice;}
+        assert(Math.abs(100*done[1]/done[0]-sheet.crit.n)<1,"crit chance "+sheet.crit.n+" / "+100*done[1]/done[0]);assert(Math.abs(100*done[2]/done[0]-sheet.twice.n)<1,"twice "+sheet.twice.n);
+        assert.equal(sheet.critDamage.n,2.3);assert.equal(sheet.health.n,L.playerHealth(10,tree));assert(Math.abs(sheet.guard.n-20)<1e-9);assert.equal(sheet.dodge.n,35);assert.equal(sheet.find.n,14);assert.equal(sheet.up.n,50);assert.equal(sheet.role,"duelist");
+        assert.equal(sheet.pay.n,L.raidBonus(0,"standard",tree,gems).pay);assert.equal(sheet.friend.n,28);assert.equal(sheet.power.n,rule.power,"A jewel for small raids is not in it");
+        assert.deepEqual(plain(sheet.crit.from.map(x=>x.name || x.kind)).slice(-2),["emerald","diamond"],"The jewels in it");assert(sheet.crit.from.some(x=>x.name==="Sharp Eye"));
+        const bare=L.raidSheet("mirror",[]);assert.deepEqual([bare.power.n,bare.crit.n,bare.critDamage.n,bare.health.n,bare.guard.n,bare.pay.n],[0,0,2,263,0,0]);
+        for(const id of Object.keys(L.RAID_TREES))for(const [key,row] of Object.entries(L.raidSheet(id,L.withPairs([...Object.values(L.RAID_TREES).flatMap(t=>t.nodes.map(n=>n.id)),...L.GENERAL.map(n=>n.id)]),gems)))if(row && Object.hasOwn(row,"n")){assert(Number.isFinite(row.n) && row.n>=0,id+" "+key);assert(!(row.n>0) || row.from.length || ["health","critDamage","friend"].includes(key),id+" "+key+" says where it comes from");}
+      }
+      // What the server says about it: only what makes sense is kept.
+      const foe={stun:{steps:[0,50],on:[]},strikes:[[.3,.4,"hit"],[.6,.7,"hit"]],you:{most:200,left:[200,120],downs:[],took:[0,110],saves:["dodge",""],start:120,earn:15,dice:[5,9],coins:[1,0],powers:[["duelist1",.4,.55,40],["duelist7",.85,1,50],["nobody",.1,.2,40],["duelist1",.5,.4,40],["duelist1",.5,.6,9999],"x"]}};
+      const shown={allies:[]};t.takeStrikes(shown,foe,{damage:100,kinds:[["standard",100]]});
+      assert.deepEqual(plain(shown.foe.you),{most:200,left:[200,120],downs:[],powers:[["duelist1",.4,.55,40],["duelist7",.85,1,50]],took:[0,110],saves:["dodge",""],start:120,earn:15,coins:[1,0]});
+      t.takeStrikes(shown,{...foe,you:{...foe.you,took:[1],earn:900,powers:"no",coins:[2],start:-1}},{damage:100,kinds:[["standard",100]]});
+      assert.deepEqual(plain(shown.foe.you),{most:200,left:[200,120],downs:[]});
+      const friendly=()=>t.raidParty(t.readAllies([{name:"Bex",damage:100,tree:[],counts:{},kinds:[],packs:[]}]))[0];
+      // The Ex of a class: only with its passive, and never more than the limit.
+      const paidWith=(tree,earn)=>L.partyBonus(0,[{id:"standard",pay:100,full:100,most:1e9}],()=>.999,L.withPairs(tree),[],earn).exalts;
+      assert.equal(paidWith([],15)-paidWith([],0),15);assert.equal(L.partyBonus(0,[{id:"standard",pay:100,full:100,most:10}],()=>.999,[],[],45).exalts,10);
+      for(const [tree,pays] of [[["duelist6"],15],[["duelist1"],0]]){
+        const before=ctx.state,fought={allies:[],tree,day,pay:100,foe:{you:{earn:15}},counting:[{id:"standard",pay:100,full:100,most:1e9,share:1,crits:0}]};
+        const luck=vm.runInContext("Math.random",ctx);vm.runInContext("Math.random=()=>.999",ctx);await t.payBonus(fought,"class "+pays);ctx.luck=luck;vm.runInContext("Math.random=luck",ctx);
+        assert.equal(fought.pay-100,pays);assert.equal(fought.rewards?.duelist6,pays?1:undefined);
+      }
+      // A friend's heads pay without a class of your own, and only when it was heads.
+      for(const [aid,pays] of [[[["gambler4",-1]],5],[[["bloodlord4",0]],0],[undefined,0]]){
+        const fought={allies:[friendly()],tree:[],day,pay:100,foe:{you:{earn:aid?5:0,aid}},counting:[{id:"standard",pay:100,full:100,most:1e9,share:1,crits:0}]};
+        const luck=vm.runInContext("Math.random",ctx);vm.runInContext("Math.random=()=>.999",ctx);await t.payBonus(fought,"coin "+JSON.stringify(aid));ctx.luck=luck;vm.runInContext("Math.random=luck",ctx);
+        assert.equal(fought.pay-100,20+pays,"20 for the party");assert.equal(fought.rewards?.gambler4,pays?1:undefined);
+      }
+      t.takeStrikes(shown,{...foe,you:{...foe.you,aid:[["gambler4",-1],["warlord1",0],["duelist1",0],["illusionist5","x"],7]}},{damage:100,kinds:[["standard",100]]});
+      assert.deepEqual(plain(shown.foe.you.aid),[["gambler4",-1],["warlord1",0]],"Only party buffs");
+      assert.deepEqual(plain(t.raidPassives({tree:["bloodlord1","bloodlord7"],opened:{standard:1},allies:[]}).map(p=>p.node.name)),["Blood Rage","Undying"]);
+      server.classes=false;delete server.classXp;ctx.state=JSON.parse(held);server.left=health2;server.xp=xp;await t.visitBoss();
     }
     // A friend's own passives and limit are theirs, not yours.
     const [friend]=t.raidParty(t.readAllies([{name:"Bex",damage:700,tree:["celestial1","celestial2"],counts:{celestial:3},kinds:[["celestial",6,66,700,600]],packs:[]}]));
     assert.deepEqual([friend.pay,friend.counts.celestial,plain(friend.tree)],[60,3,["celestial1","celestial2"]]);
-    await t.payBonus({allies:[friend],tree:[],counting:[],day},"x");assert.equal(friend.pay,70,"35% more for half of the packs");
+    await t.payBonus({allies:[friend],tree:[],counting:[],day},"x");assert.equal(friend.pay,73,"45% more for half of the packs");
+    // A friend's newer game also pays for the damage of the passives.
+    const [newer]=t.raidParty(t.readAllies([{name:"Bex",damage:700,tree:L.withPairs(["celestial1","celestial2"]),counts:{celestial:3},kinds:[["celestial",6,66,700,600]],packs:[]}]));
+    await t.payBonus({allies:[newer],tree:[],counting:[],day},"y");assert.equal(newer.pay,60+Math.floor((10+70*.45)/2));
     ctx.state=JSON.parse(kept);server.left=health;server.health=20000;delete server.xp;await t.visitBoss();
   }
   // The profile name: kept from the server, and gone after the owner's reset.

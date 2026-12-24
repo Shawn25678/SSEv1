@@ -75,7 +75,7 @@ foreach ($file in Get-ChildItem "$root/art" -File) {
         $embedded.Add("www.art.$name",$file.FullName)
     }
 }
-if ($external.Count -ne 134 -or $embedded.Count -ne 628 + $extra) { throw 'Review changed resource inventory against the release inputs.' }
+if ($external.Count -ne 176 -or $embedded.Count -ne 628 + $extra) { throw 'Review changed resource inventory against the release inputs.' }
 if ($Unpacked) {
     foreach ($file in Get-ChildItem -LiteralPath $payload -File -Recurse -Force) {
         $relative = [IO.Path]::GetRelativePath($payload,$file.FullName).Replace('\','/')
@@ -97,7 +97,7 @@ if ($assembly.GetManifestResourceNames().Length -ne 628 + $extra -or !$Unpacked)
     foreach ($path in $external.Keys) {
         $embedded['www.art.'+$path.Substring(4)]=$external[$path]
     }
-    if ($embedded.Count -ne 746 + $extra) { throw 'Review the full artwork backup inventory.' }
+    if ($embedded.Count -ne 788 + $extra) { throw 'Review the full artwork backup inventory.' }
 }
 if (!$GameModel -and $assembly.GetManifestResourceNames() -match 'raid-(arbiter|atziri)-model') { throw 'This build holds the game model, but the release was not approved for it.' }
 if ($assembly.GetManifestResourceNames().Length -ne $embedded.Count) { throw 'Unexpected embedded resource count.' }
