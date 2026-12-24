@@ -524,6 +524,8 @@ assert.equal(direct.unit,"exalted");
 assert.equal(direct.cost,285*SCALE);
 assert.equal(paymentFor(t.packs[0],stock(),3).cost,470*SCALE);
 assert.equal(paymentFor(t.packs[0],stock(),99).cost,(100+98*185)*SCALE);
+assert.equal(paymentFor(t.packs[0],stock(),999).cost,(100+998*185)*SCALE);
+assert.equal(paymentFor(t.packs[0],stock(),1000),undefined);
 assert(!t.buyPack("standard",{...direct,unit:"divine"}));
 assert(!t.buyPack("standard",{...direct,cost:SCALE}));
 fail=true;assert.throws(()=>t.buyPack("standard",direct),/full/);fail=false;
@@ -561,12 +563,12 @@ assert.equal(quotePack("standard").cost,185*SCALE);
 }
 ctx.state=JSON.parse(beforeCover);
 const single=(u,n=SCALE)=>({funds:{exalted:0,chaos:0,divine:0,mirror:0,[u]:n}});
-// Max is the biggest order the wallet can pay for, and never below one or above 99.
+// Max is the biggest order the wallet can pay for, and never below one or above 999.
 for(const product of t.offers.filter(p=>p.id!=="booster"))
-  for(const have of [0,1,99.9,100,184,185,284.9,285,470,1000,18229.9,18230,500000]){
+  for(const have of [0,1,99.9,100,184,185,284.9,285,470,1000,18229.9,18230,184729.9,184730,500000]){
     const wallet=single(product.unit,Math.round(have*SCALE));
     let best=1;
-    for(let n=1;n<=99;n++)if(paymentFor(product,wallet,n).needed===0)best=n;
+    for(let n=1;n<=999;n++)if(paymentFor(product,wallet,n).needed===0)best=n;
     assert.equal(t.mostPacks(product,wallet),best,product.id+" with "+have);
   }
 // Without a rate, a different currency cannot pay. Verify every product
@@ -599,7 +601,7 @@ assert.equal(paymentFor(t.packs[0],single("exalted",100*SCALE-1)).needed,1);
   // Max counts both, and never offers more than the wallet can pay for.
   for(const product of t.offers.filter(p=>p.id!=="booster"))for(const [exalted,divine] of [[0,3],[90,1],[1500,2],[400,0]]){
     const wallet={funds:{exalted:exalted*SCALE,chaos:0,divine:divine*SCALE,mirror:0}};let best=1;
-    for(let n=1;n<=99;n++)if(paymentFor(product,wallet,n).needed===0)best=n;
+    for(let n=1;n<=999;n++)if(paymentFor(product,wallet,n).needed===0)best=n;
     assert.equal(t.mostPacks(product,wallet),best,product.id+" with both");
   }
   // Bought, saved, read again: exactly the price is gone, and it can't be bought twice.
@@ -867,7 +869,7 @@ const price=(divine,rate=100,extra={},card=item)=>{
   assert.equal(stock().funds.divine,65*SCALE);
   assert.equal(stock().counts.size,0);
   const order=(product,n)=>paymentFor(product,stock(),n);
-  for(const n of [0,-1,1.5,NaN,Infinity,100,1e9,"2"])assert.equal(order(t.packs[2],n),undefined);
+  for(const n of [0,-1,1.5,NaN,Infinity,1000,1e9,"2"])assert.equal(order(t.packs[2],n),undefined);
   const three=order(t.packs[2],3);
   assert.equal(three.cost,12*SCALE);
   assert(!t.buyPack("eclipse",{...three,quantity:4}));

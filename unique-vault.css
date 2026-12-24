@@ -4255,7 +4255,7 @@
 #unique-vault [data-v-printvalue] .uv-money:is([data-orb^="greater-"],[data-orb^="perfect-"],[data-orb^="lesser-"]) {font-size:.8em}
 #unique-vault .uv-pack-qty button:disabled {opacity:.52}
 #unique-vault .uv-pack-qty input {
-  width:34px;height:26px;box-sizing:border-box;padding:1px;text-align:center;font:600 14px/1 var(--font-ui,"Segoe UI",sans-serif);
+  width:38px;height:26px;box-sizing:border-box;padding:1px;text-align:center;font:600 14px/1 var(--font-ui,"Segoe UI",sans-serif);
   color:#fff1d2;border:1px solid #8c6940;border-inline-color:transparent;background:#100e0e;font-variant-numeric:tabular-nums;
 }
 #unique-vault .uv-pack-qty input[aria-invalid=true] {border-color:#f39566}
@@ -6344,10 +6344,11 @@ body.cards-only #unique-vault .uv-packs[data-step="cards"] .uv-pack-body {
       & >strong {grid-area:3/1/4/3;align-self:center;color:var(--metal-light);font:600 clamp(12px,1.22cqw,14px) "Segoe UI",sans-serif;margin:0}
       & .uv-unit-price {grid-area:4/1;margin:0;flex-wrap:nowrap}
       & .uv-pack-qty button {width:23px}
-      & .uv-pack-qty input {width:29px}
+      & .uv-pack-qty input {width:31px;padding:0}
       & .uv-pack-qty [data-max] {width:33px;margin-left:3px;font-size:11.5px}
       & >.uv-button {grid-area:4/2;width:100%;min-width:0;min-height:32px;padding:4px 1px;font-size:clamp(12px,1.47cqw - 2.7px,14.5px);white-space:nowrap}
       &:not([data-pack=cow])>.uv-button[data-long] {font-size:clamp(10.5px,1.04cqw,13.5px)}
+      &:not([data-pack=cow])>.uv-button[data-huge] {font-size:clamp(10px,.93cqw,12.5px)}
       & .uv-pack-options {grid-area:5/1/6/3;align-self:stretch;width:100%;justify-content:center;padding:0;border-top:1px solid #b28b6033;gap:3px}
       & .uv-unseal {margin:0;height:23px;padding:1px 9px}
       & .uv-pack-options small {margin:0;height:auto}

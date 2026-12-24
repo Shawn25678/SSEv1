@@ -263,7 +263,7 @@
   }
   const cardDay=(at=realNow())=>playDay(at,state.poe2Cards?.playDay);
   // Never exchange balances during checkout. Each product has one payment unit.
-  const MAX_ORDER=99;
+  const MAX_ORDER=999;
   // Only one pack in a paid order gets the daily price, even in a bulk order.
   function orderAmount(product,stock,quantity=1){
     const first=product.dailyPrice && !stock?.standardBought ? product.dailyPrice : product.price;
@@ -5472,6 +5472,11 @@
       if(mine.change)delete mine.change.ready;
       if(view.fighting)void partyFight(mine,view.fight);
       else partyWord="They started without you. Get ready for the next fight.";
+    }else if(view.phase==="gather" && view.fight>mine.fought){
+      // The whole start went by while nothing from the server got through.
+      partyWord=mine.ready || view.host?"The fight started while your connection was gone. Your packs are still sealed.":"They started without you. Get ready for the next fight.";
+      mine.fought=view.fight;mine.ready=false;
+      if(mine.change)delete mine.change.ready;
     }
     if(lobby)paintLobby();
   }
@@ -5498,6 +5503,7 @@
       }
       partyWord="";
       void followParty(party);
+      void watchStart(party);
     }catch(error){
       partyWord=partyError(error);
       // The server may have heard it after all. Don't stay as an empty seat.
@@ -5531,6 +5537,19 @@
         if(missed===2){partyWord=RECONNECT;if(lobby)paintLobby();}
         await pause(error.message==="slow_down"?5000:Math.min(5000,1000*missed));
       }
+    }
+  }
+  // A question that waits for news can hang without an error on a bad line. A
+  // start waits only 20 seconds, so whoever is ready also asks every few
+  // seconds, with a number that is never right, and is answered at once.
+  async function watchStart(mine){
+    while(party===mine){
+      await pause(4000);
+      if(party!==mine || !lobby || mine.view.phase!=="gather" || !mine.ready && !mine.view.host)continue;
+      try{
+        const view=readParty(await askParty({do:"sync",code:mine.view.code,rev:-1},5000));
+        if(view.rev>mine.view.rev)takeParty(mine,view);
+      }catch(error){if(error.message==="slow_down")await pause(20000);}
     }
   }
   // The server restarted, or didn't hear from you for too long. The same code
@@ -5615,7 +5634,12 @@
     const packs=lobby && partyMine()?.ready?chosenPacks():[],why=lobby?bossAway():"";
     // Says that the packs are on their way, so the others wait a bit longer.
     if(packs.length)tellParty({coming:true,away:true});
-    if(packs.length && await raidPacks(packs,{code:mine.view.code,fight}))return;
+    try{if(packs.length && await raidPacks(packs,{code:mine.view.code,fight}))return;}
+    catch(error){
+      // Opened packs are already saved, so at least show what was in them.
+      console.error("The party fight stopped",error);
+      if(packRun?.cards){tellParty({ready:false});return packSummary(packRun);}
+    }
     tellParty({ready:false,away:!lobby});
     partyWord="The party fights without you this time."+(why?" "+why:"");
     if(lobby)paintLobby();
@@ -5677,7 +5701,7 @@
     const {scene,frame,poll,look,again,events}=lobby;
     lobby=null;events.abort();dailyNews="";clearInterval(poll);clearInterval(look);clearTimeout(again);
     // Nothing may stay open over a fight that starts.
-    for(const name of ["board","tree","profile","won","gems"])if(find(name).open)find(name).close();
+    for(const name of ["board","fights","tree","profile","won","gems"])if(find(name).open)find(name).close();
     // You stay in the party, but it can't start with you while you're away.
     if(!fight && party){party.told="";party.ready=false;tellParty({ready:false,away:true});}
     cancelAnimationFrame(frame);scene?.close();
@@ -12441,9 +12465,12 @@ void main(){
       const buy=tile.querySelector("[data-buy]"),hint=tile.querySelector("[data-cost-note]");
       bindOrder(tile,p,(bill,note)=>{
         buy.disabled=!!note;
-        buy.innerHTML=bill?"Buy · "+orderTotal(bill):p===booster && snapshot.boxReset>realNow()?"Sold out":"Buy";
-        // Totals in the thousands need smaller type beside the amount buttons.
-        buy.toggleAttribute("data-long",buy.textContent.trim().length>13);
+        const total=bill?orderTotal(bill):"",size=bill?amountText(bill.unit,bill.cost/SCALE).length:0;
+        buy.innerHTML=bill?(size>9 && p!==cowPack?"Buy ":"Buy · ")+total:p===booster && snapshot.boxReset>realNow()?"Sold out":"Buy";
+        // Totals in the thousands need smaller type beside the amount buttons,
+        // and orders of hundreds of packs smaller still.
+        buy.toggleAttribute("data-long",buy.textContent.trim().length>13 || size>9);
+        buy.toggleAttribute("data-huge",size>9);
         orderHint(hint,bill,note);
       });
     }
@@ -16361,7 +16388,7 @@ void main(){
     function dismissLayer(event) {
       if(find("cow").open){event.preventDefault();find("cow").close();}
       else if(find("refund").open){event.preventDefault();find("refund").close();}
-      else if(["won","gems","profile","tree","board"].some(name=>find(name).open)){event.preventDefault();find(["won","gems","profile","tree","board"].find(name=>find(name).open)).close();}
+      else if(["won","gems","profile","tree","fights","board"].some(name=>find(name).open)){event.preventDefault();find(["won","gems","profile","tree","fights","board"].find(name=>find(name).open)).close();}
       else if(find("pricepanel").matches(":popover-open")){event.preventDefault();find("pricepanel").hidePopover();}
       else if(find("stashprompt").open){event.preventDefault();find("stashprompt").close();}
       else if(lobby){event.preventDefault();closeLobby();}
