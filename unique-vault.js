@@ -4585,13 +4585,16 @@
     paintPackCount();
   }
   let treePick="standard1",treeTab="packs",classView="",classPick="";
+  // Made for a window of 1400 by 820. A smaller one shows all of it smaller,
+  // down to three quarters, so the words can still be read.
+  const fitTree=()=>{for(const page of ["tree","profile"])find(page).style.setProperty("--zoom",Math.max(.75,Math.min(1,innerWidth/1400,innerHeight/820)).toFixed(3));};
   function openTree(){
     if(!lobby || !treeOffered() || find("tree").open)return;
     if(!find("treemap").childElementCount)find("treemap").innerHTML=treeMap();
-    treeHelp(false);
     // It opens where the points are left.
     const left=freePoints()>0;if(left!==freeClassPoints()>0)treeTab=left?"packs":"class";
     paintTree();
+    fitTree();
     find("tree").showModal();
     find("treemap").querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
     void loadBag();
@@ -4674,6 +4677,7 @@
     const mine=profile={own:!name,name:name || raidName(),data:null,word:"Loading…",pick:""};
     if(!find("profilemap").childElementCount)find("profilemap").innerHTML=treeMap();
     paintProfile();
+    fitTree();
     if(!find("profile").open)find("profile").showModal();
     askServer("profile",name?{name}:{}).then(reply=>{mine.data=readProfile(reply);mine.own||=reply.you===true;mine.word="";})
       .catch(error=>{mine.word=error.message==="no_player"?"This player has no profile yet.":error.message==="not_found"?"Profiles aren’t online yet.":"The profile can’t be reached right now.";console.warn("Profile:",error.message);})
@@ -4880,7 +4884,6 @@
     find("treelevel").textContent=classTitle(role,facts.level);find("treexp").textContent=facts.text;find("treebar").style.transform=facts.bar;
     find("treenext").textContent=facts.top?own.name+" has its highest level and every point.":chosen?"Your Damage to Bosses levels it up. Each level gives 1 class point.":"Only the class you play levels up. This one keeps its level.";
   }
-  function treeHelp(on){find("treewords").hidden=!on;find("treehelp").setAttribute("aria-expanded",on);find("treehelp").textContent=on?"Back to the passives":"How it works";}
   function paintTabs(){
     if(!classesOffered())treeTab="packs";
     const classes=treeTab==="class",rows=[["packs","Pack passives",freePoints()],["class","Class",freeClassPoints()]];
@@ -4947,21 +4950,6 @@
   const nodeKind=node=>node.role?node.kind:node.element?"damage":node.each?"party":["life","armour","wind"].some(key=>node[key])?"defence":["stun","prime","focus","power","holo","big","opener","savage","twice","ramp","swarm","echo","crit","mixed","multi","sure","lucky","shock","moon"].some(key=>node[key])?"damage":"reward";
   const hunterText=d=>"+"+d.hunter+"% chance to find a Jewel per "+numbers(d.damage)+" Damage dealt\n(Base chance is "+d.chance+"%)";
   // An element with a bar also says what a full one does.
-  // The words the passives, buffs and jewels use, explained once.
-  const TREE_WORDS=[["Party and Allies","Your Party is everyone in the same fight, up to 6 players. Allies are the others in it. There is no range, buffs always reach all of them."],
-    ["Stacks","Party Buffs of different Classes add together. The same one from two players counts once."],
-    ["Increased","Increases to the same thing add together. 20% and 40% increased Damage give 60%. Damage from your Class is added up on its own."],
-    ["More and less","Multiply the total on their own."],
-    ["Added Damage","Added to each card before Critical Hits. It counts 75 times in Mirror Packs, like all their Damage."],
-    ["Critical Hit","Deals double Damage. That is a Critical Damage Bonus of +100%, and more bonus adds to it."],
-    ["Special foils","All foils better than a Holofoil. In Mirror Packs, cards worth a Divine Orb get no bonus for their price."],
-    ["Elements","With one Element, half of your cards get it. With 2 it is a third each, with 3 a quarter each. Poison, Chill, Bleeding and Wither end with their pack."],
-    ["Exalted Orbs","Every 10 Damage earns 1 Exalted Orb. Increases add to that, up to 25% of what the packs cost, or 10% for Mirror Packs."],
-    ["Over 50 packs","Increased Exalted Orbs and additional packs count in full for your first 50 packs against each Boss, then a little less for each pack. Pack 100 gives half."],
-    ["Seconds","Times are for a fight with 10 packs or more, which takes about 20 seconds. With fewer packs the fight is shorter, and so is everything in it."],
-    ["Class levels","Each Class has its own level, up to 7. All Damage you deal to Bosses levels up the Class you play, and each level gives 1 class point. Your other Classes keep their level."],
-    ["Boss bars","Your whole Party fills the same bars on the Boss. Each full bar does something:\nStun and Freeze: the Boss cannot Attack for 1.5 seconds.\nMelt: everyone deals 50% more Damage for 3 seconds.\nOvercharge: the next 3 cards of everyone Critically Hit."],
-    ["Down","At 0 Life you are Down for 2.5 seconds. Your cards wait and then deal plain Damage. If an Ally revives you, after about 1 second, you lose nothing."]];
   // Stats, one to a line. What only explains them stands in brackets and is quieter.
   const statLines=text=>text.split("\n").map(line=>line.startsWith("(")?'<i class="uv-remind">'+esc(line)+"</i>":esc(line)).join("\n");
   const nodeText=node=>(node.hunter && jewelDrops()?hunterText(jewelDrops()):node.text)+(["holo","big","poison","lightning","bleed","storm","fester","burning"].some(key=>node[key])?"\n(Added Damage counts 75 times in Mirror Packs)":"")+(node.stacks?"\n"+node.stacks:"")+(node.bar?"\n"+node.full:"");
@@ -4988,7 +4976,7 @@
     const packOf=id=>Object.keys(RAID_TREES).find(pack=>id===pack+id.at(-1));
     const at=([x,y])=>'style="left:'+x/10+"%;top:"+y/6+'%"';
     // Two passives with a synergy across a border sit in one band, under the lines.
-    return '<svg viewBox="0 0 1000 600" aria-hidden="true">'+
+    return '<svg viewBox="0 0 1000 600" preserveAspectRatio="none" aria-hidden="true">'+
       // Each pack's own area, behind its six passives.
       Object.keys(RAID_TREES).map(id=>'<polygon data-area="'+id+'" points="'+[1,2,3,6,5,4].map(n=>spots.get(id+n).join(",")).join(" ")+'"/>').join("")+SYNERGIES.filter(pair=>pair.packs).map(({needs:[a,b]})=>{
       const [x1,y1]=spots.get(a),[x2,y2]=spots.get(b);
@@ -15522,10 +15510,9 @@ void main(){
       </dialog>
       <dialog class="uv-sound-panel uv-raid-tree" data-v-tree aria-labelledby="uv-tree-title">
         ${cardFrame}
-        <header><h3 id="uv-tree-title">Passive tree</h3><div class="uv-tabs uv-tree-tabs" data-v-treetabs role="group" aria-label="Pages"></div><button type="button" class="uv-tool" data-v-treehelp aria-expanded="false">How it works</button><span data-v-treepoints aria-live="polite"></span>
+        <header><h3 id="uv-tree-title">Passive tree</h3><div class="uv-tabs uv-tree-tabs" data-v-treetabs role="group" aria-label="Pages"></div><span data-v-treepoints aria-live="polite"></span>
           <button class="uv-shopclose" type="button" data-v-treeclose aria-label="Close passive tree">×</button></header>
         <div class="uv-tree-body">
-          <dl class="uv-tree-words" data-v-treewords tabindex="0" aria-label="How it works" hidden>${TREE_WORDS.map(([word,text])=>"<div><dt>"+word+"</dt><dd>"+text+"</dd></div>").join("")}</dl>
           <div class="uv-tree" data-v-treemap role="group" aria-label="Passives"></div>
           <div class="uv-class" data-v-classpage hidden><div class="uv-class-list" data-v-classlist role="group" aria-label="Classes"></div>
             <section><header><span><h4 data-v-classname></h4><p data-v-classstyle></p></span><button type="button" class="uv-button" data-v-classpick></button></header>
@@ -15954,7 +15941,6 @@ void main(){
     find("wonclose").onclick=()=>find("won").close();
     find("treeclose").onclick=()=>find("tree").close();
     find("treemap").onclick=e=>{const b=e.target.closest("[data-node],[data-socket]");if(b){treePick=b.dataset.node || "socket"+b.dataset.socket;paintTree();}};
-    find("treehelp").onclick=()=>treeHelp(find("treewords").hidden);
     find("treetabs").onclick=e=>{const b=e.target.closest("[data-tab]");if(b){treeTab=b.dataset.tab;paintTree();find("treetabs").querySelector('[aria-pressed="true"]')?.focus();}};
     find("classlist").onclick=e=>{const b=e.target.closest("[data-class]");if(b){classView=b.dataset.class;paintTree();find("classlist").querySelector('[aria-pressed="true"]')?.focus();}};
     find("classmap").onclick=e=>{const b=e.target.closest("[data-node]");if(b){classPick=b.dataset.node;paintTree();}};
@@ -16278,6 +16264,7 @@ void main(){
       if(find("pricepanel").matches(":popover-open"))positionPriceCheck();
       releaseSleeve();
       hideHint();
+      if(find("tree").open || find("profile").open)fitTree();
       // Card geometry is responsive CSS. Only a DPI change affects native icon pixels.
       if(displayDensity===window.devicePixelRatio)return;
       displayDensity=window.devicePixelRatio;

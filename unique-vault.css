@@ -974,6 +974,11 @@
 #unique-vault .uv-party-join {display:grid;gap:7px;margin-top:9px}
 #unique-vault [data-v-treeopen] b {display:inline-block;min-width:18px;box-sizing:border-box;padding:0 5px;border-radius:9px;background:#e2a64f;color:#23130a;font:700 12px/18px var(--font-ui,"Segoe UI",sans-serif);text-align:center}
 #unique-vault .uv-raid-tree {width:min(1500px,95vw,calc((92vh - 104px)*5/3 + 378px));max-height:95vh}
+/* In a smaller window the tree and the classes keep their look and get smaller
+   as a whole (--zoom, set in fitTree). They use the full height. So does the profile. */
+#unique-vault [data-v-tree] {--rest:calc(58px + 320px*var(--zoom,1));--wide:min(1500px,97vw,calc((92vh - 104px)*5/3 + var(--rest)));width:var(--wide)}
+#unique-vault :is([data-v-tree],.uv-profile)>:is(header,.uv-tree-body) {zoom:var(--zoom,1)}
+#unique-vault [data-v-tree] .uv-tree-body>:is(.uv-tree,.uv-class) {aspect-ratio:auto;min-height:calc(min(92vh - 104px,(var(--wide) - var(--rest))*.85)/var(--zoom,1))}
 #unique-vault .uv-raid-tree header>span {margin-left:auto;padding-right:18px;color:#d9c6a8;font-size:14px}
 #unique-vault .uv-raid-tree header b {color:#ffda99;font:600 20px Georgia,serif}
 #unique-vault .uv-tree-body {position:relative;display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:20px;margin-top:12px}
@@ -1055,7 +1060,7 @@
 #unique-vault .uv-class-list button[aria-pressed=true] {border-color:var(--pack);background:linear-gradient(90deg,color-mix(in srgb,var(--pack) 34%,#130d0a),#17100c 85%)}
 #unique-vault .uv-class-list .uv-passive {flex:none;width:46px;height:46px;box-shadow:0 0 0 2px color-mix(in srgb,var(--pack) 60%,#20110a)}
 #unique-vault .uv-class-list span {display:grid;gap:2px;min-width:0}
-#unique-vault .uv-class-list b {color:#ffe1b0;font:500 18px/1.2 Georgia,serif}
+#unique-vault .uv-class-list b {color:#ffe1b0;font:500 18px/1.2 Georgia,serif;white-space:nowrap}
 #unique-vault .uv-class-list b .uv-level {margin:0 0 0 7px;color:#ffd58a;font-size:12px;vertical-align:2px}
 #unique-vault .uv-class-chip {display:inline-flex;align-items:center;gap:3px;color:#ffd58a;font:600 12px/1 var(--uv-text,sans-serif);vertical-align:-4px}
 #unique-vault .uv-class-chip .uv-passive {width:18px;height:18px;border-radius:50%;box-shadow:0 0 0 1px #a87642}
@@ -1111,11 +1116,6 @@
 #unique-vault .uv-tree button[data-state=far]:not(:hover,[aria-pressed=true])::after {opacity:.55}
 #unique-vault .uv-tree button:hover {filter:brightness(1.3)}
 #unique-vault .uv-tree button[aria-pressed=true] {outline:2px solid #fff0cd;outline-offset:5px}
-#unique-vault .uv-tree-words {position:absolute;z-index:6;inset:0;columns:3 280px;column-gap:32px;margin:0;padding:18px 22px;overflow:auto;background:#100b09;border:1px solid #6b5138;color:#efdcc0;font:14px/1.4 var(--uv-text,sans-serif)}
-#unique-vault .uv-tree-words[hidden] {display:none}
-#unique-vault .uv-tree-words>div {break-inside:avoid;padding-bottom:16px}
-#unique-vault .uv-tree-words dt {color:#ffd183;font-weight:600;font-size:15px}
-#unique-vault .uv-tree-words dd {margin:2px 0 0;white-space:pre-line}
 #unique-vault .uv-tree-node {display:grid;grid-template-rows:52px minmax(206px,auto) auto 36px;justify-items:start;color:#e6d2b2;font-size:15px}
 #unique-vault .uv-tree-node>div {display:flex;align-items:center;gap:12px}
 #unique-vault .uv-tree-icon {width:48px;height:48px;flex:none}
@@ -1131,7 +1131,8 @@
 #unique-vault .uv-portrait .uv-passive {width:100%;height:100%;box-shadow:0 0 0 2px #a87a45,0 0 0 4px #120b08,0 3px 9px #000c}
 #unique-vault .uv-portrait>.uv-level {position:absolute;bottom:-7px;margin:0}
 /* A player's profile: who they are on top, the tree, and what they did beside it. */
-#unique-vault .uv-profile {width:min(1560px,95vw,calc((90vh - 118px)*5/3 + 424px))}
+#unique-vault .uv-profile {--rest:calc(54px + 370px*var(--zoom,1));--wide:min(1560px,97vw,calc((90vh - 118px)*5/3 + var(--rest)));width:var(--wide)}
+#unique-vault .uv-profile-map>.uv-tree {aspect-ratio:auto;height:calc(min(90vh - 118px,(var(--wide) - var(--rest))*.85)/var(--zoom,1))}
 #unique-vault .uv-profile .uv-tree-body {grid-template-columns:minmax(0,1fr) 350px}
 #unique-vault .uv-profile header {gap:18px}
 #unique-vault .uv-profile header>span[data-v-profileface] {margin:0;padding:3px 0 0 4px}
